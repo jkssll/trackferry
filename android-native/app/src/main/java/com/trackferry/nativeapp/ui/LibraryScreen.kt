@@ -1899,14 +1899,14 @@ private fun LibraryPagedTrackRow(
                 CoverArtwork(
                     artwork = track.artwork,
                     size = DesignTokens.Layout.trackCoverSizeDp,
-                    cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
+                    cornerRadius = DesignTokens.Layout.spaceXsDp,
                     coverUrl = track.coverUrl,
                 )
                 if (isPlayingCurrent) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                            .clip(RoundedCornerShape(DesignTokens.Layout.spaceXsDp))
                             .background(Color.Black.copy(alpha = 0.48f)),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1922,10 +1922,10 @@ private fun LibraryPagedTrackRow(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset(
-                            x = DesignTokens.Layout.dockCapsulePaddingDp,
-                            y = DesignTokens.Layout.dockCapsulePaddingDp,
+                            x = DesignTokens.Layout.spaceSmDp,
+                            y = DesignTokens.Layout.spaceSmDp,
                         )
-                        .size(DesignTokens.Layout.dockLensRadiusDp - DesignTokens.Layout.sheetHandleHeightDp)
+                        .size(DesignTokens.Layout.dockLensRadiusDp)
                         .clip(CircleShape)
                         .background(palette.ink)
                         .clickable(onClick = onClick),
@@ -1957,30 +1957,30 @@ private fun LibraryPagedTrackRow(
                 }
             }
             if (batch != null) {
-                Spacer(Modifier.width(DesignTokens.Layout.folderGlyphLargeDp))
-                BatchCheck(batch, DesignTokens.Layout.folderSearchHeightDp)
+                Spacer(Modifier.width(DesignTokens.Layout.folderTouchDp))
+                BatchCheck(batch, DesignTokens.Layout.folderTouchDp)
             } else {
                 Box(
                     modifier = Modifier
-                        .size(DesignTokens.Layout.folderGlyphLargeDp)
+                        .size(DesignTokens.Layout.folderTouchDp)
                         .clip(CircleShape)
-                        .clickable(onClick = onToggleFavorite),
+                        .iconButton((if (track.isFavorite) "取消收藏" else "收藏") + track.title, onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
                         icon = if (track.isFavorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
                         tint = if (track.isFavorite) palette.heart else palette.ink3,
-                        size = 16.dp,
+                        size = DesignTokens.Layout.gutterDp,
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(DesignTokens.Layout.folderSearchHeightDp)
+                        .size(DesignTokens.Layout.folderTouchDp)
                         .clip(CircleShape)
-                        .clickable(onClick = menu),
+                        .iconButton("${track.title}，更多操作", onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
-                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)
+                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.deviceIconDp)
                 }
             }
         }
@@ -2130,8 +2130,9 @@ private fun ArtistCircleTile(
         )
         Text(
             text = "%,d 首".format(java.util.Locale.CHINA, artist.trackCount),
-            color = palette.ink3,
+            color = palette.ink2,
             fontSize = DesignTokens.TypeSize.folderSmall,
+            lineHeight = DesignTokens.TypeSize.folderSmallLineHeight,
             maxLines = 1,
         )
     }
@@ -2508,6 +2509,7 @@ fun PlayingEqBars(
     maxHeight: Dp = 14.dp,
     modifier: Modifier = Modifier,
 ) {
+    if (!LocalTabActive.current) return
     val infinite = rememberInfiniteTransition(label = "PlayingEq")
     // 只拿 State，不在组合阶段读值：柱高在绘制阶段取，跳动时零重组零重排
     val h1 = infinite.animateFloat(

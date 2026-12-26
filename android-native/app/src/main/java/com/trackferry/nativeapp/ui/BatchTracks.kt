@@ -41,6 +41,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.trackferry.nativeapp.TrackFerryApp
@@ -176,34 +177,51 @@ internal fun BatchActionBar(selection: TrackSelection) {
 @Composable
 private fun BatchBar(count: Int, full: Boolean, paged: Boolean, onAll: () -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
     val palette = LocalPalette.current
-    val style = TextStyle(fontSize = DesignTokens.TypeSize.folderNote, fontWeight = FontWeight(520))
-    NowBarSurface(Modifier.fillMaxWidth().height(L.nowBarHeightDp)
-        // 点击计数或按钮之间的空白不能勾到底下的歌。
-        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-        .spec("library.batch", L.nowBarRadiusDp, style, L.space3xlDp, L.spaceSmDp)) {
-        Row(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.72f)).padding(start = L.space3xlDp, end = L.spaceSmDp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("已选 $count 首", style = style, color = palette.ink, maxLines = 1, softWrap = false,
-                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
-            BatchAction(if (full) "取消全选" else if (paged) "全选本页" else "全选", onAll)
-            BatchAction("取消", onCancel)
-            BatchAction("加入歌单", onAdd, primary = true, enabled = count > 0)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 按最长状态留空间，选中数变化时按钮不跳。十个按钮汉字，计数含四位数约六个字宽。
+        val density = LocalDensity.current
+        val normal = DesignTokens.TypeSize.folderNote
+        val letters = 16
+        val rounding = L.hairlineDp * 3
+        val normalPadding = L.space3xlDp + L.spaceSmDp + L.spaceMdDp * 4 + L.space3xlDp * 2
+        val compact = with(density) { normal.toDp() * letters + normalPadding + rounding > maxWidth }
+        // 同网页 batch-tracks.css，放不下先收内边距，最后才限制放大。
+        val left = if (compact) L.spaceLgDp else L.space3xlDp
+        val right = if (compact) L.spaceXsDp else L.spaceSmDp
+        val allPad = if (compact) L.spaceXsDp else L.spaceMdDp
+        val fixed = left + right + (allPad + L.spaceMdDp + left) * 2 + rounding
+        val font = with(density) {
+            val limit = ((maxWidth - fixed) / letters).coerceAtLeast(L.hairlineDp)
+            if (normal.toDp() <= limit) normal else limit.toSp()
+        }
+        val style = TextStyle(fontSize = font, fontWeight = FontWeight(520))
+        NowBarSurface(Modifier.fillMaxWidth().height(L.nowBarHeightDp)
+            // 点击计数或按钮之间的空白不能勾到底下的歌。
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+            .spec("library.batch", L.nowBarRadiusDp, style, left, right)) {
+            Row(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.72f)).padding(start = left, end = right),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("已选 $count 首", style = style, color = palette.ink, maxLines = 1, softWrap = false,
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+                BatchAction(if (full) "取消全选" else if (paged) "全选本页" else "全选", onAll, font, allPad)
+                BatchAction("取消", onCancel, font, L.spaceMdDp)
+                BatchAction("加入歌单", onAdd, font, left, primary = true, enabled = count > 0)
+            }
         }
     }
 }
 
 @Composable
-private fun BatchAction(label: String, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true) {
+private fun BatchAction(label: String, onClick: () -> Unit, font: TextUnit, pad: Dp, primary: Boolean = false, enabled: Boolean = true) {
     val palette = LocalPalette.current
     Box(Modifier.height(L.chipHeightDp).alpha(if (enabled) 1f else 0.42f).clip(RoundedCornerShape(L.chipRadiusDp))
         .background(if (primary) palette.stone else Color.Transparent).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(horizontal = if (primary) L.space3xlDp else L.spaceMdDp), contentAlignment = Alignment.Center) {
-        val font = DesignTokens.TypeSize.folderNote
+        .padding(horizontal = pad), contentAlignment = Alignment.Center) {
         Text(
             label,
             // 按钮都是全角汉字。整字宽度向上留出像素取整的余量，内边距单独保留。
             modifier = Modifier.width(with(LocalDensity.current) { font.toDp() * label.length } + L.hairlineDp),
-            style = TextStyle(fontSize = font, lineHeight = DesignTokens.TypeSize.folderNoteLineHeight),
+            style = TextStyle(fontSize = font, lineHeight = font * (DesignTokens.TypeSize.folderNoteLineHeight.value / DesignTokens.TypeSize.folderNote.value)),
             textAlign = TextAlign.Center,
             color = if (primary) palette.inkOnStone else palette.ink2,
             maxLines = 1,
