@@ -172,8 +172,6 @@ internal object CarLibrary {
         index()
     }
 
-    @Synchronized fun isOpen() = database != null
-
     @Synchronized fun close() {
         trusted = false
         blocked = emptySet()

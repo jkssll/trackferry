@@ -169,8 +169,7 @@ internal object CarKeeper {
     }
 
     /** 估算整批音频的大小。按编号去重，未知原文件不套用猜测的码率。 */
-    suspend fun estimate(context: Context, songs: List<NasTrack>, kbps: Int = CarMode.keepKbps.value,
-                         originalSizes: Map<Long, Long> = emptyMap()): KeepEstimate = withContext(Dispatchers.IO) {
+    suspend fun estimate(context: Context, songs: List<NasTrack>, kbps: Int = CarMode.keepKbps.value): KeepEstimate = withContext(Dispatchers.IO) {
         require(kbps == 0 || kbps == 192 || kbps == 320)
         val nas = current()
         CarStore.open(context, nas.link)
@@ -180,8 +179,7 @@ internal object CarKeeper {
         var bytes = 0L
         var unknown = 0
         for (song in songs) if (song.id > 0 && seen.add(song.id)) {
-            val size = if (kbps == 0) originalSizes[song.id]?.takeIf { it > 0 } ?: CarStore.originalBytes(song.id, owner)
-                else song.estimate(kbps)
+            val size = if (kbps == 0) CarStore.originalBytes(song.id, owner) else song.estimate(kbps)
             if (size == null) unknown++ else bytes += size
         }
         KeepEstimate(bytes, unknown)
@@ -303,16 +301,16 @@ internal object CarKeeper {
 
         private fun valid() = version == revision.get() && CarMode.on.value && NasPlayback.connection === nas
         private fun allowed() = valid() && !CarMode.keepPaused.value && foreground && !yielding &&
-            !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered && !needsConsent(net?.activeNetwork)
+            !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered &&
+            net?.activeNetwork?.let { !needsConsent(it) } == true
 
-        private fun needsConsent(now: Network?) = nas.link.server.web && !CarMode.keepMetered.value &&
-            (now == null || confirmed != now)
+        private fun needsConsent(now: Network) = nas.link.server.web && !CarMode.keepMetered.value && confirmed != now
 
         private fun updateNetwork() {
             val now = net?.activeNetwork
             if (confirmed != now) confirmed = null
-            metered = needsConsent(now)
-            val lost = CarNet.offline.value || nas.link.server.verifyBeforeUse || rejected === nas
+            metered = now != null && needsConsent(now)
+            val lost = now == null || CarNet.offline.value || nas.link.server.verifyBeforeUse || rejected === nas
             if (!lost && (offline || network != null && network != now)) {
                 for (queue in listOf(waiting, extras)) for (entry in queue.entries) {
                     if (entry.value.next == 0L) continue
@@ -431,8 +429,8 @@ internal object CarKeeper {
                 if (running.isNotEmpty()) stop()
                 return when {
                     CarMode.keepPaused.value || CarKeepService.timedOut -> KeepStatus.Paused
-                    metered -> KeepStatus.Metered
                     offline -> KeepStatus.Offline
+                    metered -> KeepStatus.Metered
                     else -> KeepStatus.Saving
                 }
             }

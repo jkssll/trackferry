@@ -293,6 +293,33 @@ class CarKeeperTest {
         } finally { monitor.cancelAndJoin() }
     }
 
+    @Suppress("DEPRECATION")
+    @Test fun noActiveNetworkWaitsOfflineAndCannotGrantConsentForTheNextNetwork() = runBlocking {
+        count = 1
+        CarKeeper.select(app, list)
+        val net = app.getSystemService(ConnectivityManager::class.java)
+        val original = net.activeNetworkInfo
+        shadowOf(net).setActiveNetworkInfo(null)
+        assertNull(net.activeNetwork)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            assertEquals(KeepStatus.Offline, await { it.total == 1 }.status)
+            CarKeeper.confirmHotspot(app)
+            CarKeeper.allowMetered(app, true)
+            repeat(4) { ShadowSystemClock.advanceBy(Duration.ofSeconds(2)); CarKeeper.wake(); delay(30) }
+            assertTrue(counts.isEmpty())
+            CarKeeper.allowMetered(app, false)
+            CarKeeper.confirmHotspot(app)
+            shadowOf(net).setActiveNetworkInfo(original)
+            await { it.status == KeepStatus.Metered }
+            assertTrue(counts.isEmpty())
+            CarKeeper.confirmHotspot(app)
+            await { it.status == KeepStatus.Complete }
+            assertEquals(1, counts[1])
+        } finally { monitor.cancelAndJoin(); shadowOf(net).setActiveNetworkInfo(original) }
+    }
+
     @Test fun homeNeedsNoConfirmationEvenOnMeteredNetwork() = runBlocking {
         count = 1
         assertTrue(app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered)

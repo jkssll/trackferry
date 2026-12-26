@@ -644,7 +644,8 @@ class CarCacheTest {
         assertEquals(KeepEstimate(0, 2), CarKeeper.estimate(app, songs, 0))
         CarStore.writer(1, 0)!!.cache()
         assertEquals(KeepEstimate(100, 1), CarKeeper.estimate(app, songs, 0))
-        assertEquals(KeepEstimate(300, 0), CarKeeper.estimate(app, songs, 0, mapOf(2L to 200L)))
+        CarStore.writer(2, 0)!!.cache()
+        assertEquals(KeepEstimate(200, 0), CarKeeper.estimate(app, songs, 0))
         val free = CarStore.freeSpace
         try {
             CarStore.freeSpace = {
