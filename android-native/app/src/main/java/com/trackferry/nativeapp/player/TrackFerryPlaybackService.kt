@@ -9,6 +9,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.annotation.OptIn
@@ -23,6 +24,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import coil.imageLoader
+import coil.memory.MemoryCache
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -31,14 +34,24 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.trackferry.nativeapp.MainActivity
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.model.ArtworkPalette
+import com.trackferry.nativeapp.model.Track
 import okhttp3.Request
 import java.util.concurrent.Executors
+
+// 同一张封面可能属于多首歌。只在媒体元数据的片段里带曲目编号，联网和查 Coil 都用原网址。
+private const val TRACK_FRAGMENT = "#tf-track="
+private const val MAX_ARTWORK_DIMENSION = 1024
+
+internal fun Track.sessionArtworkUri(): Uri {
+    if (coverUrl.isNullOrBlank()) return Uri.parse("trackferry://artwork/${Uri.encode(id)}")
+    return Uri.parse(coverUrl + TRACK_FRAGMENT + Uri.encode(id))
+}
 
 /**
  * 真实后台媒体播放服务：
  * - Media3 `MediaLibraryService` + 全进程唯一 `ExoPlayer`；
  * - 通过 `SessionForwardingPlayer` 完整代理锁屏、通知栏、蓝牙耳机与车载方向盘的「上一首 / 下一首 / 进度拖动 / 播放暂停」；
- * - 通过 `TrackFerryArtworkBitmapLoader` 携带 Bearer Token 加载高清真实封面（无图或离线自动生成 TrackFerry 水花艺术封面）；
+ * - 通过 `TrackFerryArtworkBitmapLoader` 携带 Bearer Token 加载高清真实封面（无图时自动生成 TrackFerry 水花艺术封面）；
  * - 耳机拔出自动暂停（`setHandleAudioBecomingNoisy(true)`）与音频焦点自动管理；
  * - Android Auto 媒体库浏览回调。
  */
@@ -197,10 +210,10 @@ class TrackFerryPlaybackService : MediaLibraryService() {
 
     /**
      * 锁屏与通知栏高清封面加载器：
-     * - 真实 HTTP(S) 封面自动附带 `Authorization: Bearer <token>` 并按 512px 限幅解码；
-     * - 无封面或离线时自动生成对应曲目的 TrackFerry 水花渐变艺术封面，杜绝锁屏空白。
+     * - 真实 HTTP(S) 封面自动附带 `Authorization: Bearer <token>` 并按原有上限采样解码；
+     * - 请求失败先读应用封面缓存和音频内嵌图片，最后用请求曲目的配色画底图。
      */
-    private class TrackFerryArtworkBitmapLoader(
+    internal class TrackFerryArtworkBitmapLoader(
         private val app: TrackFerryApp,
         private val executor: ListeningExecutorService,
     ) : BitmapLoader {
@@ -209,25 +222,69 @@ class TrackFerryPlaybackService : MediaLibraryService() {
 
         override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
             return executor.submit<Bitmap> {
-                BitmapFactory.decodeByteArray(data, 0, data.size)
+                decodeBoundedBitmap(data)
                     ?: renderFallbackArtwork(app.playbackStore.state.value.currentTrack?.artwork)
             }
         }
 
         override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
             return executor.submit<Bitmap> {
-                val scheme = uri.scheme?.lowercase().orEmpty()
-                if (scheme == "http" || scheme == "https") {
-                    val fetched = fetchRemoteBitmap(uri.toString())
-                    if (fetched != null) return@submit fetched
+                val url: String?
+                val trackId: String?
+                when (uri.scheme?.lowercase()) {
+                    "http", "https" -> {
+                        val raw = uri.toString()
+                        url = raw.substringBeforeLast(TRACK_FRAGMENT)
+                        trackId = if (url == raw) null else Uri.decode(raw.substringAfterLast(TRACK_FRAGMENT))
+                        fetchRemoteBitmap(url)?.let { return@submit it }
+                        cachedBitmap(url)?.let { return@submit it }
+                    }
+                    "trackferry" -> {
+                        url = null
+                        // lastPathSegment 已解码，在线曲目编号里可能还含有字面量 %2F。
+                        trackId = uri.lastPathSegment ?: return@submit renderFallbackArtwork(null)
+                    }
+                    else -> return@submit renderFallbackArtwork(null)
                 }
-                val trackId = uri.lastPathSegment?.let { Uri.decode(it) }
-                val track = app.playbackStore.state.value.currentTrack
-                    ?.takeIf { trackId.isNullOrBlank() || it.id == trackId }
-                    ?: app.repository.library.value.tracks.firstOrNull { it.id == trackId }
-                renderFallbackArtwork(track?.artwork)
+                val state = app.playbackStore.state.value
+                fun matches(t: Track) = (trackId == null || t.id == trackId) &&
+                    (url == null || t.coverUrl == url)
+                val track = state.currentTrack?.takeIf(::matches) ?: state.queue.firstOrNull(::matches)
+                    ?: app.repository.library.value.tracks.firstOrNull(::matches)
+                track?.id?.let { embeddedBitmap(it) } ?: renderFallbackArtwork(track?.artwork)
             }
         }
+
+        private fun cachedBitmap(url: String): Bitmap? = runCatching {
+            val loader = app.imageLoader
+            val bitmap = loader.memoryCache?.get(MemoryCache.Key(url))?.bitmap
+            if (bitmap != null && !bitmap.isRecycled) {
+                val longest = maxOf(bitmap.width, bitmap.height)
+                if (longest > MAX_ARTWORK_DIMENSION) {
+                    val scale = MAX_ARTWORK_DIMENSION.toFloat() / longest
+                    return Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+                        (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+                }
+                return if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
+            }
+            loader.diskCache?.openSnapshot(url)?.use { snapshot ->
+                decodeBounded { options -> BitmapFactory.decodeFile(snapshot.data.toString(), options) }
+            }
+        }.getOrNull()
+
+        private fun embeddedBitmap(trackId: String): Bitmap? =
+            app.audioCacheManager.artworkFiles(trackId).firstNotNullOfOrNull { file ->
+                runCatching {
+                    val reader = MediaMetadataRetriever()
+                    val bytes = try {
+                        reader.setDataSource(file.path)
+                        reader.embeddedPicture
+                    } finally {
+                        reader.release()
+                    }
+                    bytes?.let { decodeBoundedBitmap(it) }
+                }.getOrNull()
+            }
 
         private fun fetchRemoteBitmap(url: String): Bitmap? = runCatching {
             val token = app.serverConfig.value.deviceToken
@@ -238,18 +295,21 @@ class TrackFerryPlaybackService : MediaLibraryService() {
             app.apiService.okHttpClient().newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val bytes = resp.body?.bytes() ?: return null
-                decodeBoundedBitmap(bytes, maxDim = 512)
+                decodeBoundedBitmap(bytes)
             }
         }.getOrNull()
 
-        private fun decodeBoundedBitmap(bytes: ByteArray, maxDim: Int): Bitmap? {
+        private fun decodeBoundedBitmap(bytes: ByteArray) = decodeBounded { options ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }
+
+        private inline fun decodeBounded(decode: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sample = 1
+            decode(bounds)
             val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > maxDim * 2) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            while (longest > MAX_ARTWORK_DIMENSION.toLong() * sample) sample *= 2
+            return decode(BitmapFactory.Options().apply { inSampleSize = sample })
         }
 
         private fun renderFallbackArtwork(art: ArtworkPalette?): Bitmap {
@@ -327,11 +387,6 @@ class TrackFerryPlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val tracks = app.repository.library.value.tracks
             val items = tracks.map { t ->
-                val artUri = if (!t.coverUrl.isNullOrBlank()) {
-                    Uri.parse(t.coverUrl)
-                } else {
-                    Uri.parse("trackferry://artwork/${Uri.encode(t.id)}")
-                }
                 MediaItem.Builder()
                     .setMediaId(t.id)
                     .setMediaMetadata(
@@ -341,7 +396,7 @@ class TrackFerryPlaybackService : MediaLibraryService() {
                             .setArtist(t.artist)
                             .setSubtitle(t.artist)
                             .setAlbumTitle(t.album)
-                            .setArtworkUri(artUri)
+                            .setArtworkUri(t.sessionArtworkUri())
                             .setIsBrowsable(false)
                             .setIsPlayable(true)
                             .build()
