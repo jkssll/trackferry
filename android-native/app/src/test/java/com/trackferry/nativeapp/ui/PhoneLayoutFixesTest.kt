@@ -239,6 +239,34 @@ class PhoneLayoutFixesTest {
         assertTrue(captcha == null && pixel() != android.graphics.Color.BLUE)
     }
 
+    @Test fun narrowBatchBarShowsTheWholeCountAndAllActionsWithLargeText() {
+        val track = SandboxRepository().library.value.tracks.first()
+        val selection = TrackSelection().apply {
+            enter((1..selectionLimit).map { track.copy(id = it.toString(), sourceKey = "library") }, paged = true)
+            toggleAll()
+        }
+        val scale = mutableStateOf(1f)
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Night) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale.value)) {
+                    Box(Modifier.width(320.dp - DesignTokens.Layout.dockHorizontalMarginDp * 2)) { BatchActionBar(selection) }
+                }
+            }
+        }
+        for (factor in listOf(1f, 1.6f, 2f)) {
+            scale.value = factor
+            for (label in listOf("已选 $selectionLimit 首", "取消全选", "取消", "加入歌单")) {
+                val laid = mutableListOf<TextLayoutResult>()
+                rule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+                val text = laid.single()
+                assertTrue("$label × $factor", !text.hasVisualOverflow && text.getLineEnd(0) == label.length)
+            }
+        }
+        rule.onNodeWithText("取消全选").performTouchInput { click() }
+        rule.runOnIdle { assertEquals(0, selection.count) }
+    }
+
     @Test fun songCreditsStayOnOneTightLine() {
         val base = SandboxRepository().library.value.tracks.first()
         val short = base.copy(id = "1", artist = "阿木", album = "不染", albumId = "a")
