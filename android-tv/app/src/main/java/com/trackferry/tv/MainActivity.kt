@@ -276,7 +276,12 @@ class MainActivity : ComponentActivity() {
         when {
             matched != null -> useLink(matched)
             answers.any { a -> a?.exceptionOrNull()?.let(::linkState) == LinkState.Rejected } -> page = Page.Setup
-            else -> { CarNet.lost(); useLink(previous) }
+            else -> {
+                val primary = ordered.indexOf(previous.server)
+                if (needsVerification(answers[primary]?.exceptionOrNull())) previous.server.verifyBeforeUse = true
+                CarNet.lost()
+                useLink(previous)
+            }
         }
     }
 
@@ -299,6 +304,8 @@ class MainActivity : ComponentActivity() {
 
     private fun useLink(link: TvLink) {
         if (saved?.server?.pin != link.server.pin) browse = TvBrowseState()
+        val old = NasPlayback.connection?.link?.server
+        if (old != null && old.pin != link.server.pin) PlaybackService.switchServer?.invoke()
         saved = link
         val current = NasConnection(link)
         nas = current

@@ -99,7 +99,6 @@ internal fun CarKeepSettings(short: Boolean, option: @Composable (label: String,
     Text(listOf(
         if (used > 0) "已存 ${songs.size} 首，占 $size。" else "还没有存歌。",
         "听过的和接下来的几首会存下来，没网也能放。满了先删最久没听的，车机空间不够时会少存。在线歌不存。",
-        if (PlaybackService.carReady) "" else "退出应用再打开后开始存。",
     ).joinToString(""), Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
     if (used > 0) TvButton(if (clearing) "正在清空…" else "清空存下的歌", Modifier.padding(start = 6.dp)) {
         if (clearing) return@TvButton

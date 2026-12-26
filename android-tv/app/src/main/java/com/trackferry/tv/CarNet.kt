@@ -14,6 +14,10 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
@@ -156,6 +160,23 @@ internal fun carLoadControl(context: Context): DefaultLoadControl {
     val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     return DefaultLoadControl.Builder().setBufferDurationsMs(60_000, 180_000, 2_500, 6_000)
         .setTargetBufferBytes(bufferBytes(memory.memoryClass, memory.isLowRamDevice)).build()
+}
+
+/** 播放线程在 prepare 时选定整套参数。直到 stop 都用同一套，分配和归还缓冲必须配对。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class ModeLoadControl(private val car: LoadControl, private val tv: LoadControl = DefaultLoadControl()) : LoadControl by tv {
+    private var active = tv
+    override fun onPrepared(playerId: PlayerId) {
+        active = if (CarMode.on.value) car else tv
+        active.onPrepared(playerId)
+    }
+    override fun onTracksSelected(parameters: LoadControl.Parameters, groups: TrackGroupArray, selections: Array<out ExoTrackSelection?>) =
+        active.onTracksSelected(parameters, groups, selections)
+    override fun getAllocator(playerId: PlayerId) = active.getAllocator(playerId)
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters) = active.shouldContinueLoading(parameters)
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters) = active.shouldStartPlayback(parameters)
+    override fun onStopped(playerId: PlayerId) = active.onStopped(playerId)
+    override fun onReleased(playerId: PlayerId) = active.onReleased(playerId)
 }
 
 private const val AHEAD = 3

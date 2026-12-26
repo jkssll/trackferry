@@ -90,4 +90,5 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.9.4")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

@@ -16,7 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.media3.common.util.UnstableApi
@@ -35,11 +35,12 @@ class PlaybackService : MediaSessionService() {
         /** 正在放的曲库歌，清空车机里的歌时先留着它。 */
         internal var playingTrack: (() -> Long?)? = null
             private set
-        /** 播放器建的时候接上了车机的存歌和重试。刚在「电视」上打开车机模式时还没有，下次打开应用才有。 */
-        internal var carReady = false
+        internal var switchServer: (() -> Unit)? = null
             private set
     }
 
+    private lateinit var player: ExoPlayer
+    private var carReady = false
     private var session: MediaSession? = null
     private var remote: TvRemote? = null
     private var drift: Job? = null
@@ -47,41 +48,20 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val sources = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(NasPlayback.calls))
         SoundSettings.load(this)
         CarMode.load(this) // 可能由系统的媒体键先叫起来，那时界面还没读过
-        carReady = CarMode.offered.value
-        val player = ExoPlayer.Builder(this, SoundRenderers(this))
-            .apply {
-                val media = DefaultMediaSourceFactory(this@PlaybackService)
-                if (carReady) {
-                    // 能开车机模式的设备：每首歌开始取的时候看开关，关着就还是 sources
-                    media.setDataSourceFactory { sources.createDataSource().let { if (CarMode.on.value) CarStore.Source(it) else it } }
-                    media.setLoadErrorHandlingPolicy(CarRetry())
-                } else media.setDataSourceFactory(sources)
-                setMediaSourceFactory(media)
-                if (CarMode.on.value) setLoadControl(carLoadControl(this@PlaybackService))
-            }
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build()
-        TvOrder.keepListOrder(player)
+        player = buildPlayer()
         scope.launch { NasPlayback.relocated.collect { player.refreshRates() } }
-        player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = player.refreshRates()
-            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                    val last = old.mediaItemIndex
-                    scope.launch(Dispatchers.Main) { TvOrder.roundOver(player, last) }
-                }
-            }
-        })
         scope.launch {
-            var drove = false
-            CarMode.on.collectLatest { on ->
-                if (on && carReady) { drove = true; drive(applicationContext, player) }
-                else if (!on && drove) withContext(Dispatchers.IO) { CarStore.wipe() }
+            var driving = if (CarMode.on.value) launch { drive(applicationContext, player) } else null
+            CarMode.on.drop(1).collect { on ->
+                driving?.cancel()
+                switchMode(on)
+                driving = if (on) launch { drive(applicationContext, player) } else null
+                if (!on) {
+                    CarNet.knock()
+                    withContext(Dispatchers.IO) { CarStore.wipe() }
+                }
             }
         }
         remote = TvRemote(applicationContext, player, scope) { automatic ->
@@ -89,10 +69,11 @@ class PlaybackService : MediaSessionService() {
             val nas = NasPlayback.connection
             if (automatic && nas != null && player.mediaItemCount > 0) {
                 val first = player.getMediaItemAt(0).mediaId
-                drift = scope.launch { goOn(player, nas, first) }
+                drift = scope.launch { goOn(nas, first) }
             }
         }.also { it.begin() }
         session = MediaSession.Builder(this, player).setCallback(Controls()).build()
+        switchServer = { remote?.switchServer() }
         stopPlayback = { player.pause(); player.stop() }
         playingTrack = { player.currentMediaItem?.identity?.toLongOrNull() }
         playCatalog = { tracks, index, goesOn, listening, position ->
@@ -110,9 +91,62 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun buildPlayer(): ExoPlayer {
+        val sources = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(NasPlayback.calls))
+        carReady = CarMode.offered.value
+        val built = ExoPlayer.Builder(this, SoundRenderers(this))
+            .apply {
+                val media = DefaultMediaSourceFactory(this@PlaybackService)
+                if (carReady) {
+                    // 能开车机模式的设备：每首歌开始取的时候看开关，关着就还是 sources
+                    media.setDataSourceFactory { sources.createDataSource().let { if (CarMode.on.value) CarStore.Source(it) else it } }
+                    media.setLoadErrorHandlingPolicy(CarRetry())
+                } else media.setDataSourceFactory(sources)
+                setMediaSourceFactory(media)
+                if (carReady) setLoadControl(ModeLoadControl(carLoadControl(this@PlaybackService)))
+            }
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+        TvOrder.keepListOrder(built)
+        built.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = built.refreshRates()
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    val last = old.mediaItemIndex
+                    scope.launch(Dispatchers.Main) { if (built === player) TvOrder.roundOver(built, last) }
+                }
+            }
+        })
+        return built
+    }
+
+    private fun switchMode(on: Boolean) {
+        val old = player
+        val prepare = old.playbackState == Player.STATE_READY || old.playbackState == Player.STATE_BUFFERING ||
+            old.playerError != null && old.playWhenReady
+        // 释放当前取流和已排队的重试。stop 保留队列、位置和播放意愿。
+        if (prepare) old.stop()
+        if (on && !carReady) {
+            // 只有普通电视在运行中首次解锁并开启时需要换一次播放器。
+            val next = buildPlayer()
+            next.volume = old.volume
+            next.setMode(old.modeName())
+            if (old.mediaItemCount > 0) next.setMediaItems(List(old.mediaItemCount, old::getMediaItemAt), old.currentMediaItemIndex, old.currentPosition)
+            next.playWhenReady = old.playWhenReady && old.playbackState != Player.STATE_ENDED
+            player = next
+            remote?.replacePlayer(next)
+            session?.player = next
+            old.release()
+        }
+        player.refreshRates()
+        if (prepare) player.prepare()
+    }
+
     /** A song put on alone has ListRules.FOLLOW random songs follow it, at once and only once, as on
      *  every output (design/list-rules.json); a slow or unreachable server is tried again. */
-    private suspend fun goOn(player: ExoPlayer, nas: NasConnection, first: String) {
+    private suspend fun goOn(nas: NasConnection, first: String) {
         var fails = 0
         while (true) {
             if (NasPlayback.connection !== nas || player.mediaItemCount != 1 || player.getMediaItemAt(0).mediaId != first) return
@@ -135,6 +169,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         playCatalog = null
+        switchServer = null
         stopPlayback = null
         playingTrack = null
         drift?.cancel()

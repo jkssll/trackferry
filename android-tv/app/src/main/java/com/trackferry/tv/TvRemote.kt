@@ -91,7 +91,7 @@ internal fun Player.startMode(name: String, arranged: Boolean = false) =
 /** Owns the local snapshot and the remote command channel of the same ExoPlayer. */
 internal class TvRemote(
     private val context: Context,
-    private val player: ExoPlayer,
+    private var player: ExoPlayer,
     private val scope: CoroutineScope,
     private val onContinuation: (Boolean) -> Unit,
 ) : Player.Listener {
@@ -145,6 +145,25 @@ internal class TvRemote(
                 else delay(if (pending != null) 230L else if (NasPlayback.visible || player.isPlaying) 550L else 850L)
             }
         }
+    }
+
+    fun replacePlayer(next: ExoPlayer) {
+        player.removeListener(this)
+        player = next
+        player.addListener(this)
+    }
+
+    /** 在发布新连接之前清掉旧条目，避免用新服务器解析旧编号。快照仍按各自的公钥保存。 */
+    fun switchServer() {
+        save(true)
+        link = null
+        reconnect?.cancel()
+        setContinuation(false)
+        player.pause()
+        player.stop()
+        player.clearMediaItems()
+        NasPlayback.remoteSelection.value = null
+        if (CarMode.on.value) CarNet.knock()
     }
 
     fun close() {
@@ -283,10 +302,17 @@ internal class TvRemote(
             recoverPlayback()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            if (NasPlayback.connection?.link?.server?.pin != nas.link.server.pin) return
             if (e is TvHttpError && e.status == 401) {
+                if (CarMode.on.value && NasPlayback.connection?.link?.token != nas.link.token) return
                 NasPlayback.revoked.value = true
                 NasPlayback.connection = null
                 player.stop(); player.clearMediaItems()
+                if (CarMode.on.value) withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    TvCredentials(context).clearNow()
+                    CarStore.open(context)
+                    CarStore.wipe()
+                }
             } else {
                 if (++failures >= 3 && reconnect?.isActive != true) reconnect = scope.launch { rediscover(nas) }
                 if (CarMode.on.value && failures >= 3 && linkState(e) == LinkState.Lost) CarNet.lost()
@@ -315,6 +341,7 @@ internal class TvRemote(
                 if (NasPlayback.connection !== nas) return
                 val renewed = nas.link.copy(server = switched, alternate = nas.link.server)
                 withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
+                if (NasPlayback.connection !== nas) return
                 val current = NasConnection(renewed)
                 NasPlayback.connection = current
                 NasPlayback.relocated.value = current
@@ -336,6 +363,7 @@ internal class TvRemote(
             if (NasPlayback.connection !== nas) return
             val renewed = nas.link.copy(server = server)
             withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
+            if (NasPlayback.connection !== nas) return
             val current = NasConnection(renewed)
             NasPlayback.connection = current
             NasPlayback.relocated.value = current

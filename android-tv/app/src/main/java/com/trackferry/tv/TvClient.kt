@@ -35,7 +35,10 @@ internal fun mvOf(url: HttpUrl): Pair<Long, Long>? {
     val video = url.queryParameter("v")?.takeIf { it.matches(Regex("[1-9][0-9]{0,17}")) }?.toLong() ?: return null
     return if (url.querySize == 1) track to video else null
 }
-internal data class Server(val address: HttpUrl, val name: String, val pin: String, val web: Boolean = false)
+internal data class Server(val address: HttpUrl, val name: String, val pin: String, val web: Boolean = false) {
+    // 离线打开时仍保留这条线路，所有带凭据的客户端共用同一个开关，包括改音质后。
+    @Volatile var verifyBeforeUse = false
+}
 internal data class TvLink(
     val server: Server,
     val token: String,
@@ -270,7 +273,7 @@ internal object TvClient {
             val pin = info.getString("id")
             if (!pin.matches(Regex("[0-9a-f]{64}")) || info.optInt("protocol") != 1 ||
                 expected != null && pin != expected || !web && trust?.observed != pin ||
-                web != info.optBoolean("web")) throw IOException("服务身份或版本不匹配")
+                web != info.optBoolean("web")) throw IdentityMismatch()
             return Server(address, info.getString("name"), pin, web)
         } finally { probe.connectionPool.evictAll() }
     }
@@ -333,6 +336,18 @@ internal object TvClient {
     }
 }
 
+internal class IdentityMismatch : IOException("服务身份或版本不匹配")
+
+internal fun needsVerification(error: Throwable?) = error == null || generateSequence(error) { it.cause }.any {
+    it is IdentityMismatch || it is javax.net.ssl.SSLException || it is CertificateException || it is org.json.JSONException
+}
+
+internal fun Server.guarded(client: OkHttpClient): OkHttpClient = if (!verifyBeforeUse) client else
+    client.newBuilder().addInterceptor { chain ->
+        if (verifyBeforeUse) throw IOException("还没认出这台服务器")
+        chain.proceed(chain.request())
+    }.build()
+
 internal class NasConnection(val link: TvLink) {
     // 只在同一连接的首页和播放页间复用，不同服务器的曲目编号可以相同。
     val lyricCache = LruCache<String, TrackLyrics>(16)
@@ -341,7 +356,7 @@ internal class NasConnection(val link: TvLink) {
     private val art = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
-    private val http = link.server.transport()
+    private val http = link.server.guarded(link.server.transport())
     private fun get(path: String, vararg query: Pair<String, String>) = TvClient.get(http, link.server.address, path, link.token, query.toList())
     fun shelf(batch: Long): Shelf {
         val result = get("shelf", "batch" to batch.toString())
@@ -558,7 +573,14 @@ internal class NasConnection(val link: TvLink) {
     private fun slowPost(path: String, data: JSONObject, transport: OkHttpClient = patient): JSONObject = TvClient.json(transport, Request.Builder()
         .url(link.server.address.newBuilder().addPathSegments("$API/$path").build()).header("Authorization", "Bearer ${link.token}")
         .post(data.toString().toRequestBody("application/json".toMediaType())).build())
-    fun sync(data: JSONObject) = post("sync",data)
+    fun sync(data: JSONObject): JSONObject {
+        val server = link.server
+        if (server.verifyBeforeUse) {
+            TvClient.probe(server.address, server.pin, server.web)
+            server.verifyBeforeUse = false
+        }
+        return post("sync",data)
+    }
     fun resolve(refs: JSONArray) = post("resolve",JSONObject().put("items",refs)).optJSONArray("tracks").tracks()
     fun pending(id: String) = get("pending", "command" to id).optBoolean("pending")
     fun queue(item: Collection) = listeningQueue(item).tracks
