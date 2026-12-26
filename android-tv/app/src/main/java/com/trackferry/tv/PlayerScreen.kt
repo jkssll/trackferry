@@ -542,7 +542,11 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val gutter = gutterOf(maxWidth, .075f, car)
         val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         val index by remember(lyrics, position, offset) { derivedStateOf { lineIndex(lyrics, position.longValue + offset) } }
-        AmbientStage(bitmap, tone, playback.playing, focus = Offset(.25f, .46f))
+        val style = remember { StageStyle() }
+        val animate = stageMotionEnabled(mvShown)
+        val visible = panel == PlayerPanel.Main || panel == PlayerPanel.Lyrics || (panel == PlayerPanel.Queue && !tall)
+        val motion = rememberStageMotion(animate && visible && style.cover != StageCover.Original, playback.playing)
+        AmbientStage(bitmap, tone, playback.playing && animate, focus = Offset(.25f, .46f))
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -615,7 +619,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         TvButton("飘在画面上", selected = afloat, glyph = TvGlyph.Talk) { CommentSettings.choose(context, !afloat) }
                     }
                 }
-                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth())
+                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth(), style, motion)
                 PlayerPanel.LyricsSource -> Box(Modifier.weight(1f).fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
                     if (nas != null && nasKey != null) {
                         TvLyricsSourcePanel(
@@ -640,11 +644,9 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 else -> {
                     // 封面和右边的字；车机竖屏改成上下排，别的都是左右排
                     val art: @Composable () -> Unit = {
-                    val breath = rememberBreath(playback.playing)
                     Box(contentAlignment = Alignment.Center) {
-                        GlowCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
-                            val b = breath.floatValue; scaleX = b; scaleY = b
-                        }, radius = 20, glow = if (short) 22.dp else 40.dp)
+                        PlayerCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true),
+                            20, if (short) 22.dp else 40.dp, style.cover, motion, if (animate) playback.playing else null)
                         // 气泡从封面下沿浮起，到封面上方淡掉；看排队时不冒，免得压住列表
                         if (panel == PlayerPanel.Main && !short && afloat) CommentBubbles(talk.items, Modifier.matchParentSize())
                     }
@@ -894,14 +896,15 @@ internal fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
  */
 @Composable
 internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long, playback: Playback, bitmap: android.graphics.Bitmap?,
-                       seed: String, loading: Boolean, short: Boolean, modifier: Modifier) {
+                       seed: String, loading: Boolean, short: Boolean, modifier: Modifier,
+                       style: StageStyle = StageStyle(), motion: StageMotion = remember { StageMotion() }) {
     val index by remember(lines, position, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
     val car = LocalCarFrame.current
     val side = (if (short) 170.dp else 230.dp).let { if (car == null) it else minOf(it, car.height * .36f) }
     Row(modifier.padding(top = if (short) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 44.dp)) {
         // 竖屏整块都给歌词
         if (car?.tall != true) Column(Modifier.width(side).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
-            GlowCover(seed, bitmap, coverTone(bitmap, seed), Modifier.fillMaxWidth().aspectRatio(1f), radius = 16, glow = 26.dp)
+            PlayerCover(seed, bitmap, coverTone(bitmap, seed), Modifier.fillMaxWidth().aspectRatio(1f), 16, 26.dp, style.cover, motion)
             FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
             if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), playing = playback.playing, fish = 20.dp)
