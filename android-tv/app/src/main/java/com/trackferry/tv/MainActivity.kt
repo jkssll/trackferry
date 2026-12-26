@@ -261,10 +261,21 @@ class MainActivity : ComponentActivity() {
      * 两个地址同时试，在家的先等一秒半；一共最多等六秒，免得在地库里一直转圈。
      */
     private suspend fun startInCar(previous: TvLink) {
+        val local = withContext(Dispatchers.IO) {
+            CarStore.open(applicationContext, previous)
+            CarStore.hasStored(previous)
+        }
+        // 有存歌就先交给播放器。地址尚未核对，所有带凭据的请求仍要等 /info 通过。
+        val early = if (local && CarMode.on.value && NasPlayback.connection == null) {
+            previous.server.verifyBeforeUse = true
+            CarNet.lost()
+            useLink(previous)
+            NasPlayback.connection
+        } else null
         val link = lifecycleScope.carRoute(previous) { cand ->
             withContext(Dispatchers.IO) { TvClient.probe(cand.address, previous.server.pin, cand.web) }
         }
-        useLink(link)
+        if (early == null || NasPlayback.connection === early && link !== previous) useLink(link)
     }
 
     private fun paired(new: TvLink) {

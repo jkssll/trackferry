@@ -154,7 +154,12 @@ internal class TvRemote(
             var drove = false
             CarMode.on.collectLatest { on ->
                 if (!on) {
-                    if (drove) { retryAt = 0; retries = 0; save(true) }
+                    if (drove) {
+                        retryAt = 0
+                        retries = 0
+                        save(true)
+                        link?.let { progress.edit().remove(it.link.server.pin).apply() }
+                    }
                     return@collectLatest
                 }
                 carRetries = 0
@@ -247,7 +252,8 @@ internal class TvRemote(
         }
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
             events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) || events.contains(Player.EVENT_TIMELINE_CHANGED) ||
-            events.contains(Player.EVENT_REPEAT_MODE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) save(true)
+            events.contains(Player.EVENT_REPEAT_MODE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
+            CarMode.on.value && events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) save(true)
     }
 
     private fun MediaItem.reference(details: Boolean): JSONObject? {
@@ -293,6 +299,9 @@ internal class TvRemote(
         previousWrite = now
         val key = nas.link.server.pin
         if (CarMode.on.value) {
+            // phase=buffering 也可能已经按了暂停，必须单独保存播放意愿。播完不自动重放。
+            state.put("car_playing", player.playWhenReady &&
+                (player.isPlaying || player.playbackState == Player.STATE_BUFFERING))
             progress.edit().putString(key, state.toString()).apply()
             if (writtenQueue == revision) return
         }
@@ -313,16 +322,22 @@ internal class TvRemote(
         val saved = runCatching { JSONObject(disk.getString(pin, null) ?: return) }.getOrNull() ?: return
         val recent = if (CarMode.on.value) progress.getString(pin, null)?.let { orNull { JSONObject(it) } } else null
         val data = recent?.takeIf { it.optString("revision") == saved.optString("revision") } ?: saved
+        val resume = data.optBoolean("car_playing", data === recent && data.optString("phase") == "playing")
         val refs = disk.getString("${nas.link.server.pin}:queue", null)?.let { runCatching { JSONArray(it) }.getOrNull() }
             ?: data.optJSONArray("queue") ?: return
         if (refs.length() !in 1..MAX_QUEUE) return
         scope.launch {
             try {
                 val items = withContext(Dispatchers.IO) { if (CarMode.on.value) resolveInCar(nas, refs) else nas.resolve(refs) }
-                if (link !== nas || player.mediaItemCount != 0 || items.isEmpty()) return@launch
-                player.setMediaItems(items.map { it.mediaItem(true) }, data.optInt("index").coerceIn(items.indices), data.optLong("position_ms").coerceAtLeast(0))
+                val car = CarMode.on.value
+                val media = if (car) withContext(Dispatchers.Default) { items.map { it.mediaItem(true) } } else items.map { it.mediaItem(true) }
+                // 本机恢复过程中，同一份配对可能已切到另一条核验通过的线路。
+                if (link !== nas && !(car && link?.link?.server?.pin == pin && link?.link?.token == nas.link.token) ||
+                    player.mediaItemCount != 0 || media.isEmpty()) return@launch
+                player.setMediaItems(media, data.optInt("index").coerceIn(media.indices), data.optLong("position_ms").coerceAtLeast(0))
                 player.startMode(data.optString("mode"), arranged = true)
                 setContinuation(data.optBoolean("drift", false), data.optString("list"), data.optString("playlist_id"), data.optLong("session_ms"))
+                if (car && CarMode.on.value) player.playWhenReady = resume
                 if (!CarMode.on.value || !CarNet.offline.value || player.playWhenReady ||
                     CarStore.playable(player.currentMediaItem?.localConfiguration?.uri)) player.prepare()
             } catch (e: CancellationException) { throw e }
@@ -333,7 +348,7 @@ internal class TvRemote(
     /** 没网时用本机留着的歌名接着上次的列表；配对被拒照样往外抛。 */
     private fun resolveInCar(nas: NasConnection, refs: JSONArray): List<NasTrack> {
         CarStore.open(context)
-        if (CarNet.offline.value) return CarStore.queue(refs)
+        if (CarNet.offline.value || CarStore.hasStored(nas.link)) return CarStore.queue(refs)
         return try { nas.resolve(refs) } catch (e: Exception) {
             if (e !is org.json.JSONException && (e !is java.io.IOException || linkState(e) != LinkState.Lost)) throw e
             if (NasPlayback.connection === nas && CarMode.on.value) CarNet.lost()

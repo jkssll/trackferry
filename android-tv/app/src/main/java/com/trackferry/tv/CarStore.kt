@@ -279,6 +279,11 @@ internal object CarStore {
     }
     fun ended(uri: Uri?) { if (uri != null) pins.remove(uri.toString()) }
     fun resetOwner() { pins.clear(); names.clear(); keep = emptySet(); ownerOf = null }
+    fun hasStored(link: TvLink): Boolean {
+        val prefix = CarLibrary.owner(link) + "/"
+        return copies.values.any { it.full && it.key !in doomed && it.key.startsWith(prefix) }
+    }
+
     /** 存齐了的那些歌。 */
     fun tracks(): Set<Long> {
         val mine = owner()

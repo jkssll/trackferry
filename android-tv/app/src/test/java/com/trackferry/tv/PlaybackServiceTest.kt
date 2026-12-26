@@ -12,6 +12,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,6 +101,61 @@ class PlaybackServiceTest {
             CarMode.choose(app, false)
             controller.destroy()
         }
+    }
+
+    @Test fun restartRestoresLocalPositionAndOnlyResumesIfPlaying() {
+        val app = RuntimeEnvironment.getApplication()
+        val requested = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath.substringAfterLast('/')
+            requested.add(path)
+            val audio = path == "audio"
+            val bytes = if (audio) ByteArray(160044) else "{}".toByteArray()
+            if (audio) java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray()); putInt(bytes.size - 8); put("WAVEfmt ".toByteArray())
+                putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000)
+                putShort(2); putShort(16); put("data".toByteArray()); putInt(bytes.size - 44)
+            }
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("OK").code(200).header("Content-Length", bytes.size.toString())
+                .body(bytes.toResponseBody((if (audio) "audio/wav" else "application/json").toMediaType())).build()
+        }.build()
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+        val song = NasTrack(42, "路上", "", "", "abc", 10000)
+        CarMode.choose(app, CarKeep.Off)
+        CarMode.choose(app, true)
+        runBlocking(Dispatchers.IO) {
+            CarKeeper.select(app, song)
+            CarStore.describe(song)
+            CarStore.writer(song.id, 192)!!.cache()
+            CarStore.release()
+        }
+        fun restored(player: Player) {
+            for (i in 1..200) {
+                shadowOf(Looper.getMainLooper()).idleFor(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (player.currentMediaItem != null) break
+                Thread.sleep(5)
+            }
+            assertEquals("42", player.currentMediaItem?.identity)
+            assertEquals(2345L, player.currentPosition)
+        }
+        try {
+            start(true, true) {
+                assertTrue(PlaybackService.playCatalog!!.invoke(listOf(song), 0, false, null, 2345))
+            }
+            start(true, true) { session ->
+                restored(session.player)
+                assertTrue(session.player.playWhenReady)
+                session.player.pause()
+            }
+            start(true, true) { session ->
+                restored(session.player)
+                assertFalse(session.player.playWhenReady)
+            }
+            assertFalse("存过的列表不应等待服务器", "resolve" in requested)
+            assertEquals(1, requested.count { it == "audio" })
+        } finally { NasPlayback.connection = null }
     }
 
     @Test fun hiddenEntryCanBeUnlockedWhileRunning() = start(touch = false, on = false) { session ->
