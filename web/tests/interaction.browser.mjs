@@ -66,6 +66,31 @@ test('收藏失败有可见的提示，重试成功清掉提示', async (t) => {
   await page.getByRole('alert').waitFor({ state: 'hidden' });
 });
 
+test('不同歌曲的收藏失败只提示一次，换一首收藏成功也清掉旧提示', async (t) => {
+  const page = await phone(t, 'search');
+  const items = [song, { ...song, id: 2, title: '午后' }];
+  await page.route('**/api/library/tracks*', (route) => route.fulfill({ json: { items, total: items.length, page: 1, pages: 1 } }));
+  let succeed = false;
+  await page.route('**/tracks/*/favorite', (route) => succeed ? route.fulfill({ json: { favorite: true } })
+    : route.fulfill({ status: 503, json: { message: route.request().url().endsWith('/1/favorite') ? '甲不可用' : '乙不可用' } }));
+  await page.goto('http://localhost/#/library/tracks');
+  const hearts = page.locator('.tracks button[aria-pressed]');
+  const alert = page.getByRole('alert');
+  await hearts.first().tap();
+  await alert.filter({ hasText: '甲不可用' }).waitFor();
+  await hearts.last().tap();
+  await alert.filter({ hasText: '乙不可用' }).waitFor();
+  assert.equal(await alert.count(), 1);
+  await alert.tap();
+  await alert.waitFor({ state: 'hidden' });
+  await hearts.first().tap();
+  await alert.waitFor();
+  succeed = true;
+  await hearts.last().tap();
+  await page.locator('.tracks button[aria-pressed=true]').waitFor();
+  assert.equal(await alert.count(), 0);
+});
+
 test('换词后曲库断线，旧结果不再留在新词下，切到在线页不显示曲库错误', async (t) => {
   const page = await phone(t, 'search');
   await page.route('**/library/search?*', (route) => new URL(route.request().url()).searchParams.get('q') === song.title
@@ -118,6 +143,49 @@ test('长歌手名不撑开歌曲菜单，收藏错误留在可操作的弹窗�
   await heart.tap();
   await dialog.getByRole('alert').waitFor();
   assert.equal(await page.getByRole('alert').count(), 1);
+});
+
+test('歌曲菜单里关闭移除或重试弹窗就清掉错误，晚到的失败只提示一次', async (t) => {
+  const page = await phone(t, 'search');
+  const locations = [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }];
+  await page.route('**/library/search?*', (route) => route.fulfill({ json: { tracks: [song] } }));
+  let delay = false, release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/favorite', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { favorite: true, locations } });
+    if (!route.request().postDataJSON().targets) return route.fulfill({ json: { favorite: true, targets: [
+      { ...locations[0], status: 'changed' }, { ...locations[1], status: 'failed' },
+    ] } });
+    if (delay) await pending;
+    await route.abort();
+  });
+  await page.locator('.search-box input').fill(song.title);
+  await page.locator('.hit-more').tap();
+  const menu = page.getByRole('dialog', { name: song.title });
+  const heart = menu.locator('button[aria-pressed=true]');
+  const inner = page.locator('dialog').nth(1);
+  for (const retry of [false, true]) {
+    await heart.tap();
+    if (retry) {
+      await inner.locator('.picks button').first().tap();
+      await inner.locator('.card-actions button').tap();
+    } else await inner.getByRole('button', { name: locations[0].name }).tap();
+    await inner.getByRole('alert').waitFor();
+    await inner.locator('.sheet-x').tap();
+    await heart.waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0);
+  }
+  delay = true;
+  await heart.tap();
+  await inner.getByRole('button', { name: locations[1].name }).tap();
+  await inner.locator('.sheet-x').tap();
+  await menu.waitFor();
+  release();
+  const alert = page.getByRole('alert');
+  await alert.waitFor();
+  assert.equal(await menu.locator('.sheet-by [role=alert]').count(), 0);
+  await alert.tap();
+  await alert.waitFor({ state: 'hidden' });
 });
 
 test('窄屏切换文件夹视图时排序仍在同一行，播放键边缘不打开文件夹', async (t) => {
