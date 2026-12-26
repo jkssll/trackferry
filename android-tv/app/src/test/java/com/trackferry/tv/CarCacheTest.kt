@@ -53,6 +53,7 @@ class CarCacheTest {
     private var type = "audio/mpeg"
     private var wrongRange = false
     private var total = 100
+    private var rejectRange = false
     private var onAudio: (() -> Unit)? = null
     private var infoCode = 200
     private var syncCode = 401
@@ -90,6 +91,8 @@ class CarCacheTest {
         onAudio?.invoke()
         rates.add(rate)
         val start = request.header("Range")?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
+        if (rejectRange && start > 0) return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .message("Range").code(416).header("Content-Range", "bytes */5").body(ByteArray(0).toResponseBody()).build()
         val bytes = ByteArray(100 - start) { rate.toByte() }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("OK").code(206)
             .header("Content-Type", type).header("Content-Length", bytes.size.toString())
@@ -472,6 +475,55 @@ class CarCacheTest {
             CarStore.tidy(null)
             assertTrue(CarStore.tracks().isEmpty())
         } finally { CarStore.freeSpace = free }
+    }
+
+    @Test fun tooLargeToFitNeverSacrificesAutomaticSongs() = runBlocking(Dispatchers.IO) {
+        CarStore.writer(1, 320)!!.cache()
+        CarKeeper.select(app, NasTrack(3, "大歌", "", "", "", 0))
+        val free = CarStore.freeSpace
+        try {
+            CarStore.freeSpace = { spareSpace(it.totalSpace) + 10 }
+            total = 500
+            for (id in listOf(2L, 3L)) {
+                assertThrows(IOException::class.java) { CarStore.writer(id, 320)!!.cache() }
+                assertEquals(setOf(1L), CarStore.tracks())
+            }
+        } finally { CarStore.freeSpace = free }
+    }
+
+    private fun part(rate: Int) {
+        val uri = android.net.Uri.parse(MEDIA_ORIGIN).buildUpon().appendQueryParameter("track", "1")
+            .appendQueryParameter("kbps", rate.toString()).build()
+        val from = source()
+        try {
+            from.open(DataSpec(uri))
+            assertEquals(10, from.read(ByteArray(10), 0, 10))
+        } finally { from.close(); CarStore.ended(uri) }
+    }
+
+    @Test fun rangePastNewEndDiscardsOnlyTheFragmentAndRestarts() {
+        part(320)
+        rejectRange = true
+        val error = assertThrows(IOException::class.java) { CarStore.writer(1, 320)!!.cache() }
+        assertTrue(generateSequence<Throwable>(error) { it.cause }.any { it is SongChanged })
+        assertEquals(0L, CarStore.used.value)
+        CarStore.writer(1, 320)!!.cache()
+        assertEquals(setOf(320), CarStore.stored(1))
+    }
+
+    @Test fun truncatedRecentFragmentIsFetchedAgainWithoutLosingTheOtherPart() = runBlocking(Dispatchers.IO) {
+        part(320)
+        CarStore.writer(1, 320)!!.cache()
+        CarKeeper.select(app, NasTrack(1, "短歌", "", "", "", 0))
+        CarStore.release()
+        val fragment = java.io.File(app.noBackupFilesDir, "car_songs").walkTopDown().single { it.extension == "exo" && it.length() == 90L }
+        java.io.RandomAccessFile(fragment, "rw").use { it.setLength(12) }
+        CarStore.open(app)
+        assertTrue(CarStore.stored(1).isEmpty())
+        assertEquals(10L, CarStore.used.value)
+        CarStore.writer(1, 320)!!.cache()
+        assertEquals(setOf(320), CarStore.stored(1))
+        assertEquals(3, rates.size)
     }
 
     @Test fun spaceIsReservedUntilWritersClose() {

@@ -10,6 +10,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSink
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
@@ -169,7 +170,12 @@ internal object CarStore {
             val made = SimpleCache(home(context), NoOpCacheEvictor(), db)
             try { made.checkInitialization() } catch (e: Exception) { made.release(); throw e }
             cache = made
-            for (key in made.keys) look(key)
+            // 断电时索引可能先落盘。只核对最近存完的 32 份，不逐首读文件属性。
+            val keys = made.keys
+            for (key in keys.sortedByDescending { made.getContentMetadata(it).get(CHECKED, 0L) }.take(32)) {
+                for (span in made.getCachedSpans(key)) if (span.file?.length() != span.length) made.removeSpan(span)
+            }
+            for (key in keys) look(key)
             more?.listFiles()?.forEach { if (it.extension == "art" || it.extension == "lrc") extraSizes[it.name] = it.length() }
             // 旧版封面只有内容名，没有服务器前缀。按引用它的旧音频认回一次。
             if (extraSizes.keys.any { it.endsWith(".art") && '-' !in it }) {
@@ -398,7 +404,7 @@ internal object CarStore {
         key.substringAfter('/').substringBefore('/').toLongOrNull()?.let(locked::add)
         val room = makeRoom(copies.values.filterNot { kept(it.key) }, need,
             automatic + writing.filterNot { kept(it.key) }.sumOf { it.reserved }, limit, available(dir), 0, locked)
-        removeAll(room.out)
+        if (room.fits) removeAll(room.out)
         return over().coerceAtLeast(0)
     }
 
@@ -551,14 +557,13 @@ internal object CarStore {
         private var spent = 0L
 
         override fun open(spec: DataSpec): Long {
-            val length = http.open(spec)
+            val length = try { http.open(spec) } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                if (e.responseCode != 416 || spec.position == 0L || seen == null) throw e
+                changed()
+            }
             val got = try { http.version(kbps, spec.position) } catch (e: IOException) { http.close(); throw e }
             val known = seen ?: version(key)
-            if (known != null && (got == null || !known.same(got))) {
-                http.close()
-                synchronized(CarStore) { if (since == generation) drop(key) }
-                throw SongChanged()
-            }
+            if (known != null && (got == null || !known.same(got))) changed()
             if (got != null) {
                 seen = got
                 synchronized(CarStore) {
@@ -568,6 +573,14 @@ internal object CarStore {
                 }
             }
             return length
+        }
+
+        private fun changed(): Nothing {
+            http.close()
+            synchronized(CarStore) {
+                if (since == generation && copies[key]?.full != true && version(key) == seen) drop(key)
+            }
+            throw SongChanged()
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {

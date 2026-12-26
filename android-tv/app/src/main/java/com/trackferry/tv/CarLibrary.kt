@@ -118,6 +118,9 @@ internal object CarLibrary {
         val songs = queue.tracks.filter { it.id > 0 }
         val skipped = queue.tracks.size - songs.size
         val args = arrayOf(owner, key.type, key.id)
+        // 来源暂时全都读不到时，连同原来的续播位置、顺序规则一起保留。
+        if (songs.isEmpty() && db.rawQuery("SELECT 1 FROM keep_list WHERE owner=? AND type=? AND id=?", args)
+                .use { it.moveToFirst() }) return skipped
         val ids = songs.mapTo(ArrayList()) { it.id }
         val returned = ids.toHashSet()
         val resume = queue.tracks.getOrNull(queue.resumeIndex)?.id
