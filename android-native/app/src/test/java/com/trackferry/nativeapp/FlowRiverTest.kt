@@ -233,6 +233,36 @@ class FlowRiverTest {
     }
 
     @Test
+    fun stillRiverKeepsPlaybackTimeWithoutRedrawingTheFish() {
+        rule.mainClock.autoAdvance = false
+        val r = push(library).copy(open = true, phase = "playing", elapsedMs = 1000L, phaseAtMs = 1000L, durationMs = 0L)
+        var time = 2000L
+        var reads = 0
+        lateinit var view: View
+        rule.setContent {
+            view = LocalView.current
+            TrackFerryTheme(ThemePreset.Night) {
+                FlowVerticalRiverStage(r, { r.totalMs.toFloat() }, emptyList(), reducedMotion = true,
+                    serverNowMs = { reads++; time }, modifier = Modifier.fillMaxWidth().height(DesignTokens.Layout.flowStageDp))
+            }
+        }
+        fun frame(): Bitmap {
+            val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(android.graphics.Canvas(b)) }
+            return b
+        }
+        rule.mainClock.advanceTimeBy(100)
+        rule.onNodeWithText("0:02").assertExists()
+        val first = frame()
+        rule.mainClock.advanceTimeBy(500)
+        assertTrue(first.sameAs(frame()))
+        time += 1000L
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("0:03").assertExists()
+        assertTrue("只需要按秒读时钟，实际 $reads 次", reads in 2..3)
+    }
+
+    @Test
     fun theLineReachesFromEndToEnd() {
         rule.mainClock.autoAdvance = false
         var record by mutableStateOf<FlowRecord?>(null)

@@ -1206,6 +1206,7 @@ fun HomeScreen(
                             contentAlignment = Alignment.TopCenter,
                         ) {
                             ReflectedPlayerCover(
+                                animateReflection = performanceTier != PerformanceTier.Low,
                                 artwork = track.artwork,
                                 coverSize = idealCover,
                                 cornerRadius = DesignTokens.Layout.space2xlDp,
@@ -1414,6 +1415,7 @@ fun HomeScreen(
                         .padding(horizontal = DesignTokens.Layout.gutterDp),
                 ) {
                     ReflectedPlayerCover(
+                        animateReflection = performanceTier != PerformanceTier.Low,
                         artwork = track.artwork,
                         coverSize = DesignTokens.Layout.playerCoverDp,
                         cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
@@ -1925,6 +1927,7 @@ private fun KaraokeActiveLineText(
 
 @Composable
 private fun BreathingInterludeDots(alpha: Float = 1f) {
+    if (!LocalTabActive.current) return
     val palette = LocalPalette.current
     val transition = rememberInfiniteTransition(label = "Interlude")
     // 只拿 State，点的明暗在绘制阶段算，呼吸时不重组
@@ -1964,11 +1967,11 @@ private fun PlayPauseOrbButton(
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    val isWaiting = isBuffering
-    val transition = rememberInfiniteTransition(label = "PlayRing")
+    val isWaiting = isBuffering && LocalTabActive.current
     // 1:1 对齐 ferry.css:116-183「液态水光环 + 柔光弥散 + 细水波纹 + 图标呼吸」
     // 三个动画只在取流等待时挂上：平时不挂，过渡就不再每帧要帧；值都在绘制阶段读，等待时也不重组
     val waitAnims = if (isWaiting) {
+        val transition = rememberInfiniteTransition(label = "PlayRing")
         PlayRingAnims(
             sweepAngle = transition.animateFloat(
                 initialValue = 0f,
@@ -2136,9 +2139,9 @@ private class PlayRingAnims(
 
 @Composable
 internal fun MiniWaveBars(isPlaying: Boolean, tint: Color) {
-    val transition = rememberInfiniteTransition(label = "MiniWave")
     // 暂停时不挂动画，过渡就停帧；播放时值只在下面的 Canvas 里读
-    val bars = if (isPlaying) {
+    val bars = if (isPlaying && LocalTabActive.current) {
+        val transition = rememberInfiniteTransition(label = "MiniWave")
         listOf(
             transition.animateFloat(
                 initialValue = 0.35f,

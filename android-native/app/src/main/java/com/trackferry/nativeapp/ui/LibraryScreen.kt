@@ -2508,6 +2508,7 @@ fun PlayingEqBars(
     maxHeight: Dp = 14.dp,
     modifier: Modifier = Modifier,
 ) {
+    if (!LocalTabActive.current) return
     val infinite = rememberInfiniteTransition(label = "PlayingEq")
     // 只拿 State，不在组合阶段读值：柱高在绘制阶段取，跳动时零重组零重排
     val h1 = infinite.animateFloat(

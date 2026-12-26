@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.ui
 
+import android.animation.ValueAnimator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,8 @@ import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.network.FolderNodePayload
 import com.trackferry.nativeapp.network.FolderTreePayload
+import com.trackferry.nativeapp.stage.Aurora
+import com.trackferry.nativeapp.stage.AuroraMood
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -157,6 +160,42 @@ class PhoneLayoutFixesTest {
         rule.runOnIdle { waiting.value = true }
         rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertIsDisplayed()
         assertEquals(before, titleBounds())
+    }
+
+    @Test @Config(sdk = [28])
+    fun staticAnnouncementStillIndicatesLiveVolumeAndCancel() {
+        // 旧系统走位图绘制，可以直接比帧，不依赖图形芯片的着色器。
+        val scale = ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
+        val before = ValueAnimator.getDurationScale()
+        rule.mainClock.autoAdvance = false
+        val mood = mutableStateOf(AuroraMood.Idle)
+        var level = 0.1f
+        lateinit var view: android.view.View
+        try {
+            scale.invoke(null, 0f)
+            rule.setContent {
+                view = androidx.compose.ui.platform.LocalView.current
+                TrackFerryTheme(ThemePreset.Night) {
+                    Aurora(DesignTokens.Layout.auroraButtonDp, mood = mood.value, level = { level })
+                }
+            }
+            fun frame(): android.graphics.Bitmap {
+                rule.mainClock.advanceTimeBy(400)
+                val b = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+                rule.runOnUiThread { view.draw(android.graphics.Canvas(b)) }
+                return b
+            }
+            assertTrue(frame().sameAs(frame()))
+            mood.value = AuroraMood.Live
+            val quiet = frame()
+            level = 1f
+            val loud = frame()
+            assertTrue(!quiet.sameAs(loud))
+            mood.value = AuroraMood.Cancel
+            assertTrue(!loud.sameAs(frame()))
+        } finally {
+            scale.invoke(null, before)
+        }
     }
 
     @Test fun songCreditsStayOnOneTightLine() {
