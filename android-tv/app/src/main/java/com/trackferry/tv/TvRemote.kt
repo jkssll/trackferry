@@ -299,9 +299,9 @@ internal class TvRemote(
         previousWrite = now
         val key = nas.link.server.pin
         if (CarMode.on.value) {
-            // phase=buffering 也可能已经按了暂停，必须单独保存播放意愿。播完不自动重放。
-            state.put("car_playing", player.playWhenReady &&
-                (player.isPlaying || player.playbackState == Player.STATE_BUFFERING))
+            // 断网等待时 stop 会进入 IDLE，播放意愿仍在。播完和解码错误不自动重放。
+            state.put("car_playing", player.playWhenReady && player.playbackState != Player.STATE_ENDED &&
+                (player.playerError == null || player.playerError.carNetworkFailure()))
             progress.edit().putString(key, state.toString()).apply()
             if (writtenQueue == revision) return
         }
@@ -326,6 +326,9 @@ internal class TvRemote(
         val refs = disk.getString("${nas.link.server.pin}:queue", null)?.let { runCatching { JSONArray(it) }.getOrNull() }
             ?: data.optJSONArray("queue") ?: return
         if (refs.length() !in 1..MAX_QUEUE) return
+        // 空队列还不会出声。先设置意愿，这样解析期间的暂停（包括媒体键）就不会被回填覆盖。
+        val resuming = CarMode.on.value && resume
+        if (resuming) player.playWhenReady = true
         scope.launch {
             try {
                 val items = withContext(Dispatchers.IO) { if (CarMode.on.value) resolveInCar(nas, refs) else nas.resolve(refs) }
@@ -337,11 +340,13 @@ internal class TvRemote(
                 player.setMediaItems(media, data.optInt("index").coerceIn(media.indices), data.optLong("position_ms").coerceAtLeast(0))
                 player.startMode(data.optString("mode"), arranged = true)
                 setContinuation(data.optBoolean("drift", false), data.optString("list"), data.optString("playlist_id"), data.optLong("session_ms"))
-                if (car && CarMode.on.value) player.playWhenReady = resume
                 if (!CarMode.on.value || !CarNet.offline.value || player.playWhenReady ||
                     CarStore.playable(player.currentMediaItem?.localConfiguration?.uri)) player.prepare()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* A failed restore must leave the new playback queue alone. */ }
+            finally {
+                if (resuming && link === nas && player.mediaItemCount == 0) player.pause()
+            }
         }
     }
 

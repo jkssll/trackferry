@@ -132,12 +132,7 @@ class PlaybackServiceTest {
             CarStore.release()
         }
         fun restored(player: Player) {
-            for (i in 1..200) {
-                shadowOf(Looper.getMainLooper()).idleFor(20, java.util.concurrent.TimeUnit.MILLISECONDS)
-                if (player.currentMediaItem != null) break
-                Thread.sleep(5)
-            }
-            assertEquals("42", player.currentMediaItem?.identity)
+            waitForQueue(player)
             assertEquals(2345L, player.currentPosition)
         }
         try {
@@ -156,6 +151,56 @@ class PlaybackServiceTest {
             assertFalse("存过的列表不应等待服务器", "resolve" in requested)
             assertEquals(1, requested.count { it == "audio" })
         } finally { NasPlayback.connection = null }
+    }
+
+    @Test fun idleWhileWaitingForNetworkStillResumesAfterRestart() {
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("断网") }.build()
+        NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+        try {
+            start(true, true) { session ->
+                val player = session.player
+                player.setMediaItem(NasTrack(42, "路上", "", "", "", 10000).mediaItem(true), 2345)
+                player.play()
+                CarNet.lost()
+                player.stop()
+                assertTrue(player.playWhenReady)
+                assertEquals(Player.STATE_IDLE, player.playbackState)
+            }
+            CarNet.lost()
+            start(true, true) { session ->
+                waitForQueue(session.player)
+                assertTrue(session.player.playWhenReady)
+                assertEquals(2345L, session.player.currentPosition)
+            }
+        } finally { NasPlayback.connection = null; CarNet.reset() }
+    }
+
+    @Test fun pauseWhileQueueIsStillResolvingOverridesSavedPlaybackIntent() {
+        val app = RuntimeEnvironment.getApplication()
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("断网") }.build()
+        NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+        app.getSharedPreferences("tv_playback", 0).edit().putString("a",
+            """{"revision":"saved","car_playing":true,"queue":[{"id":42}]}""").apply()
+        CarNet.lost()
+        try {
+            start(true, true) { session ->
+                assertEquals(0, session.player.mediaItemCount)
+                session.player.pause()
+                waitForQueue(session.player)
+                assertFalse(session.player.playWhenReady)
+            }
+        } finally { NasPlayback.connection = null; CarNet.reset() }
+    }
+
+    private fun waitForQueue(player: Player) {
+        for (i in 1..200) {
+            shadowOf(Looper.getMainLooper()).idleFor(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (player.currentMediaItem != null) break
+            Thread.sleep(5)
+        }
+        assertEquals("42", player.currentMediaItem?.identity)
     }
 
     @Test fun hiddenEntryCanBeUnlockedWhileRunning() = start(touch = false, on = false) { session ->

@@ -108,7 +108,7 @@ class PlaybackService : MediaSessionService() {
                 val media = DefaultMediaSourceFactory(this@PlaybackService)
                 if (carReady) {
                     // 能开车机模式的设备：每首歌开始取的时候看开关，关着就还是 sources
-                    media.setDataSourceFactory { sources.createDataSource().let { if (CarMode.on.value) CarStore.Source(it) else it } }
+                    media.setDataSourceFactory { sources.createDataSource().let { if (CarMode.on.value) CarStore.Source(it, applicationContext) else it } }
                     media.setLoadErrorHandlingPolicy(CarRetry())
                 } else media.setDataSourceFactory(sources)
                 setMediaSourceFactory(media)

@@ -731,7 +731,7 @@ internal object CarStore {
     }
 
     /** 播放器用的入口。一个实例只服务一次播放：放出过声音数据后，从头到尾都是同一份。 */
-    class Source(private val plain: DataSource) : DataSource {
+    class Source(private val plain: DataSource, private val context: Context? = null) : DataSource {
         private val listeners = mutableListOf<TransferListener>()
         private var fixed: Int? = null
         private var made: Pair<String, DataSource>? = null
@@ -747,6 +747,10 @@ internal object CarStore {
         override fun open(spec: DataSpec): Long {
             asked = spec.uri.toString()
             val track = if (spec.uri.host == "trackferry.invalid") spec.uri.getQueryParameter("track")?.toLongOrNull() else null
+            // 冷启动立即点歌时，取流线程可能早于后台调度器。先等到本机索引可用。
+            if (track != null && context != null && CarMode.on.value) synchronized(CarStore) {
+                if (root == null) CarStore.open(context)
+            }
             val mine = owner()
             if (track == null || mine.isEmpty() || !CarMode.on.value) { on = plain; return plain.open(spec) }
             val want = spec.uri.getQueryParameter("kbps")?.toIntOrNull() ?: 0
