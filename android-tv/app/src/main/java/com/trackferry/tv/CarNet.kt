@@ -333,6 +333,9 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
             tidy()
         }
         val item = player.currentMediaItem
+        val low = item != null && player.playWhenReady && !CarStore.playable(item.address) &&
+            (player.playbackState == Player.STATE_BUFFERING || player.isLoading && player.totalBufferedDuration < 30_000)
+        if (low != CarKeeper.yielding) { CarKeeper.yielding = low; CarKeeper.wake() }
         if (item == null || nas == null) { rest(); return }
         if (item.mediaId != last) {
             last = item.mediaId
@@ -384,7 +387,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
 
     /** 当前歌只由播放器写，切歌后也不追着补。提前存的歌写完再查，播放器可能占着同一段。 */
     private fun store(nas: NasConnection) {
-        if (CarMode.keep.value == CarKeep.Off || last == cleared) { rest(); return }
+        if (CarKeeper.pending || CarMode.keep.value == CarKeep.Off || last == cleared) { rest(); return }
         val items = near().map(player::getMediaItemAt).filter { it.libraryTrack != null }.distinctBy { it.libraryTrack }
         CarStore.keep = items.mapNotNullTo(HashSet()) { it.libraryTrack }
         busy = if (player.isLoading) busy + 1 else 0
@@ -398,7 +401,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
             if (CarStore.leaving(id)) continue
             val want = item.address?.getQueryParameter("kbps")?.toIntOrNull() ?: 0
             val have = CarStore.stored(id)
-            val copy = pickCopy(want, have, offline = id == track)
+            val copy = pickCopy(want, have, offline = id == track || CarStore.kept(id))
             val key = id to copy
             // Media3 自己也会把后面的歌存完。它还在加载时只补封面和歌词，不抢着下音频。
             if (copy !in have && (id == track || busy > 0 || !player.isPlaying)) continue
@@ -408,7 +411,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
             job = scope.launch(Dispatchers.IO) {
                 val failed = try {
                     item.song()?.let(CarStore::describe)
-                    if (fetch != null) fetch.cache() else CarStore.check(id)
+                    if (fetch != null) fetch.cache() else if (!CarStore.kept(id)) CarStore.check(id)
                     if (copy !in CarStore.stored(id)) throw IOException("这首还没存完")
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     CarStore.dress(nas, id)

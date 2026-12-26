@@ -127,6 +127,7 @@ internal object CarStore {
     @Volatile private var cache: SimpleCache? = null
     @Volatile private var root: File? = null
     private val copies = ConcurrentHashMap<String, CarCopy>()
+    private val cacheKeysWithLength = hashSetOf<String>()
     private val byTrack = ConcurrentHashMap<String, Set<String>>()
     private val extraSizes = mutableMapOf<String, Long>()
     private val keptExtras = mutableSetOf<String>()
@@ -161,6 +162,7 @@ internal object CarStore {
         if (!CarMode.on.value) return
         try {
             CarLibrary.open(context, link)
+            ownerOf = null
             root = home(context)
             if (cache != null || !force && !CarLibrary.hasSelections() && CarMode.keep.value == CarKeep.Off && !home(context).exists()) return
             val db = StandaloneDatabaseProvider(context.applicationContext)
@@ -186,6 +188,7 @@ internal object CarStore {
         database = null
         CarLibrary.close()
         root = null
+        cacheKeysWithLength.clear()
         byTrack.clear()
         artwork.clear()
         extraSizes.clear()
@@ -334,6 +337,7 @@ internal object CarStore {
         val discard = HashSet<String>()
         for (key in keys) {
             try { cache?.removeResource(key) } catch (_: Exception) { continue }
+            cacheKeysWithLength.remove(key)
             doomed.remove(key)
             forget(key)?.let { discard.addAll(it.files()) }
         }
@@ -360,7 +364,7 @@ internal object CarStore {
         if (full != null) return full.bytes to full.bytes
         val partial = copies[key]?.bytes ?: 0L
         val active = writing.firstOrNull { it.key == key }
-        if (active == null && partial == 0L) return 0L to 0L
+        if (active == null && partial == 0L && key !in cacheKeysWithLength) return 0L to 0L
         return (active?.done ?: partial) to (version(key)?.total ?: 0L)
     }
 
@@ -410,8 +414,9 @@ internal object CarStore {
             (mine.isNotEmpty() && !key.startsWith("$mine/") && !kept(key)) ||
                 (key in doomed && copies[key]?.track != playing)
         })
-        if (CarMode.keep.value == CarKeep.Off) clear(playing)
-        else {
+        if (CarMode.keep.value == CarKeep.Off) {
+            if (automatic > 0 || writing.any { !kept(it.key) }) clear(playing) else publish()
+        } else {
             val locked = writing.mapTo(mutableSetOf()) { it.track }
             playing?.let(locked::add)
             val room = makeRoom(copies.values.filterNot { kept(it.key) }, 0, automatic, CarMode.keep.value.bytes, available(), 0, locked)
@@ -433,24 +438,24 @@ internal object CarStore {
     private fun address(track: Long, kbps: Int): Uri = Uri.parse(MEDIA_ORIGIN).buildUpon()
         .appendQueryParameter("track", track.toString()).appendQueryParameter("kbps", kbps.toString()).build()
 
-    private fun through(key: String, kbps: Int, strict: Boolean): CacheDataSource? {
+    private fun through(key: String, kbps: Int, strict: Boolean, calls: okhttp3.Call.Factory = NasPlayback.calls): CacheDataSource? {
         val store = cache ?: return null
         val since = generation
-        val guard = Guard(audioSource(), key, kbps, since)
+        val guard = Guard(audioSource(calls), key, kbps, since, strict)
         return CacheDataSource.Factory().setCache(store).setUpstreamDataSourceFactory { guard }
             .setCacheWriteDataSinkFactory { Sink(store, key, strict, since) }
             .setFlags(if (strict) 0 else CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
     }
 
-    private fun audioSource() = OkHttpDataSource.Factory(NasPlayback.calls)
+    private fun audioSource(calls: okhttp3.Call.Factory = NasPlayback.calls) = OkHttpDataSource.Factory(calls)
         .setContentTypePredicate { audioType(it) }.createDataSource()
 
     /** 提前存一首，已有的部分不重取。阻塞，可以从别的线程 cancel。 */
-    fun writer(track: Long, kbps: Int): CacheWriter? {
+    fun writer(track: Long, kbps: Int, calls: okhttp3.Call.Factory = NasPlayback.calls): CacheWriter? {
         if (!CarMode.on.value || CarMode.keep.value == CarKeep.Off && !kept(track)) return null
         val mine = owner().ifEmpty { return null }
         val key = carKey(mine, track, kbps)
-        val from = through(key, kbps, strict = true) ?: return null
+        val from = through(key, kbps, strict = true, calls = calls) ?: return null
         return CacheWriter(from, DataSpec.Builder().setUri(address(track, kbps)).setKey(key).setFlags(DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN).build(), null, null)
     }
 
@@ -494,7 +499,7 @@ internal object CarStore {
     }
 
     /** 每次从网络接着取时核对是不是同一版，不是就整首重来，绝不把两版拼在一起。 */
-    private class Guard(private val http: OkHttpDataSource, private val key: String, private val kbps: Int, private val since: Long) : DataSource by http {
+    private class Guard(private val http: OkHttpDataSource, private val key: String, private val kbps: Int, private val since: Long, private val download: Boolean) : DataSource by http {
         private var seen = version(key)
         private var bytes = 0L
         private var spent = 0L
@@ -511,13 +516,17 @@ internal object CarStore {
             if (got != null) {
                 seen = got
                 synchronized(CarStore) {
-                    if (since == generation && version(key) == null) edit(key, TOTAL to got.total, STAMP to got.stamp)
+                    if (since == generation && version(key) == null) {
+                        cacheKeysWithLength.add(key)
+                        edit(key, TOTAL to got.total, STAMP to got.stamp)
+                    }
                 }
             }
             return length
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (download) return http.read(buffer, offset, length)
             val from = System.nanoTime()
             val n = http.read(buffer, offset, length)
             spent += System.nanoTime() - from
@@ -658,7 +667,7 @@ internal object CarStore {
         val missed = try {
             if (!art.exists()) nas.carArt(song)?.let { art.keepBytes(it, since) }
             null
-        } catch (e: IOException) { e } // 封面暂时取不到，仍然存歌词
+        } catch (e: IOException) { if (linkState(e) == LinkState.Rejected) throw e else e } // 封面暂时取不到，仍然存歌词
         try { if (generation == since && lyricFile(mine, track)?.exists() == false) nas.lyrics(track) }
         catch (e: TvHttpError) { if (linkState(e) != LinkState.Answered) throw e /* 服务器说没有就是没有 */ }
         if (missed != null) throw missed

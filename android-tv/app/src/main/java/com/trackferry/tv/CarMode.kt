@@ -37,6 +37,12 @@ internal object CarMode {
     private val chosen = MutableStateFlow(CarSize.Auto)
     private val shown = MutableStateFlow(false)
     private val room = MutableStateFlow(CarKeep.Off)
+    private val quality = MutableStateFlow(320)
+    private val metered = MutableStateFlow(false)
+    private val paused = MutableStateFlow(false)
+    val keepKbps: StateFlow<Int> = quality
+    val keepMetered: StateFlow<Boolean> = metered
+    val keepPaused: StateFlow<Boolean> = paused
     val on: StateFlow<Boolean> = active
     val size: StateFlow<CarSize> = chosen
     /** 歌曲最多在本机存多少，见 CarStore.kt。关着车机模式时不看它。 */
@@ -61,12 +67,32 @@ internal object CarMode {
     /** 第一次按剩余空间定，之后就按那次的来。 */
     private fun loadKeep(context: Context) {
         val app = context.applicationContext
-        val kept = store(app).getString("keep", null)
+        val settings = store(app)
+        quality.value = settings.getInt("keep_kbps", 320)
+        metered.value = settings.getBoolean("keep_metered", false)
+        paused.value = settings.getBoolean("keep_paused", false)
+        val kept = settings.getString("keep", null)
         CarKeep.entries.firstOrNull { it.key == kept }?.let { room.value = it; return }
         CoroutineScope(Dispatchers.Main).launch {
             val free = withContext(Dispatchers.IO) { app.noBackupFilesDir.usableSpace }
             if (!store(app).contains("keep")) choose(app, keepByDefault(free))
         }
+    }
+
+    fun keepQuality(context: Context, kbps: Int) {
+        require(kbps == 320 || kbps == 192 || kbps == 0)
+        store(context).edit().putInt("keep_kbps", kbps).apply()
+        quality.value = kbps
+    }
+
+    fun allowMetered(context: Context, allow: Boolean) {
+        store(context).edit().putBoolean("keep_metered", allow).apply()
+        metered.value = allow
+    }
+
+    fun pauseKeep(context: Context, pause: Boolean) {
+        store(context).edit().putBoolean("keep_paused", pause).apply()
+        paused.value = pause
     }
 
     fun choose(context: Context, keep: CarKeep) {

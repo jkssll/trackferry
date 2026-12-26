@@ -786,6 +786,7 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
     /** 存歌时一起存的封面原图：先用它自己的，没有就按歌名找，和 rememberSongArt 同一个顺序。 */
     fun carArt(song: NasTrack): ByteArray? {
         fun bytes(url: HttpUrl) = http.newCall(Request.Builder().url(url).header("Authorization", "Bearer ${link.token}").build()).execute().use { r ->
+            if (r.code == 401 || temporaryStatus(r.code)) throw TvHttpError(r.code, "封面暂不可用")
             r.takeIf { it.isSuccessful }?.peekBody(2L * 1024 * 1024 + 1)?.bytes()?.takeIf { it.size in 1..2 * 1024 * 1024 }
         }
         val base = { link.server.address.newBuilder().addPathSegments("$API/cover").addQueryParameter("size", "600") }
