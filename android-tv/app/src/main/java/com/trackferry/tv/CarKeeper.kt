@@ -248,22 +248,23 @@ internal object CarKeeper {
         private val next = mutableMapOf<String, Long>()
         private var connection: NasConnection? = null
         private var network: Network? = null
-        var pending = false
-            private set
+        // 只数本次连接连续读失败的轮数。没有待读列表时为 null。
+        private var failures: Int? = null
+        val retrySoon get() = failures == 1
 
         fun due(nas: NasConnection, owner: String, online: Network?, selected: Boolean): Boolean {
             if (connection !== nas || network != online) {
                 connection = nas
                 network = online
-                pending = online != null && selected
+                failures = if (online != null && selected) 0 else null
             }
-            if (!selected) pending = false
-            return pending && SystemClock.elapsedRealtime() >= (next[owner] ?: 0L)
+            if (!selected) failures = null
+            return failures != null && SystemClock.elapsedRealtime() >= (next[owner] ?: 0L)
         }
 
         fun finished(owner: String, readAny: Boolean) {
-            pending = !readAny
-            next[owner] = SystemClock.elapsedRealtime() + if (readAny) 600_000L else 30_000L
+            failures = if (readAny) null else (failures ?: 0) + 1
+            next[owner] = SystemClock.elapsedRealtime() + if (retrySoon) 30_000L else 600_000L
         }
     }
 
@@ -326,9 +327,12 @@ internal object CarKeeper {
         }
 
         private fun valid() = version == revision.get() && CarMode.on.value && NasPlayback.connection === nas
-        private fun allowed() = valid() && !CarMode.keepPaused.value && foreground && !yielding &&
+        private fun canRead() = valid() && !CarMode.keepPaused.value && !CarKeepService.timedOut &&
+            (NasPlayback.visible || foreground) &&
             !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered &&
             net?.activeNetwork?.let { !needsConsent(it) } == true
+
+        private fun allowed() = foreground && !yielding && canRead()
 
         private fun needsConsent(now: Network) = nas.link.server.web && !CarMode.keepMetered.value && confirmed != now
 
@@ -358,10 +362,11 @@ internal object CarKeeper {
             var saved = true
             val job = scope.launch {
                 for (list in selected) {
-                    if (!isActive || !allowed() || net?.activeNetwork != startedOn) throw CancellationException()
+                    if (!isActive || !canRead() || net?.activeNetwork != startedOn) throw CancellationException()
                     val item = Collection(list.name, list.key.type, list.key.id)
                     val tracks = try { runInterruptible { nas.listeningQueue(item).tracks } }
                     catch (e: CancellationException) { throw e }
+                    catch (e: TvHttpError) { if (e.status == 404) readAny = true; continue }
                     catch (_: Exception) { continue }
                     readAny = true
                     val seen = list.ids.toHashSet()
@@ -376,7 +381,7 @@ internal object CarKeeper {
 
         private fun collectRefresh(gate: RefreshGate) {
             val round = refreshing ?: return
-            if (round.startedOn != network || !allowed()) {
+            if (round.startedOn != network || !canRead()) {
                 round.job.cancel()
                 refreshing = null
                 return
@@ -400,6 +405,7 @@ internal object CarKeeper {
             listsChanged = true
             val added = fresh.filterNot { it.id in tasks }
             if (added.isEmpty()) return@synchronized true
+            finished = null
             for (song in added) CarStore.describe(song, owner)
             CarStore.selectionChanged()
             for (song in added) {
@@ -493,6 +499,10 @@ internal object CarKeeper {
         fun stop() {
             refreshing?.job?.cancel()
             refreshing = null
+            stopDownloads()
+        }
+
+        private fun stopDownloads() {
             for ((id, transfer) in running) {
                 transfer.cancel()
                 tasks[id] = transfer.task
@@ -506,29 +516,30 @@ internal object CarKeeper {
             updateNetwork()
             collectRefresh(gate)
             val due = gate.due(nas, owner, network.takeUnless { offline }, canRefresh)
-            if (due) finished = null
-            finished?.let { return it }
-            collect()
-            if (!due && refreshing == null && waiting.isEmpty() && extras.isEmpty() && running.isEmpty()) {
+            if (due && refreshing == null && canRead()) refreshing = Refresh(scope)
+            if (active) collect()
+            // 读列表本身不启动存歌服务。有新增下载时才离开原来的完成或失败状态。
+            val paused = CarMode.keepPaused.value || CarKeepService.timedOut
+            if (!active && waiting.isEmpty() && extras.isEmpty()) {
                 if (short.isNotEmpty()) return KeepStatus.NoSpace
-                // 音频已存齐，但列表全失败后的重试仍属这一次存歌。
-                if (!gate.pending) confirmed = null
-                return when {
+                if (due && paused) return KeepStatus.Paused
+                if (due && metered) return KeepStatus.Metered
+                if (!due && !gate.retrySoon) confirmed = null
+                return finished ?: when {
                     tasks.isEmpty() -> KeepStatus.Idle
                     tasks.values.any { it.failed } -> KeepStatus.Failed
                     else -> KeepStatus.Complete
                 }.also { finished = it }
             }
             if (!allowed()) {
-                if (running.isNotEmpty() || refreshing != null) stop()
+                if (active) stopDownloads()
                 return when {
-                    CarMode.keepPaused.value || CarKeepService.timedOut -> KeepStatus.Paused
+                    paused -> KeepStatus.Paused
                     offline -> KeepStatus.Offline
                     metered -> KeepStatus.Metered
                     else -> KeepStatus.Saving
                 }
             }
-            if (due && refreshing == null) refreshing = Refresh(scope)
             val now = SystemClock.elapsedRealtime()
             while (running.values.count { !it.extra } < 3 && running.values.none { !it.extra && !it.receiving }) {
                 val next = waiting.takeDue(now) ?: break
