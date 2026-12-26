@@ -1,6 +1,7 @@
 package com.trackferry.tv
 
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -52,6 +54,20 @@ internal fun carOffline(): Boolean {
     val on by CarMode.on.collectAsState()
     val offline by CarNet.offline.collectAsState()
     return on && offline
+}
+
+/** 没网又没有缓冲可放了，就关掉 MV 回去听歌。先等一下，免得刚好在这时连上。 */
+@Composable
+internal fun CarMvWatch(show: MvShow) {
+    val context = LocalContext.current
+    val offline = carOffline()
+    val stuck = offline && show.stranded
+    LaunchedEffect(show, stuck) {
+        if (!stuck) return@LaunchedEffect
+        delay(1_500)
+        show.cut()
+        Toast.makeText(context, "没网了，MV 先关掉", Toast.LENGTH_SHORT).show()
+    }
 }
 
 /** 没网时顶上的一行字，连上就没了。 */

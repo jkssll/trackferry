@@ -30,6 +30,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -129,11 +131,25 @@ internal class TvMvDeck(private val player: () -> Player?) : MvDeck {
         freed = false
     }
     override fun resume() { player()?.let { if (it.playbackState == Player.STATE_ENDED) it.seekToDefaultPosition(); go(it) } }
+    override fun seek(ms: Long) {
+        val p = player()?.takeIf { it.isCurrentMediaItemSeekable } ?: return
+        // MV 常比歌长，别一下挪到歌的末尾外面
+        p.seekTo(if (p.duration > 0) ms.coerceIn(0, (p.duration - 5_000).coerceAtLeast(0)) else ms)
+    }
     override fun next() { player()?.let { TvOrder.next(it); go(it) } }
     private fun go(p: Player) {
         freed = false
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
+    }
+}
+
+/** 车上信号常断一下又好：手上的缓冲还在放，后台多试几次再认输。服务器明说没有的照旧马上停。 */
+@OptIn(UnstableApi::class)
+internal class CarMvRetry : DefaultLoadErrorHandlingPolicy(8) {
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val status = (info.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        return if (status != null && !temporaryStatus(status)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
     }
 }
 
@@ -144,7 +160,8 @@ internal class ExoVideo(context: Context, private val show: MvShow, item: MvItem
     private val memory = (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).memoryClass
     private var gone = false
     private val player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
-        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(OkHttpDataSource.Factory(NasPlayback.videos)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(OkHttpDataSource.Factory(NasPlayback.videos))
+            .apply { if (CarMode.on.value) setLoadErrorHandlingPolicy(CarMvRetry()) })
         // 默认会囤一百多兆，内存小的盒子受不了
         .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes((memory / 4).coerceIn(12, 48) shl 20).build())
         .setAudioAttributes(movieSound, true)

@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +20,8 @@ import com.trackferry.tv.CarPageKit.progress
 import com.trackferry.tv.CarPageKit.song
 import com.trackferry.tv.CarPageKit.tap
 import com.trackferry.tv.CarPageKit.texts
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -200,6 +203,81 @@ class CarPagesTest {
         settle()
         tap(host, "已存到车里")
         shows("再点一次就取消"); shows("从车里删掉")
+    }
+
+    private class SilentDeck : MvDeck {
+        val did = mutableListOf<String>()
+        private var on = true
+        override val volume = 1f
+        override fun song() = MvOn("a", 1, on, 3)
+        override fun holds(entry: String) = true
+        override fun later(then: () -> Unit) {}
+        override fun pause() { on = false }
+        override fun free() {}
+        override fun ready() {}
+        override fun resume() { on = true; did += "放" }
+        override fun seek(ms: Long) { did += "到$ms" }
+        override fun next() {}
+    }
+    private class StillVideo : MvVideo {
+        override var on = true
+        override val position = 83_000L
+        override fun seek(ms: Long) {}
+        override fun sleep() {}
+        override fun wake() {}
+        override fun release() {}
+    }
+    private val anything = object : MvCan {
+        override fun picture(mime: String, width: Int, height: Int) = true
+        override fun sound(mime: String) = true
+    }
+
+    @Test fun mvEntriesHideWithoutNetworkAndComeBack() {
+        CarPageKit.movies(1)
+        val host1 = MvHost(app, CoroutineScope(Dispatchers.Unconfined), SilentDeck()) { null }
+        val nas = NasConnection(CarPageKit.link())
+        val entries: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalMvHost provides host1) { Column { MvTag(1); TvSongActions(nas, song(1), {}) } }
+        }
+        open(content = entries)
+        shows("看 MV")
+        assertTrue(CarPageKit.nodes(host.activity.window).any { it.text == "MV" || it.text == "有 MV" })
+        CarNet.lost(); settle()
+        hides("看 MV"); shows("加入歌单")
+        assertFalse(CarPageKit.nodes(host.activity.window).any { it.text.contains("MV") })
+        CarNet.back(); settle()
+        shows("看 MV")
+        host.close()
+        CarMode.choose(app, false)
+        CarNet.lost()
+        open(car = false, content = entries)
+        shows("看 MV")
+    }
+
+    @Test fun mvFallsBackToTheSongOnlyWhenItRunsDryOffline() {
+        val deck = SilentDeck()
+        val video = StillVideo()
+        var closed = false
+        val item = MvItem(1, "x", "mp4", "h264", "aac", 1920, 1080, 240_000)
+        val show = MvShow(MvSong(1, "歌", "歌手"), deck, anything, CoroutineScope(Dispatchers.Unconfined), { listOf(item) }, { _, _, _ -> video }, { closed = true })
+        show.start()
+        show.drawn(video)
+        show.state(video, wants = true, buffering = false, length = 240_000)
+        open { CarMvWatch(show) }
+        CarNet.lost(); host.advance(100)
+        assertFalse("缓冲还在放", closed)
+        CarNet.back(); host.advance()
+        show.state(video, wants = true, buffering = true, length = 240_000); host.advance(100)
+        assertFalse("有网时卡一下是正常缓冲", closed)
+        CarNet.lost(); host.advance(20)
+        assertFalse(closed)
+        CarNet.back(); host.advance(100)
+        assertFalse("抖一下又好了", closed)
+        CarNet.lost(); host.advance(60)
+        assertTrue(closed)
+        assertEquals(listOf("到83000", "放"), deck.did)
+        CarNet.back(); host.advance(60)
+        assertTrue("连上也不自己跳回 MV", closed && deck.did.size == 2)
     }
 
     @Test fun arrowKeysReachButtonsAndSources() {

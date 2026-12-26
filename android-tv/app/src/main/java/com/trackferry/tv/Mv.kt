@@ -102,6 +102,8 @@ internal interface MvDeck {
     /** 解码器还给歌，不出声。 */
     fun ready()
     fun resume()
+    /** 当前这首挪到这一秒，不管在不在放。 */
+    fun seek(ms: Long)
     fun next()
 }
 
@@ -133,6 +135,16 @@ internal class MvLeave(track: Long, private val deck: MvDeck) {
 
     /** 完整看完：原来就在放这首的放下一首，从别处点进来的回到原来的歌；原来停着，或此刻列表里只有这一首，就停在这里。 */
     fun done() = once { if (!mine) resume() else if (was && same() && (deck.song()?.count ?: 0) > 1) deck.next() else deck.ready() }
+
+    /**
+     * 车机没网，MV 放不下去了：是同一首歌就从 MV 的 [ms] 接着，不是就回到原来那首和它的秒数。
+     * [play] 为假是用户按过暂停，只挪位置不出声。
+     */
+    fun carry(ms: Long?, play: Boolean) = once {
+        val same = same()
+        if (same && mine && ms != null) deck.seek(ms)
+        if (same && play && (was || mine)) deck.resume() else deck.ready()
+    }
 
     /** 什么都不接：歌已经响了，或要换别的歌。 */
     fun drop() = once(deck::ready)
@@ -203,12 +215,23 @@ internal class MvShow(
     /** 点开那一刻在放的歌。 */
     private var before: MvOn? = null
     private var awake = true
+    /** 是连不上才停的，不是文件或格式的问题。 */
+    private var cutOff = false
+    /** 眼前这个视频放出过画面，或是从半路接着开的，它的秒数才算数。 */
+    private var underway = false
     /** 试过放不了的，不再自动选它。 */
     private val bad = mutableSetOf<Long>()
 
     /** 放起来过，歌已经为它停下；没有的话歌一直在响。 */
     val started get() = leave != null
     val songOn get() = deck.song()?.on == true
+    /** 正等着网络：还在打开、缓冲放完了，或已经因为连不上停住。手上还有缓冲时不算。 */
+    val stranded get() = !over && when (phase) {
+        MvPhase.Opening -> true
+        MvPhase.On -> waiting
+        MvPhase.Failed -> cutOff
+        MvPhase.Blocked -> false
+    }
     /** MV 已经不占声音，播放、暂停键归歌；正在挑另一个时也一样。 */
     val out get() = over || phase == MvPhase.Blocked || phase == MvPhase.Failed
     fun playable(v: MvItem) = v.id !in bad && mvVerdict(v, can).fit != MvFit.No
@@ -219,6 +242,7 @@ internal class MvShow(
 
     private fun load(prefer: Long?, from: Long) {
         phase = MvPhase.Opening
+        cutOff = false
         why = ""
         seen = false
         wants = true
@@ -228,6 +252,7 @@ internal class MvShow(
         job?.cancel()
         job = scope.launch {
             val found = try { ask() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                cutOff = linkState(e) == LinkState.Lost
                 fail(if (e is TvHttpError && e.status == 404) GONE else e.tvMessage("连不上 TrackFerry，MV 没能打开。"))
                 return@launch
             }
@@ -246,6 +271,7 @@ internal class MvShow(
         video?.release()
         item = v
         at = from
+        underway = from > 0
         seen = false
         waiting = true
         ratio = 0f
@@ -289,7 +315,7 @@ internal class MvShow(
 
     // ---- 播放器说的话；换过视频以后，旧的那个说什么都不算
 
-    fun drawn(from: MvVideo) { if (from === video) seen = true }
+    fun drawn(from: MvVideo) { if (from === video) { seen = true; underway = true } }
     fun shaped(from: MvVideo, r: Float) { if (from === video && r > 0) ratio = r }
     fun state(from: MvVideo, wants: Boolean, buffering: Boolean, length: Long) {
         if (from !== video) return
@@ -313,7 +339,7 @@ internal class MvShow(
         when (fault) {
             MvFault.Gone -> fail(GONE)
             MvFault.Lost -> fail("电视的登录失效了，请重新配对。")
-            MvFault.Broken -> fail(if (seen) "MV 放到一半断开了。" else "连不上 TrackFerry，MV 没能放出来。")
+            MvFault.Broken -> { cutOff = true; fail(if (seen) "MV 放到一半断开了。" else "连不上 TrackFerry，MV 没能放出来。") }
             MvFault.Undecodable -> refused(from, item?.let { mvVerdict(it, can) } ?: MvVerdict(MvFit.Try))
         }
     }
@@ -343,6 +369,17 @@ internal class MvShow(
         job?.cancel()
         letGo()
         when (if (quiet) MvEnd.Away else how) { MvEnd.Back -> leave?.back(); MvEnd.Over -> leave?.done(); MvEnd.Away -> leave?.drop() }
+        closed()
+    }
+
+    /** 车机没网，这个 MV 等不来了：关掉，回去听歌。用户停着的就还停着。 */
+    fun cut() {
+        if (!stranded) return
+        val spot = (video?.position ?: at).takeIf { underway }
+        over = true
+        job?.cancel()
+        letGo()
+        leave?.carry(spot, on && !quiet && front)
         closed()
     }
 
