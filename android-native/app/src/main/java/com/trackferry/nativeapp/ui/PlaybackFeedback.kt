@@ -126,11 +126,11 @@ internal fun rememberEntryPlayback(page: String, playback: StateFlow<PlaybackSna
     }
 
 @Composable
-internal fun PlaybackSpinner() {
+internal fun PlaybackSpinner(color: Color = LocalPalette.current.stone) {
     CircularProgressIndicator(
         modifier = Modifier.size(DesignTokens.Layout.controlSecondaryIconDp),
         strokeWidth = DesignTokens.Layout.space2xsDp,
-        color = LocalPalette.current.stone,
+        color = color,
     )
 }
 

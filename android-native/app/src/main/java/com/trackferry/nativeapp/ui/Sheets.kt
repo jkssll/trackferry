@@ -593,7 +593,7 @@ private fun QueueHeading(text: String) {
 
 /** 播放列表里的一首：本机和音箱共用（网页 `.q-song` 和 `.q-x`）。 */
 @Composable
-private fun QueueSongRow(
+internal fun QueueSongRow(
     artwork: com.trackferry.nativeapp.model.ArtworkPalette,
     coverUrl: String?,
     title: String,
@@ -683,7 +683,11 @@ private fun QueueSongRow(
             }
         }
         trailing()
-        if (busy) PlaybackSpinner() else if (onRemove != null) {
+        if (busy) {
+            Box(Modifier.size(DesignTokens.Layout.folderChildArtDp), contentAlignment = Alignment.Center) {
+                PlaybackSpinner()
+            }
+        } else if (onRemove != null) {
             Box(
                 modifier = Modifier
                     .size(DesignTokens.Layout.folderChildArtDp)

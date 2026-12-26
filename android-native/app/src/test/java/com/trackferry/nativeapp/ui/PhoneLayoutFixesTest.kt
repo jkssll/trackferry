@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -139,6 +140,23 @@ class PhoneLayoutFixesTest {
             rule.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(text) }
             assertTrue(label, !text.single().hasVisualOverflow)
         }
+    }
+
+    @Test fun waitingForQueueEditKeepsTheSongColumnInPlace() {
+        val track = SandboxRepository().library.value.tracks.first()
+        val title = "长长的歌名".repeat(15)
+        val waiting = mutableStateOf(false)
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Obsidian) {
+                QueueSongRow(track.artwork, null, title, track.artist, busy = waiting.value,
+                    enabled = !waiting.value, onRemove = {})
+            }
+        }
+        fun titleBounds() = rule.onNodeWithText(title, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val before = titleBounds()
+        rule.runOnIdle { waiting.value = true }
+        rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertIsDisplayed()
+        assertEquals(before, titleBounds())
     }
 
     @Test fun songCreditsStayOnOneTightLine() {

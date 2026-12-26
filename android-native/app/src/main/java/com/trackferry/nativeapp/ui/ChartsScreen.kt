@@ -895,17 +895,22 @@ fun ChartsScreen(
                                             .padding(vertical = DesignTokens.Layout.folderIndentDp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        if (rowPlayback.waiting == rowKey) PlaybackSpinner() else Text(
-                                            text = rankText,
-                                            color = rankColor,
-                                            style = TextStyle(
-                                                fontSize = if (item.rank <= 3) DesignTokens.TypeSize.body else DesignTokens.TypeSize.caption,
-                                                fontFeatureSettings = "tnum",
-                                            ),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.widthIn(min = DesignTokens.Layout.space5xlDp),
-                                        )
+                                        // 保留实际名次的宽度，三位数和大字号下切到等待也不推挤封面。
+                                        val waiting = rowPlayback.waiting == rowKey
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = rankText,
+                                                color = if (waiting) Color.Transparent else rankColor,
+                                                style = TextStyle(
+                                                    fontSize = if (item.rank <= 3) DesignTokens.TypeSize.body else DesignTokens.TypeSize.caption,
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.widthIn(min = DesignTokens.Layout.space5xlDp),
+                                            )
+                                            if (waiting) PlaybackSpinner()
+                                        }
                                         Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
                                         Box(Modifier.alpha(faded), contentAlignment = Alignment.Center) {
                                             CoverArtwork(

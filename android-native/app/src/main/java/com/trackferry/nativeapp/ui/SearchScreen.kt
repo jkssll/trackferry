@@ -1521,7 +1521,7 @@ private fun SearchHit(track: Track, online: Boolean, isPlaying: Boolean, divider
                 } else {
                     CoverArtwork(artwork = track.artwork, size = 50.dp, cornerRadius = 9.dp, coverUrl = track.coverUrl)
                 }
-                if (waiting) PlaybackSpinner() else if (isPlaying) {
+                if (waiting || isPlaying) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1529,7 +1529,8 @@ private fun SearchHit(track: Track, online: Boolean, isPlaying: Boolean, divider
                             .background(Color.Black.copy(alpha = 0.48f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        PlayingEqBars(color = Color.White, barWidth = 2.5.dp, maxHeight = 15.dp)
+                        if (waiting) PlaybackSpinner(Color.White)
+                        else PlayingEqBars(color = Color.White, barWidth = 2.5.dp, maxHeight = 15.dp)
                     }
                 }
             }
