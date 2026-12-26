@@ -446,4 +446,51 @@ class CarCacheTest {
         assertEquals(320.toByte(), read(spec))
         assertEquals(listOf(128, 320), rates)
     }
+
+    @Test fun explicitCopiesSurvivePressureAndPlayAtHomeEvenWithAutomaticStorageOff() = runBlocking(Dispatchers.IO) {
+        CarStore.writer(1, 192)!!.cache()
+        CarStore.writer(2, 192)!!.cache()
+        val owner = CarLibrary.owner(link)
+        val songs = listOf(1L, 3L).map { NasTrack(it, "歌", "", "", "a", 0) }
+        val key = KeepKey("playlist", "p")
+        CarLibrary.select(owner, key, "歌单", "", ListeningQueue(songs), 320)
+        CarStore.selectionChanged()
+        val free = CarStore.freeSpace
+        try {
+            CarStore.freeSpace = { spareSpace(it.totalSpace) + 10 }
+            val failure = assertThrows(IOException::class.java) { CarStore.writer(3, 320)!!.cache() }
+            assertEquals(90L, generateSequence<Throwable>(failure) { it.cause }.filterIsInstance<NoRoom>().first().shortage)
+            assertEquals(setOf(1L), CarStore.tracks())
+            CarMode.choose(app, CarKeep.Off)
+            CarStore.clear(null)
+            NasPlayback.connection = NasConnection(link.copy(server = link.server.copy(web = false)), fake)
+            assertEquals(192.toByte(), read(DataSpec(mediaUri("1", "", ""))))
+            assertEquals(listOf(192, 192, 320), rates)
+            CarLibrary.remove(owner, key)
+            CarStore.selectionChanged()
+            CarStore.tidy(null)
+            assertTrue(CarStore.tracks().isEmpty())
+        } finally { CarStore.freeSpace = free }
+    }
+
+    @Test fun spaceIsReservedUntilWritersClose() {
+        val free = CarStore.freeSpace
+        val player = source()
+        try {
+            CarStore.freeSpace = { spareSpace(it.totalSpace) + 150 }
+            player.open(DataSpec(mediaUri("1", "", "")))
+            assertEquals(50L, CarStore.available())
+            assertThrows(IOException::class.java) { CarStore.writer(2, 320)!!.cache() }
+            assertTrue(CarStore.stored(2).isEmpty())
+        } finally { player.close(); CarStore.freeSpace = free }
+    }
+
+    @Test fun rebuildingOwnerTableUsesExistingCacheKeys() = runBlocking(Dispatchers.IO) {
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.release()
+        assertTrue(java.io.File(app.noBackupFilesDir, "car_library.db").delete())
+        CarStore.open(app)
+        assertEquals(320.toByte(), read(DataSpec(mediaUri("1", "", ""))))
+        assertEquals(listOf(320), rates)
+    }
 }
