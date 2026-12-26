@@ -12,6 +12,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableLongStateOf
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -62,6 +64,14 @@ class StageDrawingTest {
             assertTrue(view.isLaidOut)
         } finally {
             host.pause().stop().destroy()
+        }
+    }
+
+    @Test fun wrappedLyricsAndTranslations() {
+        val lines = listOf(LyricLine(0, "Prelude"), LyricLine(2000, "One long line that wraps onto the next row\nTranslation"))
+        val position = mutableLongStateOf(3100L)
+        drawEach(StageLyrics.entries) { style, modifier ->
+            LyricFlow(lines, 1, position, 0, false, Teal, modifier, 33.sp, 16.dp, .42f, style)
         }
     }
 

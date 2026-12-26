@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
@@ -699,7 +701,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                                 }
                             }
                             LyricFlow(lyrics, index, position, offset, loadingLyrics, tone, Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp),
-                                size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f)
+                                size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f, style = style.lyrics)
                         }
                     }
                     }
@@ -914,8 +916,12 @@ internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Lon
             if (car?.low != true) PlayerWave(Modifier.fillMaxWidth().height(34.dp), style.wave, playback.playing, animate,
                 coverTone(bitmap, seed), motion, Accent, points = 16)
         }
-        LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f)
+        LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f, style = style.lyrics)
     }
+}
+
+internal enum class StageLyrics(override val id: String, override val label: String) : StageChoice {
+    Classic("classic", "居中"), Left("left", "左对齐"), Large("stage", "大字"), Air("air", "轻盈"),
 }
 
 /**
@@ -925,18 +931,27 @@ internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Lon
  */
 @Composable
 internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, offset: Long, loading: Boolean, tone: Color, modifier: Modifier,
-                      size: androidx.compose.ui.unit.TextUnit, gap: androidx.compose.ui.unit.Dp, lead: Float) {
+                      size: androidx.compose.ui.unit.TextUnit, gap: androidx.compose.ui.unit.Dp, lead: Float,
+                      style: StageLyrics = StageLyrics.Left) {
+    val centered = style != StageLyrics.Left
+    val large = style == StageLyrics.Large
+    val air = style == StageLyrics.Air
+    val font = when { large -> size * 1.21f; air -> size * .91f; else -> size }
+    val spacing = when { large -> gap * 1.17f; air -> gap * .83f; else -> gap }
     BoxWithConstraints(modifier) {
         if (lines.isEmpty()) {
-            Text(if (loading) "歌词读取中…" else "这首歌没有同步歌词", Modifier.align(Alignment.CenterStart), color = Muted, fontSize = size * .72f)
+            Text(if (loading) "歌词读取中…" else "这首歌没有同步歌词", Modifier.align(if (centered) Alignment.Center else Alignment.CenterStart), color = Muted, fontSize = font * .72f)
             return@BoxWithConstraints
         }
-        val list = rememberLazyListState()
-        val top = maxHeight * lead
-        val tail = (maxHeight - top - 40.dp).coerceAtLeast(0.dp)
+        val list = androidx.compose.runtime.key(style) { rememberLazyListState(if (centered) index.coerceAtLeast(0) else 0) }
         val rest by remember(lines, position, offset, index) { derivedStateOf { restAt(lines, index, position.longValue + offset) } }
         // During an interlude the coming line takes the lit place, with its dots.
         val focus = rest?.next ?: index
+        // 折行和译文也计入当前句的实测高度；原来的左对齐继续用原锚点。
+        var activeHeight by remember { mutableIntStateOf(0) }
+        val room = with(LocalDensity.current) { activeHeight.toDp() }
+        val top = if (centered && activeHeight > 0) ((maxHeight - room) / 2).coerceAtLeast(0.dp) else maxHeight * lead
+        val tail = (maxHeight - top - if (centered) 0.dp else 40.dp).coerceAtLeast(0.dp)
         var jump by remember(lines) { mutableStateOf(LyricJump(0, 0f, 0, 0L)) }
         // 车机上手指能翻歌词，松手几秒后回到正在唱的那句；电视上一直是 false
         val hands = LocalCarFrame.current != null
@@ -946,7 +961,7 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
             if (!hands) return@LaunchedEffect
             if (dragged) browsing = true else if (browsing) { delay(4_000); browsing = false }
         }
-        LaunchedEffect(focus, lines, browsing) {
+        LaunchedEffect(focus, lines, browsing, style) {
             if (browsing) return@LaunchedEffect
             val to = focus.coerceAtLeast(0)
             val first = list.firstVisibleItemIndex
@@ -965,38 +980,43 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
             list.scrollToItem(to)
         }
         val sung = remember(tone) { lerp(Color(0xFFFFD9B8), tone, .18f) }
+        val inset = if (centered) (top / maxHeight.coerceAtLeast(1.dp)).coerceIn(.05f, .30f) else .30f
+        val fade = remember(inset) { Brush.verticalGradient(0f to Color.Transparent, inset to Color.Black, 1f - inset to Color.Black, 1f to Color.Transparent) }
         LazyColumn(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, .30f to Color.Black, .70f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                drawRect(fade, blendMode = BlendMode.DstIn)
             },
             state = list, userScrollEnabled = hands,
             contentPadding = PaddingValues(top = top, bottom = tail),
-            verticalArrangement = Arrangement.spacedBy(gap)) {
+            verticalArrangement = Arrangement.spacedBy(spacing)) {
             keyedItemsIndexed(lines, key = { i, _ -> i }) { i, line ->
                 val distance = kotlin.math.abs(i - focus.coerceAtLeast(0))
                 val lit = i == index && rest == null
                 val coming = rest?.next == i
-                val alpha by animateFloatAsState(when { lit -> 1f; browsing -> .74f; coming -> .9f; distance == 1 -> .62f; distance == 2 -> .48f; distance == 3 -> .36f; else -> .26f }, tween(360), label = "lyric alpha")
-                val scale by animateFloatAsState(if (lit) 1f else .80f, tween(420), label = "lyric scale")
+                val alpha by animateFloatAsState(when { lit -> 1f; browsing -> .74f; coming -> .9f; distance == 1 -> if (air) .56f else .62f; distance == 2 -> .48f; distance == 3 -> .36f; else -> .26f }, tween(360), label = "lyric alpha")
+                val scale by animateFloatAsState(when { lit -> 1f; large -> .63f; air -> .89f; else -> .80f }, tween(420), label = "lyric scale")
                 // Further lines go soft; a layer effect, so only on Android 12 and later.
-                val blur by animateFloatAsState(if (lit || coming || browsing) 0f else minOf(distance, 3) * 1.1f, tween(480), label = "lyric blur")
+                val blur by animateFloatAsState(if (centered || lit || coming || browsing) 0f else minOf(distance, 3) * 1.1f, tween(480), label = "lyric blur")
                 val carry = remember(jump.seq) { Animatable(if (System.currentTimeMillis() - jump.at < 400) 1f else 0f) }
                 LaunchedEffect(jump.seq) {
                     if (carry.value == 0f) return@LaunchedEffect
                     delay((i - jump.to + 2).coerceIn(0, 9) * 42L)
                     carry.animateTo(0f, spring(dampingRatio = .8f, stiffness = 150f))
                 }
-                Column(Modifier.graphicsLayer {
+                val alignment = if (centered) Modifier.fillMaxWidth() else Modifier
+                val measure = if (centered && i == focus) Modifier.onSizeChanged { activeHeight = it.height } else Modifier
+                Column(alignment.then(measure).graphicsLayer {
                     translationY = jump.px * carry.value
                     if (Build.VERSION.SDK_INT >= 31 && blur > .3f) renderEffect = BlurEffect(blur, blur, TileMode.Decal)
-                }) {
-                if (coming) RestDots(rest!!, position, offset, size)
+                }, horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
+                if (coming) RestDots(rest!!, position, offset, font)
                 var sweep by remember { mutableStateOf<Pair<TextLayoutResult, List<SweepRow>>?>(null) }
-                Text(line.text, Modifier.graphicsLayer {
+                val ink = if (lit) remember(sung) { SweepInk(sung) } else null
+                Text(line.text, alignment.graphicsLayer {
                     this.alpha = alpha; scaleX = scale; scaleY = scale
-                    transformOrigin = TransformOrigin(0f, .5f)
-                }.then(if (!lit) Modifier else Modifier.drawWithContent {
+                    transformOrigin = TransformOrigin(if (centered) .5f else 0f, .5f)
+                }.then(if (ink == null) Modifier else Modifier.drawWithContent {
                     val (layout, rows) = sweep ?: return@drawWithContent
                     // The words light up as they are sung: warm behind the front, cool ahead of it,
                     // with a soft edge that moves with the music. Only this line, only a redraw.
@@ -1004,9 +1024,11 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
                     val behind = soft * 2.5f
                     val total = rows.minOfOrNull { it.total }?.coerceAtLeast(1f) ?: 1f
                     drawSweep(layout, rows, edgeProgress(progressOf(lines, i, position.longValue + offset), total, behind, soft),
-                        sung, Color(0xFFFFFBF6), Color(0xFFEAF1F3).copy(alpha = .55f), behind = behind, ahead = soft)
-                }), color = Ink, fontSize = size, lineHeight = size * 1.24f,
-                    fontWeight = if (lit) FontWeight.SemiBold else FontWeight.Medium,
+                        ink, behind, soft)
+                }), color = Ink, fontSize = font, lineHeight = font * 1.24f,
+                    textAlign = if (centered) TextAlign.Center else TextAlign.Unspecified,
+                    letterSpacing = when { large -> .026.em; air -> .008.em; else -> androidx.compose.ui.unit.TextUnit.Unspecified },
+                    fontWeight = when { air -> FontWeight.Normal; large && lit -> FontWeight.Bold; lit -> FontWeight.SemiBold; else -> FontWeight.Medium },
                     onTextLayout = { sweep = it to sweepRows(it) })
                 }
             }

@@ -23,6 +23,7 @@ internal interface StageChoice {
 internal data class StageStyle(
     val scene: StageScene = StageScene.Aurora,
     val cover: StageCover = StageCover.Original,
+    val lyrics: StageLyrics = StageLyrics.Left,
     val wave: StageWave = StageWave.Ridge,
 )
 
