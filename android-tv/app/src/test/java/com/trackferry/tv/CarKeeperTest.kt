@@ -518,6 +518,30 @@ class CarKeeperTest {
         } finally { second.cancelAndJoin() }
     }
 
+    @Test fun rekeepAtAnotherQualityGetsANewRestartBudget() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        val owner = CarLibrary.owner(nas.link)
+        val old = CarLibrary.tasks(owner).getValue(1)
+        CarLibrary.save(owner, listOf(old.copy(phase = KeepPhase.Failed, restarts = 3)))
+        CarMode.keepQuality(app, 192)
+        CarKeeper.rekeep(1)
+        truncateOnce = true
+        rejectResume = true
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            val done = withTimeout(5000) { await {
+                ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+                it.status == KeepStatus.Failed || it.status == KeepStatus.Complete
+            } }
+            assertEquals(KeepStatus.Complete, done.status)
+            assertEquals(setOf(192), CarStore.stored(1))
+            assertEquals(3, counts[1])
+        } finally { monitor.cancelAndJoin() }
+    }
+
     @Test fun retryTakesItsOriginalPlaceAsSoonAsItIsDue() = runBlocking {
         count = 4
         delaySecond = true
