@@ -471,7 +471,7 @@ fun TrackFerryRoot(
 
         val acquireEntry = rememberEntryAcquire(app, listSession)
         val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null || it.searchOnline != null }
-        val favorite = rememberFavoriteAction(app, listSession,
+        val favorite = rememberFavoriteAction(app, listSession, currentTrackId = currentTrack?.id,
             place = listOf(activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }))
         val actions = remember(currentTrack?.id, app.repository, favorite) {
             TrackFerryActions(
