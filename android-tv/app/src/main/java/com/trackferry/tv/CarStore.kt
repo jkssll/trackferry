@@ -215,8 +215,14 @@ internal object CarStore {
         val have = stored(track)
         return pins[uri.toString()]?.let { it in have } ?: have.isNotEmpty()
     }
+    /** 关车机时从当前秒数继续，请求实际听到的码率，可能与最初要的不同。 */
+    fun playingCopy(uri: Uri?): Uri? {
+        val rate = pins[uri?.toString() ?: return null] ?: return null
+        if (rate.toString() == uri.getQueryParameter("kbps")) return null
+        return address(uri.getQueryParameter("track")?.toLongOrNull() ?: return null, rate)
+    }
     fun ended(uri: Uri?) { if (uri != null) pins.remove(uri.toString()) }
-    fun resetOwner() { pins.clear(); names.clear(); keep = emptySet() }
+    fun resetOwner() { pins.clear(); names.clear(); keep = emptySet(); ownerOf = null }
     /** 存齐了的那些歌。 */
     fun tracks(): Set<Long> {
         val mine = owner()
@@ -456,12 +462,14 @@ internal object CarStore {
             asked = spec.uri.toString()
             val track = if (spec.uri.host == "trackferry.invalid") spec.uri.getQueryParameter("track")?.toLongOrNull() else null
             val mine = owner()
-            if (track == null || mine.isEmpty() || cache == null || !CarMode.on.value ||
-                CarMode.keep.value == CarKeep.Off && fixed == null && pins[asked] == null) {
+            if (track == null || mine.isEmpty() || !CarMode.on.value) { on = plain; return plain.open(spec) }
+            val want = spec.uri.getQueryParameter("kbps")?.toIntOrNull() ?: 0
+            if (cache == null || CarMode.keep.value == CarKeep.Off && fixed == null && pins[asked] == null) {
+                // 缓存还没打开时也要记住版本，后续 Range 不能改读另一份。
+                choice = want
                 on = plain
                 return plain.open(spec)
             }
-            val want = spec.uri.getQueryParameter("kbps")?.toIntOrNull() ?: 0
             val copy = fixed ?: pins[asked] ?: pickCopy(want, stored(track), CarNet.offline.value)
             val key = carKey(mine, track, copy)
             val from = made?.takeIf { it.first == key }?.second
@@ -475,7 +483,7 @@ internal object CarStore {
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             val n = (on ?: throw IOException("还没打开")).read(buffer, offset, length)
-            if (n > 0 && fixed == null) choice?.let { fixed = it; pins[asked] = it }
+            if (n > 0 && fixed == null && CarMode.on.value) choice?.let { fixed = it; pins[asked] = it }
             return n
         }
         override fun getUri(): Uri? = on?.uri
@@ -545,9 +553,11 @@ internal object CarStore {
     private fun queueFile() = owner().takeIf { it.isNotEmpty() }?.let { id -> more?.let { File(it, "$id.queue") } }
 
     /** 播放列表连歌名一起留一份：没网时服务器补不了歌名。 */
-    fun keepQueue(songs: List<NasTrack>) {
+    fun keepQueue(songs: List<NasTrack>, link: TvLink) {
         val since = generation
-        val file = queueFile() ?: return
+        val id = carOwner(link.server.pin, link.token)
+        if (owner() != id) return
+        val file = more?.let { File(it, "$id.queue") } ?: return
         file.keepBytes(JSONArray().apply { songs.forEach { put(it.saved().put("id", it.id)) } }.toString().toByteArray(), since)
     }
 

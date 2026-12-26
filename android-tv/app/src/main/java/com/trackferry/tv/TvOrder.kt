@@ -74,7 +74,8 @@ internal object TvOrder {
         val count = player.mediaItemCount
         if (!player.shuffleModeEnabled || count <= 2 || last != count - 1 || player.currentMediaItemIndex != first) return
         val items = List(count, player::getMediaItemAt)
-        val rest = items.take(last).filterIndexed { i, _ -> i != first }.shuffled()
+        val rest = if (first == 0) items.subList(1, last).shuffled()
+            else items.take(last).filterIndexed { i, _ -> i != first }.shuffled()
         reorder(player, listOf(items[last], items[first]) + rest, 1)
     }
 

@@ -7,6 +7,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -43,6 +45,10 @@ class CarCacheTest {
     private val fake = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val path = request.url.encodedPath
+        if (path.endsWith("/sync") || path.endsWith("/resolve")) {
+            return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .message("test").code(if (path.endsWith("/sync")) 401 else 200).body("<html>".toResponseBody()).build()
+        }
         if (!path.endsWith("/audio")) {
             extras += path
             val data = if (path.endsWith("/cover/album")) java.io.ByteArrayOutputStream().apply {
@@ -72,6 +78,7 @@ class CarCacheTest {
         CarStore.release()
         CarMode.choose(app, false)
         CarNet.reset()
+        NasPlayback.revoked.value = false
         NasPlayback.connection = null
     }
 
@@ -177,6 +184,57 @@ class CarCacheTest {
         } finally { driver.stop(); player.release() }
     }
 
+    @Test fun backgroundRejectionRemovesPairingAndStoredAudioWithoutAnActivity() = runTest {
+        CarStore.writer(1, 320)!!.cache()
+        val credentials = app.getSharedPreferences("tv_connection", 0)
+        credentials.edit().putString("link", "test").apply()
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            player.setMediaItem(NasTrack(1, "歌", "", "", "", 0).mediaItem(true))
+            player.play()
+            coroutineScope {
+                val remote = TvRemote(app, player, this) {}
+                remote.begin()
+                try { NasPlayback.revoked.first { it } } finally { remote.close() }
+            }
+            assertFalse(credentials.contains("link"))
+            assertNull(NasPlayback.connection)
+            assertEquals(0L, CarStore.used.value)
+            assertEquals(0, player.mediaItemCount)
+        } finally { player.release() }
+    }
+
+    @Test fun htmlOnRestoreKeepsLocalQueueAtRestWithoutFetchingAudio() = runTest {
+        val song = NasTrack(1, "上次的歌", "", "", "", 0)
+        CarStore.keepQueue(listOf(song), link)
+        app.getSharedPreferences("tv_playback", 0).edit().putString("a", """{"position_ms":1234}""")
+            .putString("a:queue", """[{"id":1}]""").apply()
+        val player = ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory {
+            ByteArrayDataSource(ByteArray(100))
+        }).build()
+        try {
+            coroutineScope {
+                val remote = TvRemote(app, player, this) {}
+                remote.begin()
+                try {
+                    suspendCancellableCoroutine { ready ->
+                        player.addListener(object : Player.Listener {
+                            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                                player.removeListener(this)
+                                ready.resumeWith(Result.success(Unit))
+                            }
+                        })
+                    }
+                    assertTrue(CarNet.offline.value)
+                    assertEquals(song.title, player.currentMediaItem?.mediaMetadata?.title)
+                    assertEquals(1234L, player.currentPosition)
+                    assertEquals(Player.STATE_IDLE, player.playbackState)
+                    assertFalse(player.playWhenReady)
+                } finally { remote.close() }
+            }
+        } finally { player.release() }
+    }
+
     @Test fun aLoginPageCannotInvalidateGoodAudio() {
         CarStore.writer(1, 320)!!.cache()
         type = "text/html"
@@ -191,7 +249,9 @@ class CarCacheTest {
         assertEquals(128.toByte(), read(spec))
         CarNet.back()
         assertEquals(128.toByte(), read(spec.subrange(25)))
+        assertEquals("128", CarStore.playingCopy(spec.uri)?.getQueryParameter("kbps"))
         CarStore.ended(spec.uri)
+        assertNull(CarStore.playingCopy(spec.uri))
         assertEquals(320.toByte(), read(spec))
         assertEquals(listOf(128, 320), rates)
     }

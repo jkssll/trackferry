@@ -329,7 +329,9 @@ class MainActivity : ComponentActivity() {
         credentials.clear()
         if (CarMode.on.value) {
             CarStore.stopAhead?.invoke()
-            lifecycleScope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { CarStore.open(applicationContext); CarStore.wipe() }
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { CarStore.open(applicationContext); CarStore.wipe() }
+            }
         }
         saved = null
         nas = null

@@ -57,12 +57,14 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             var driving = if (CarMode.on.value) launch { drive(applicationContext, player) } else null
             CarMode.on.drop(1).collect { on ->
+                val copy = if (on) null else CarStore.playingCopy(player.currentMediaItem?.localConfiguration?.uri)
+                val waiting = CarNet.stuck.value && player.playWhenReady
                 driving?.cancel()
-                switchMode(on)
+                switchMode(on, copy, waiting)
                 driving = if (on) launch { drive(applicationContext, player) } else null
                 if (!on) {
                     CarNet.knock()
-                    withContext(Dispatchers.IO) { CarStore.wipe() }
+                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { CarStore.open(applicationContext); CarStore.wipe() }
                 }
             }
         }
@@ -125,12 +127,17 @@ class PlaybackService : MediaSessionService() {
         return built
     }
 
-    private fun switchMode(on: Boolean) {
+    private fun switchMode(on: Boolean, copy: android.net.Uri?, waiting: Boolean) {
         val old = player
         val prepare = old.playbackState == Player.STATE_READY || old.playbackState == Player.STATE_BUFFERING ||
-            old.playerError != null && old.playWhenReady
+            old.playerError != null && old.playWhenReady || waiting
         // 释放当前取流和已排队的重试。stop 保留队列、位置和播放意愿。
         if (prepare) old.stop()
+        if (copy != null) {
+            val position = old.currentPosition
+            old.replaceMediaItem(old.currentMediaItemIndex, old.currentMediaItem!!.buildUpon().setUri(copy).build())
+            old.seekTo(position)
+        }
         if (on && !carReady) {
             // 只有普通电视在运行中首次解锁并开启时需要换一次播放器。
             val next = buildPlayer()

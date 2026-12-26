@@ -83,6 +83,8 @@ class CarServiceTest {
         val context = RuntimeEnvironment.getApplication()
         val control = ModeLoadControl(carLoadControl(context))
         val retry = CarRetry()
+        val failure = LoadErrorInfo(LoadEventInfo(1, DataSpec(android.net.Uri.parse(MEDIA_ORIGIN)), 0),
+            MediaLoadData(C.DATA_TYPE_MEDIA), IOException(), 1)
         val id = PlayerId.UNSET
         val timeline = SinglePeriodTimeline(200_000_000, true, false, false, null, MediaItem.fromUri(MEDIA_ORIGIN))
         val params = LoadControl.Parameters(id, timeline, MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0)),
@@ -91,7 +93,8 @@ class CarServiceTest {
             CarMode.choose(context, car)
             control.onPrepared(id)
             assertEquals(car, control.shouldContinueLoading(params))
-            assertEquals(car, retry.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA) > 3)
+            assertEquals(3, retry.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
+            assertEquals(if (car) 1000L else 0L, retry.getRetryDelayMsFor(failure))
             control.onStopped(id)
         }
         control.onReleased(id)

@@ -136,9 +136,6 @@ internal fun TvLink.kbpsFor(car: Boolean, weak: Boolean): Int = if (car && weak 
 /** Media3 在取流有进展时会重置 errorCount。连续失败三次后交回服务低频探测。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class CarRetry : DefaultLoadErrorHandlingPolicy() {
-    override fun getMinimumLoadableRetryCount(dataType: Int): Int =
-        if (CarMode.on.value) Int.MAX_VALUE else super.getMinimumLoadableRetryCount(dataType)
-
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         if (!CarMode.on.value) return super.getRetryDelayMsFor(info)
         if (info.errorCount > 3) return C.TIME_UNSET

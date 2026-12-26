@@ -284,7 +284,7 @@ internal class TvRemote(
             edit.putString("$key:queue", queue.toString())
             if (CarMode.on.value) {
                 val songs = List(player.mediaItemCount, player::getMediaItemAt).mapNotNull { it.song() }
-                scope.launch(Dispatchers.IO) { CarStore.keepQueue(songs) }
+                scope.launch(Dispatchers.IO) { CarStore.open(context); CarStore.keepQueue(songs, nas.link) }
             }
         }
         edit.apply()
@@ -391,7 +391,7 @@ internal class TvRemote(
                 if (NasPlayback.connection !== nas) return
                 val renewed = nas.link.copy(server = switched, alternate = nas.link.server)
                 withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
-                if (NasPlayback.connection !== nas) return
+                if (CarMode.on.value && NasPlayback.connection !== nas) return
                 val current = NasConnection(renewed)
                 NasPlayback.connection = current
                 NasPlayback.relocated.value = current
@@ -413,7 +413,7 @@ internal class TvRemote(
             if (NasPlayback.connection !== nas) return
             val renewed = nas.link.copy(server = server)
             withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
-            if (NasPlayback.connection !== nas) return
+            if (CarMode.on.value && NasPlayback.connection !== nas) return
             val current = NasConnection(renewed)
             NasPlayback.connection = current
             NasPlayback.relocated.value = current
