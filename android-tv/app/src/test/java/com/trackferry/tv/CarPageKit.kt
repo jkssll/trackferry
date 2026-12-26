@@ -55,7 +55,7 @@ internal object CarPageKit {
         fun bad(id: Long) = tasks.getValue(id).phase.let { it == KeepPhase.Failed || it == KeepPhase.Missing }
         fun good(id: Long) = tasks.getValue(id).phase == KeepPhase.Stored
         val states = lists.map { l -> KeepListState(l, l.ids.count(::good), l.ids.count(::bad), if (l.ids.all(::good)) KeepStatus.Complete else status) }
-        return KeepProgress("o", status, states, tasks, tasks.keys.count(::good), tasks.keys.count(::bad),
+        return KeepProgress(NasPlayback.connection?.let { CarLibrary.owner(it.link) } ?: "o", status, states, tasks, tasks.keys.count(::good), tasks.keys.count(::bad),
             tasks.values.sumOf { it.bytes }, tasks.size * 7_200_000L, left, short, shortBytes)
     }
 

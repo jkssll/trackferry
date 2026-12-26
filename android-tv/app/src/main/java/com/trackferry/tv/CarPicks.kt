@@ -191,6 +191,9 @@ internal sealed interface CarAsk {
     data class Drop(val owner: String, val key: KeepKey, val title: String, val only: Int, val shared: Int, val gone: Boolean) : CarAsk
 }
 
+/** 快照是当前配对这台的。刚换完服务器的一两秒里还是上一台的，不能拿来问。 */
+internal val KeepProgress.current get() = owner == NasPlayback.connection?.let { CarLibrary.owner(it.link) }
+
 /** 勾选要读歌单、算大小，用户可以勾完就走，所以不跟着页面的作用域。 */
 internal object CarPicks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -232,15 +235,17 @@ internal object CarPicks {
         val from = pairing()
         val before = last
         last = work(pick.key, "没存上，稍后再试") {
-            if (pick.item != null && CarNet.offline.value) return@work "现在没网，连上后再勾"
-            val listing = pick.item?.let { CarKeeper.read(it) }
+            // 读成什么样都等前一张完了再说：后一张只等这一张，这里先走，它就越过前一张了
+            val listing = try {
+                if (pick.item != null && CarNet.offline.value) return@work "现在没网，连上后再勾"
+                pick.item?.let { CarKeeper.read(it) }
+            } finally { before?.join() }
             val songs = listing?.queue?.tracks ?: listOf(checkNotNull(pick.song))
             if (songs.none { it.id > 0 }) return@work "「${pick.title}」里没有能存的歌，在线歌不存"
-            before?.join()
             stay(from)
             lack(context, pick, songs)?.let { if (!confirm(from, it)) return@work "" }
             stay(from)
-            val skipped = if (listing != null) CarKeeper.select(context, pick.item, listing) else CarKeeper.select(context, songs.single())
+            val skipped = if (pick.item != null && listing != null) CarKeeper.select(context, pick.item, listing) else CarKeeper.select(context, songs.single())
             withTimeoutOrNull(3_000) { CarKeeper.list(pick.key).first { it != null } }
             "「${pick.title}」勾上了" + when {
                 CarMode.keepPaused.value -> "，存歌暂停着，点「继续」才会存"
@@ -267,6 +272,7 @@ internal object CarPicks {
         val from = pairing()
         scope.launch {
             val now = CarKeeper.state.value
+            if (!now.current) return@launch
             val ask = withContext(Dispatchers.Default) {
                 val mine = now.byKey[key]?.list?.ids?.toHashSet() ?: return@withContext null
                 val others = HashSet<Long>()

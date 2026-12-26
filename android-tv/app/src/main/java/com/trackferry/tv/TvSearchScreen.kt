@@ -186,8 +186,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
             state.recent = (listOf(request) + state.recent.filterNot { it == request }).take(6)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (e is TvHttpError && e.status == 401) revoked()
-            else error = e.tvMessage(if (request.source == TvSearchSource.Online) "暂时无法搜索在线音源" else "暂时无法搜索曲库")
+            if (!e.handedOver(revoked)) error = e.tvMessage(if (request.source == TvSearchSource.Online) "暂时无法搜索在线音源" else "暂时无法搜索曲库")
         } finally { busy = false }
     }
     val collections = remember(request, results) {

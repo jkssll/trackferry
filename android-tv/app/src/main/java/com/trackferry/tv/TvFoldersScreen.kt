@@ -366,10 +366,7 @@ internal fun TvFoldersScreen(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: TvHttpError) {
-            if (e.status == 401) {
-                revoked()
-                return@LaunchedEffect
-            }
+            if (e.handedOver(revoked)) return@LaunchedEffect
             error = e.message ?: "读取文件夹失败"
         } catch (e: Exception) {
             error = e.message ?: "读取文件夹失败"
@@ -439,7 +436,7 @@ internal fun TvFoldersScreen(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: TvHttpError) {
-                if (e.status == 401) revoked() else playError = e.message ?: "播放失败"
+                if (!e.handedOver(revoked)) playError = e.message ?: "播放失败"
             } catch (e: Exception) {
                 playError = e.message ?: "播放失败"
             }

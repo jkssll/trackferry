@@ -39,6 +39,8 @@ class CarPicksTest {
     private val list = checkNotNull(CarPick.of(Collection("路上听", "playlist", "p")))
     @Volatile private var tracks = """{"id":1,"title":"一","duration_ms":180000},{"id":2,"title":"二","duration_ms":180000},{"id":0,"title":"在线","online":"x"}"""
     @Volatile private var status = 200
+    /** 这张歌单读不出来。 */
+    @Volatile private var broken = ""
     private val asked = CopyOnWriteArrayList<String>()
     /** 哪张歌单要等一等才答。 */
     private val held = java.util.concurrent.ConcurrentHashMap<String, CountDownLatch>()
@@ -54,13 +56,14 @@ class CarPicksTest {
                     asked += id
                     held[id]?.await(15, TimeUnit.SECONDS)
                 }
+                val bad = broken.isNotEmpty() && it.requestURI.query.orEmpty().contains("id=$broken")
                 val bytes = when {
                     path.endsWith("/queue") -> """{"tracks":[$tracks]}""".toByteArray()
                     path.endsWith("/audio") -> ByteArray(512)
                     else -> "{}".toByteArray()
                 }
                 it.responseHeaders.add("Content-Type", if (path.endsWith("/audio")) "audio/mpeg" else "application/json")
-                it.sendResponseHeaders(if (path.endsWith("/queue")) status else 200, bytes.size.toLong())
+                it.sendResponseHeaders(if (path.endsWith("/queue")) (if (bad) 500 else status) else 200, bytes.size.toLong())
                 it.responseBody.write(bytes)
             }
         }
@@ -168,6 +171,40 @@ class CarPicksTest {
         idle()
         assertEquals("取消的是问的那台", emptyList<KeepKey>(), kept("a"))
         assertEquals("另一台的同名歌单不动", listOf(list.key), kept("b"))
+    }
+
+    @Test fun aSnapshotOfThePreviousServerIsNotAskedAbout() {
+        CarPicks.toggle(app, list)
+        await("没勾上") { CarKeeper.state.value.byKey[list.key]?.stored == 2 }
+        idle()
+        NasPlayback.connection = nas("b")
+        CarPicks.toggle(app, list)
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        assertEquals("快照应当还是上一台的", CarLibrary.owner(nas("a").link), CarKeeper.state.value.owner)
+        assertNull(CarPicks.ask.value)
+    }
+
+    @Test fun picksThatEndEarlyDoNotLetLaterOnesOvertake() {
+        CarMode.pauseKeep(app, true)
+        CarStore.freeSpace = { spareSpace(it.totalSpace) + 10_000_000 }
+        CarPicks.toggle(app, list) // 14.4 MB，放不下
+        await("第一张没问") { CarPicks.ask.value != null }
+        CarNet.lost()
+        CarPicks.toggle(app, checkNotNull(CarPick.of(Collection("没网时勾的", "playlist", "q"))))
+        CarNet.back()
+        broken = "r"
+        CarPicks.toggle(app, checkNotNull(CarPick.of(Collection("读不出的", "playlist", "r"))))
+        await("没去读") { "r" in asked }
+        val song = checkNotNull(CarPick.of(NasTrack(9, "单曲", "", "", "", 180_000))) // 7.2 MB，单看放得下
+        CarPicks.toggle(app, song)
+        repeat(100) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        assertEquals("第一张还没答，后面的不能先落库", emptyList<KeepKey>(), kept("a"))
+        CarPicks.answer(true)
+        await("单曲没算上第一张占的") { (CarPicks.ask.value as? CarAsk.NoRoom)?.pick?.key == song.key }
+        assertEquals(14_400_000L, (CarPicks.ask.value as CarAsk.NoRoom).queued)
+        CarPicks.answer(false)
+        idle()
+        assertEquals(listOf(list.key), kept("a"))
     }
 
     @Test fun switchingServersDropsQuestionsAndHalfDonePicks() {

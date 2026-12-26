@@ -173,6 +173,7 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
         counting[0] = scope.launch {
             val now = CarKeeper.state.value
             val owner = CarLibrary.owner(nas.link)
+            if (now.owner != owner) return@launch // 刚换完服务器，快照还是上一台的
             val (old, pending) = withContext(Dispatchers.Default) {
                 val (have, wait) = now.songs.values.partition { it.phase == KeepPhase.Stored || it.fallback }
                 have.map { it.song }.filter { want !in CarStore.stored(it.id, owner) } to wait.count { it.phase == KeepPhase.Pending || it.phase == KeepPhase.Saving }

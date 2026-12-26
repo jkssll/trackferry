@@ -92,6 +92,16 @@ class CarActivityTest {
         await("没说歌没删成") { ShadowToast.getTextOfLatestToast().orEmpty().contains("没删成") }
     }
 
+    @Test fun aLateOfflineAnswerDoesNotStopTheMvListOnATelevision() {
+        CarMode.choose(app, false)
+        CarNet.lost() // 关掉车机模式后，旧的线路探测才答
+        val scope = CoroutineScope(Dispatchers.Main + Job())
+        try {
+            scope.launch { MvIndex.follow(home) }
+            await("电视不读 MV 清单了") { reads.get() == 1 }
+        } finally { scope.cancel() }
+    }
+
     @Test fun mvListIsReadAgainAsSoonAsTheCarIsBackOnline() {
         CarNet.lost()
         val scope = CoroutineScope(Dispatchers.Main + Job())

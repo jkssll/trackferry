@@ -40,6 +40,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 /** 哪些歌有 MV。一份编号清单，界面只查编号在不在里面，不逐首去问。 */
@@ -49,10 +51,11 @@ internal object MvIndex {
     private var tag = ""
     private var server = ""
 
-    /** 每五分钟读一遍。车机没网时不读，一连上就读，再重新数五分钟。 */
-    suspend fun follow(nas: NasConnection) = CarNet.offline.collectLatest { offline ->
-        while (!offline) { refresh(nas); delay(5 * 60_000L) }
-    }
+    /** 每五分钟读一遍。车机没网时不读，一连上就读，再重新数五分钟。关掉车机模式后不看断网标记，它可能是晚到的旧结果。 */
+    suspend fun follow(nas: NasConnection) =
+        combine(CarMode.on, CarNet.offline) { car, offline -> car && offline }.distinctUntilChanged().collectLatest { offline ->
+            while (!offline) { refresh(nas); delay(5 * 60_000L) }
+        }
 
     /** 读不到时保持原样。 */
     suspend fun refresh(nas: NasConnection) {
@@ -148,6 +151,15 @@ internal class TvMvDeck(private val player: () -> Player?) : MvDeck {
         freed = false
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
+    }
+}
+
+/** 看 MV 时盯着放歌的播放器。 */
+internal class MvSongWatch(private val show: MvShow) : Player.Listener {
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (events.contains(Player.EVENT_VOLUME_CHANGED)) (show.video as? ExoVideo)?.volume(player.volume)
+        if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) show.songStopped()
+        if (show.songOn) show.songStarted()
     }
 }
 

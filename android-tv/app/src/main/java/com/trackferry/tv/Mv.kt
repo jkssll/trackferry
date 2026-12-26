@@ -289,8 +289,8 @@ internal class MvShow(
     fun hold(play: Boolean) {
         if (over || phase != MvPhase.Opening && phase != MvPhase.On || play && !front) return
         quiet = !play
-        // 还没打开时响着的是歌，先替它停下；刚接力过来的新歌不动
-        if (!play && phase == MvPhase.Opening && leave == null && songOn && !newcomer()) leave = MvLeave(song.id, deck)
+        // 还没打开时响着的是歌，先替它停下；断网停着的也不能等连上再响；刚接力过来的新歌不动
+        if (!play && phase == MvPhase.Opening && !newcomer()) { if (leave == null && songOn) leave = MvLeave(song.id, deck) else deck.pause() }
         halt(play)
     }
     private fun halt(play: Boolean) {
@@ -305,6 +305,8 @@ internal class MvShow(
         quiet = true
         before = before?.copy(on = false)
     }
+    /** 打开途中歌被蓝牙、方向盘或系统停下，也当用户按了暂停。MV 自己让歌停下的不算。 */
+    fun songStopped() { if (phase == MvPhase.Opening && leave == null) songPaused() }
     /** 说原因时和关掉以后，播放、暂停键归歌；null 是切换。MV 断在半路时按播放，就是不看了、接着听歌。 */
     fun songHold(play: Boolean?) {
         if (!(play ?: !songOn)) { quiet = true; deck.pause(); return }
