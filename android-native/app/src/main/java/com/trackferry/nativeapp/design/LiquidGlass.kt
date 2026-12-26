@@ -363,6 +363,7 @@ fun GlassBottomSheet(
     onBack: (() -> Unit)? = null,
     /** 内容离抽屉两边的距离。选项行自己带内边距的抽屉（播放列表、播放设备）用网页的 10。 */
     bodyPadding: Dp = DesignTokens.Layout.gutterDp,
+    subtitleMaxLines: Int = 1,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalPalette.current
@@ -522,7 +523,7 @@ fun GlassBottomSheet(
                                         color = subtitleColor ?: p.ink2,
                                         fontSize = DesignTokens.TypeSize.caption,
                                         lineHeight = DesignTokens.TypeSize.captionLineHeight,
-                                        maxLines = 2,
+                                        maxLines = subtitleMaxLines,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }

@@ -1111,6 +1111,7 @@ fun TrackFerryRoot(
                     visible = sheetStack.isNotEmpty() && displayRoute != null,
                     title = sheetTitle,
                     subtitle = sheetSubtitle,
+                    subtitleMaxLines = 2,
                     onDismiss = { if (listen || displayRoute == SheetRoute.PlaybackMembers) popSheet() else clearSheets() },
                     headerAction = sheetHeaderAction,
                     showBack = sheetStack.size > 1,

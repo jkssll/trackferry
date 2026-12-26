@@ -845,6 +845,7 @@ fun TrackMenuBottomSheet(
         visible = visible && track != null,
         title = track?.title.orEmpty(),
         subtitle = subtitle,
+        subtitleMaxLines = 2,
         onDismiss = onDismiss,
         showBack = showBack,
         onBack = onBack,

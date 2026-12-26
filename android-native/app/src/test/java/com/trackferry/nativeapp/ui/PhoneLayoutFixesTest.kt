@@ -183,11 +183,13 @@ class PhoneLayoutFixesTest {
 
     @Test fun largeTextFitsBothPlayActionsOnNarrowScreens() {
         val track = SandboxRepository().library.value.tracks.first()
+        val credit = "Artist".repeat(25)
         rule.setContent {
             TrackFerryTheme(ThemePreset.Paper) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     Box(Modifier.width(320.dp)) {
-                        GlassBottomSheet(visible = true, title = track.title, onDismiss = {}) {
+                        GlassBottomSheet(visible = true, title = track.title, subtitle = credit,
+                            subtitleMaxLines = 2, onDismiss = {}) {
                             TrackMenuSheetContent(track, emptyList(), PlaybackSnapshot(), onDismiss = {},
                                 onSelectTarget = {}, onPlayNow = {}, onPlayNext = {}, onAddToTail = {},
                                 onAddToPlaylist = {}, onViewAlbum = {}, onViewArtist = {})
@@ -196,6 +198,9 @@ class PhoneLayoutFixesTest {
                 }
             }
         }
+        val lines = mutableListOf<TextLayoutResult>()
+        rule.onNodeWithText(credit, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lines) }
+        assertEquals(2, lines.single().lineCount)
         for (label in listOf("从这首开始", "下一首放")) {
             val text = mutableListOf<TextLayoutResult>()
             rule.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(text) }
