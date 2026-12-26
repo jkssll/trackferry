@@ -167,7 +167,7 @@ internal enum class MvEnd { Back, Over, Away }
 /** 放不下去的原因：文件没了、登录没了、断了、解不开。 */
 internal enum class MvFault { Gone, Lost, Broken, Undecodable }
 
-/** 从点「MV」到关掉。先问清楚放不放得了，再让歌停；放不了时歌一直没停过。 */
+/** 从点「MV」到关掉。先问清楚放不放得了，再让歌停；放不了时歌一直没停过，除非用户等的时候按了暂停。 */
 internal class MvShow(
     val song: MvSong,
     private val deck: MvDeck,
@@ -222,8 +222,8 @@ internal class MvShow(
     /** 试过放不了的，不再自动选它。 */
     private val bad = mutableSetOf<Long>()
 
-    /** 放起来过，歌已经为它停下；没有的话歌一直在响。 */
-    val started get() = leave != null
+    /** 放起来过，歌已经为它停下。 */
+    val started get() = item != null
     val songOn get() = deck.song()?.on == true
     /** 正等着网络：还在打开、缓冲放完了，或已经因为连不上停住。手上还有缓冲时不算。 */
     val stranded get() = !over && when (phase) {
@@ -257,7 +257,7 @@ internal class MvShow(
                 return@launch
             }
             if (over) return@launch
-            if (leave == null && newcomer()) { close(MvEnd.Away); return@launch }
+            if (!started && newcomer()) { close(MvEnd.Away); return@launch }
             items = found
             if (found.isEmpty()) { fail(GONE); return@launch }
             val same = found.firstOrNull { it.id == prefer && playable(it) }
@@ -289,6 +289,8 @@ internal class MvShow(
     fun hold(play: Boolean) {
         if (over || phase != MvPhase.Opening && phase != MvPhase.On || play && !front) return
         quiet = !play
+        // 还没打开时响着的是歌，先替它停下；刚接力过来的新歌不动
+        if (!play && phase == MvPhase.Opening && leave == null && songOn && !newcomer()) leave = MvLeave(song.id, deck)
         halt(play)
     }
     private fun halt(play: Boolean) {
@@ -405,7 +407,7 @@ internal class MvShow(
     }
 
     /** 离开前台、屏保或待机：停下，不转成只放声音，回来也等人按。还没放起来的就算了，歌照常。 */
-    fun pause() { front = false; if (phase == MvPhase.Opening && leave == null) close() else if (!out) halt(false) }
+    fun pause() { front = false; if (phase == MvPhase.Opening && !started) close() else if (!out) halt(false) }
     fun resumed() { front = true }
     fun sleep() { awake = false; video?.sleep(); seen = false }
     fun wake() { awake = true; video?.wake() }
