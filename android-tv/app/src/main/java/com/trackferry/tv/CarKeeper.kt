@@ -1,6 +1,7 @@
 package com.trackferry.tv
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
@@ -23,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import java.io.IOException
-import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 internal enum class KeepStatus { Loading, StorageError, Idle, Saving, Paused, Offline, Metered, NoSpace, Complete, Failed }
@@ -163,14 +163,11 @@ internal object CarKeeper {
 
     suspend fun available(context: Context): Long = withContext(Dispatchers.IO) {
         check(CarMode.on.value)
-        CarStore.open(context)
-        check(CarLibrary.trusted)
-        CarStore.available().coerceAtLeast(0)
+        CarStore.available(context).coerceAtLeast(0)
     }
 
     /** 估算整批音频的大小。按编号去重，未知原文件不套用猜测的码率。 */
-    suspend fun estimate(context: Context, songs: List<NasTrack>, kbps: Int = CarMode.keepKbps.value,
-                         originalSizes: Map<Long, Long> = emptyMap()): KeepEstimate = withContext(Dispatchers.IO) {
+    suspend fun estimate(context: Context, songs: List<NasTrack>, kbps: Int = CarMode.keepKbps.value): KeepEstimate = withContext(Dispatchers.IO) {
         require(kbps == 0 || kbps == 192 || kbps == 320)
         val nas = current()
         CarStore.open(context, nas.link)
@@ -180,8 +177,7 @@ internal object CarKeeper {
         var bytes = 0L
         var unknown = 0
         for (song in songs) if (song.id > 0 && seen.add(song.id)) {
-            val size = if (kbps == 0) originalSizes[song.id]?.takeIf { it > 0 } ?: CarStore.originalBytes(song.id, owner)
-                else song.estimate(kbps)
+            val size = if (kbps == 0) CarStore.originalBytes(song.id, owner) else song.estimate(kbps)
             if (size == null) unknown++ else bytes += size
         }
         KeepEstimate(bytes, unknown)
@@ -220,7 +216,7 @@ internal object CarKeeper {
     suspend fun retry(track: Long? = null) = withContext(Dispatchers.IO) {
         val owner = CarLibrary.owner(current().link)
         synchronized(CarStore) {
-            if (CarLibrary.trusted) {
+            if (CarLibrary.trusted && state.value.status != KeepStatus.StorageError) {
                 CarLibrary.retry(owner, track)
                 CarStore.selectionChanged()
             }
@@ -233,7 +229,7 @@ internal object CarKeeper {
         synchronized(CarStore) {
             val owner = CarLibrary.owner(current().link)
             check(CarLibrary.trusted)
-            val ids = CarLibrary.kept(owner).filter { (track == null || it == track) && CarStore.stored(it, owner).isNotEmpty() }
+            val ids = CarLibrary.kept(owner).filter { track == null || it == track }
             CarLibrary.changeQuality(owner, ids, CarMode.keepKbps.value)
             CarStore.selectionChanged()
         }
@@ -247,20 +243,48 @@ internal object CarKeeper {
         fun cancel() { job.cancel(); call?.cancel() }
     }
 
+    /** 勾选、重试会替换批次，不能把它们当成又连了一次网。 */
+    private class RefreshGate {
+        private val last = mutableMapOf<String, Long>()
+        private var connection: NasConnection? = null
+        private var network: Network? = null
+        private var pending = false
+
+        fun due(nas: NasConnection, owner: String, online: Network?, selected: Boolean): Boolean {
+            if (connection !== nas || network != online) {
+                connection = nas
+                network = online
+                val previous = last[owner]
+                pending = online != null && selected && (previous == null || SystemClock.elapsedRealtime() - previous >= 600_000)
+            }
+            if (!selected) pending = false
+            return pending
+        }
+
+        fun started(owner: String) {
+            last[owner] = SystemClock.elapsedRealtime()
+            pending = false
+        }
+    }
+
     private class Batch(val nas: NasConnection, val version: Long, val context: Context) {
         val owner = CarLibrary.owner(nas.link)
-        private val lists = CarLibrary.lists(owner)
+        private var lists = CarLibrary.lists(owner)
+        private val canRefresh = lists.any { it.key.type == "playlist" || it.key.type == "favorites" }
+        private val additions = Channel<Pair<KeptList, List<NasTrack>>>(Channel.UNLIMITED)
+        private var refreshing: Job? = null
         private val tasks = CarLibrary.tasks(owner).toMutableMap()
         // task.rowid 是首次勾选的顺序，单次插入顺序就是歌单顺序。
-        private val order = tasks.keys.withIndex().associate { it.value to it.index }
-        private val priority = compareBy<KeepTask> { it.next }.thenBy { order.getValue(it.song.id) }
-        private val waiting = PriorityQueue(16, priority)
-        private val extras = PriorityQueue(16, priority)
+        private val order = tasks.keys.withIndex().associateTo(HashMap()) { it.value to it.index }
+        private val waiting = sortedMapOf<Int, KeepTask>()
+        private val extras = sortedMapOf<Int, KeepTask>()
         private val running = mutableMapOf<Long, Transfer>()
         private val results = Channel<Pair<Transfer, Throwable?>>(Channel.UNLIMITED)
         private val samples = ArrayDeque<Pair<Long, Long>>()
         private val short = mutableMapOf<Long, Long>()
         val active get() = running.isNotEmpty()
+        var listsChanged = false
+            private set
         private var offline = false
         private var finished: KeepStatus? = null
         @Volatile private var metered = false
@@ -281,43 +305,87 @@ internal object CarKeeper {
         private fun actual(t: KeepTask): KeepTask {
             val id = t.song.id
             val (bytes, total) = CarStore.progress(id, t.kbps, owner)
-            if (CarLibrary.unplayable(owner, id)) return t.copy(phase = KeepPhase.Failed, bytes = bytes, total = total)
             if (CarStore.satisfied(id, owner)) return if (t.phase == KeepPhase.Stored) t.copy(bytes = bytes, total = bytes)
                 else t.copy(phase = KeepPhase.Stored, attempts = 0, next = 0, reason = "", bytes = bytes, total = bytes, fallback = false)
+            if (CarLibrary.unplayable(carKey(owner, id, t.kbps)) || t.reason == CarLibrary.UNPLAYABLE) {
+                return t.copy(phase = KeepPhase.Failed, reason = CarLibrary.UNPLAYABLE, bytes = bytes, total = total,
+                    fallback = CarStore.stored(id, owner).isNotEmpty())
+            }
             return t.copy(phase = if (t.failed) t.phase else KeepPhase.Pending, dressed = false,
                 fallback = CarStore.stored(id, owner).isNotEmpty(), bytes = bytes, total = total.takeIf { it > 0 } ?: t.total)
         }
 
         private fun enqueue(t: KeepTask) {
-            if (t.phase == KeepPhase.Pending) waiting.add(t)
-            if (t.phase == KeepPhase.Stored && !t.dressed && t.attempts < 6) extras.add(t)
+            val pos = order.getValue(t.song.id)
+            if (t.phase == KeepPhase.Pending) waiting[pos] = t
+            if (t.phase == KeepPhase.Stored && !t.dressed && t.attempts < 6) extras[pos] = t
+        }
+
+        private fun MutableMap<Int, KeepTask>.takeDue(now: Long): KeepTask? {
+            val first = entries.firstOrNull { it.value.next <= now } ?: return null
+            return remove(first.key)
         }
 
         private fun valid() = version == revision.get() && CarMode.on.value && NasPlayback.connection === nas
         private fun allowed() = valid() && !CarMode.keepPaused.value && foreground && !yielding &&
-            !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered && !needsConsent(net?.activeNetwork)
+            !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered &&
+            net?.activeNetwork?.let { !needsConsent(it) } == true
 
-        private fun needsConsent(now: Network?) = nas.link.server.web && !CarMode.keepMetered.value &&
-            (now == null || confirmed != now)
+        private fun needsConsent(now: Network) = nas.link.server.web && !CarMode.keepMetered.value && confirmed != now
 
         private fun updateNetwork() {
             val now = net?.activeNetwork
             if (confirmed != now) confirmed = null
-            metered = needsConsent(now)
-            val lost = CarNet.offline.value || nas.link.server.verifyBeforeUse || rejected === nas
+            metered = now != null && needsConsent(now)
+            val lost = now == null || CarNet.offline.value || nas.link.server.verifyBeforeUse || rejected === nas
             if (!lost && (offline || network != null && network != now)) {
-                for (queue in listOf(waiting, extras)) {
-                    val retry = queue.toList()
-                    queue.clear()
-                    for (t in retry) {
-                        val immediate = t.copy(next = 0)
-                        tasks[t.song.id] = immediate
-                        queue.add(immediate)
-                    }
+                for (queue in listOf(waiting, extras)) for (entry in queue.entries) {
+                    if (entry.value.next == 0L) continue
+                    val immediate = entry.value.copy(next = 0)
+                    tasks[immediate.song.id] = immediate
+                    entry.setValue(immediate)
                 }
             }
             network = now
             offline = lost
+        }
+
+        /** 读列表不占音频传输的位置，也不拿数据库锁。先勾选的列表先补。 */
+        private fun refresh(scope: CoroutineScope) {
+            val selected = lists.asReversed().filter { it.key.type == "playlist" || it.key.type == "favorites" }
+            val startedOn = network
+            refreshing = scope.launch {
+                for (list in selected) {
+                    if (!isActive || !allowed() || net?.activeNetwork != startedOn) break
+                    val item = Collection(list.name, list.key.type, list.key.id)
+                    val tracks = try { runInterruptible { nas.listeningQueue(item).tracks } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { continue } // 来源暂时不可用，下次连接再看。
+                    val seen = list.ids.toHashSet()
+                    val fresh = tracks.filter { it.id > 0 && seen.add(it.id) }
+                    if (fresh.isNotEmpty() && isActive && valid()) {
+                        additions.trySend(list to fresh)
+                        wake()
+                    }
+                }
+            }.also { it.invokeOnCompletion { wake() } }
+        }
+
+        private fun append(list: KeptList, fresh: List<NasTrack>) = synchronized(CarStore) {
+            val kbps = CarMode.keepKbps.value
+            if (!valid() || !CarLibrary.trusted || !CarLibrary.append(owner, list, fresh, kbps)) return@synchronized
+            lists = lists.map { if (it.key == list.key) it.copy(ids = it.ids + fresh.map(NasTrack::id)) else it }
+            listsChanged = true
+            val added = fresh.filterNot { it.id in tasks }
+            if (added.isEmpty()) return@synchronized
+            for (song in added) CarStore.describe(song, owner)
+            CarStore.selectionChanged()
+            for (song in added) {
+                order[song.id] = order.size
+                val task = actual(KeepTask(song, kbps))
+                tasks[song.id] = task
+                enqueue(task)
+            }
         }
 
         private fun launch(scope: CoroutineScope, t: KeepTask, extra: Boolean) {
@@ -382,7 +450,11 @@ internal object CarKeeper {
                         if (error == null || status == 404) t.copy(dressed = true, attempts = 0, next = 0, reason = "")
                         else backoff(t, old.attempts + 1)
                     t.phase == KeepPhase.Stored -> t
-                    causes.any { it is SongChanged } -> t.copy(attempts = 0, next = 0, bytes = 0, total = 0)
+                    causes.any { it is SongChanged } -> {
+                        // 来源反复报错总长时，每次从头都能写出一段，不能用新增字节重置这笔计数。
+                        val reset = t.copy(restarts = old.restarts + 1, attempts = 0, next = 0, bytes = 0, total = 0)
+                        if (reset.restarts >= 3) reset.copy(phase = KeepPhase.Failed, reason = "音频长度或版本反复变化") else reset
+                    }
                     status == 404 -> t.copy(phase = KeepPhase.Missing, reason = "曲库里没有了")
                     status != null && !temporaryStatus(status) -> t.copy(phase = KeepPhase.Failed, reason = "HTTP $status")
                     error is CancellationException || CarStore.busy(id) -> t.copy(next = SystemClock.elapsedRealtime() + 1_000)
@@ -396,6 +468,8 @@ internal object CarKeeper {
         }
 
         fun stop() {
+            refreshing?.cancel()
+            refreshing = null
             for ((id, transfer) in running) {
                 transfer.cancel()
                 tasks[id] = transfer.task
@@ -405,11 +479,18 @@ internal object CarKeeper {
             CarStore.flush()
         }
 
-        fun step(scope: CoroutineScope): KeepStatus {
+        fun step(scope: CoroutineScope, gate: RefreshGate): KeepStatus {
+            updateNetwork()
+            val due = gate.due(nas, owner, network.takeUnless { offline }, canRefresh)
+            if (due) finished = null
             finished?.let { return it }
             collect()
-            updateNetwork()
-            if (waiting.isEmpty() && extras.isEmpty() && running.isEmpty()) {
+            if (refreshing?.isCompleted == true) refreshing = null
+            while (true) {
+                val (list, fresh) = additions.tryReceive().getOrNull() ?: break
+                append(list, fresh)
+            }
+            if (!due && refreshing == null && waiting.isEmpty() && extras.isEmpty() && running.isEmpty()) {
                 if (short.isNotEmpty()) return KeepStatus.NoSpace
                 confirmed = null
                 return when {
@@ -419,29 +500,33 @@ internal object CarKeeper {
                 }.also { finished = it }
             }
             if (!allowed()) {
-                if (running.isNotEmpty()) stop()
+                if (running.isNotEmpty() || refreshing != null) stop()
                 return when {
                     CarMode.keepPaused.value || CarKeepService.timedOut -> KeepStatus.Paused
-                    metered -> KeepStatus.Metered
                     offline -> KeepStatus.Offline
+                    metered -> KeepStatus.Metered
                     else -> KeepStatus.Saving
                 }
             }
+            if (due) {
+                gate.started(owner)
+                refresh(scope)
+            }
             val now = SystemClock.elapsedRealtime()
             while (running.values.count { !it.extra } < 3 && running.values.none { !it.extra && !it.receiving }) {
-                val next = waiting.peek()?.takeIf { it.next <= now } ?: break
-                waiting.poll()
+                val next = waiting.takeDue(now) ?: break
                 if (CarStore.busy(next.song.id)) {
-                    waiting.add(next.copy(next = now + 1_000))
+                    enqueue(next.copy(next = now + 1_000))
                     continue
                 }
                 launch(scope, next, false)
             }
-            if (running.values.none { it.extra } && extras.peek()?.let { it.next <= now } == true) launch(scope, extras.remove(), true)
+            if (running.values.none { it.extra }) extras.takeDue(now)?.let { launch(scope, it, true) }
             return KeepStatus.Saving
         }
 
         fun snapshot(status: KeepStatus, now: Long): KeepProgress {
+            listsChanged = false
             CarStore.flush()
             for ((id, transfer) in running) if (!transfer.extra) {
                 val (bytes, total) = CarStore.progress(id, transfer.task.kbps, owner)
@@ -483,22 +568,30 @@ internal object CarKeeper {
         var published: Batch? = null
         var attempted: NasConnection? = null
         var attemptedVersion = -1L
+        val gate = RefreshGate()
         try {
             while (isActive && CarMode.on.value) {
                 val nas = NasPlayback.connection
                 val version = revision.get()
-                // 开库失败也记下本次尝试，等用户重试或切换连接后才重新打开。
-                if (attempted !== nas || attemptedVersion != version) {
-                    attempted = nas
-                    attemptedVersion = version
-                    if (batch != null && batch.nas.link.server.pin != nas?.link?.server?.pin) confirmed = null
-                    batch?.stop()
-                    batch = if (nas == null) null else {
-                        CarStore.open(context, nas.link)
-                        if (CarLibrary.trusted && CarMode.on.value) Batch(nas, version, context) else null
+                val status = try {
+                    // 读名单或写进度失败也记下本次尝试，等用户重试或切换连接。
+                    if (attempted !== nas || attemptedVersion != version) {
+                        attempted = nas
+                        attemptedVersion = version
+                        if (batch != null && batch.nas.link.server.pin != nas?.link?.server?.pin) confirmed = null
+                        batch?.stop()
+                        batch = null
+                        if (nas != null) {
+                            CarStore.open(context, nas.link)
+                            if (CarLibrary.trusted && CarMode.on.value) batch = Batch(nas, version, context)
+                        }
                     }
+                    batch?.step(this, gate) ?: if (nas == null) KeepStatus.Offline else KeepStatus.StorageError
+                } catch (_: SQLiteException) {
+                    batch?.stop()
+                    batch = null
+                    KeepStatus.StorageError
                 }
-                val status = batch?.step(this) ?: if (nas == null) KeepStatus.Offline else KeepStatus.StorageError
                 val now = SystemClock.elapsedRealtime()
                 val needsService = batch != null && (status == KeepStatus.Saving || status == KeepStatus.Offline)
                 // 断网时仍需原有线路探测来恢复下载。等确认、退避和空间不足都不探测。
@@ -509,7 +602,7 @@ internal object CarKeeper {
                     service(needsService, active)
                 }
                 if (now - last >= 1000) {
-                    if (batch !== published || status != shown.value.status || status == KeepStatus.Saving) {
+                    if (batch !== published || batch?.listsChanged == true || status != shown.value.status || status == KeepStatus.Saving) {
                         shown.value = batch?.snapshot(status, now) ?: KeepProgress(status = status)
                         published = batch
                     }

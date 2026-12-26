@@ -29,7 +29,7 @@ internal enum class KeepPhase { Pending, Saving, Stored, Missing, Failed }
 internal data class KeepTask(
     val song: NasTrack, val kbps: Int, val phase: KeepPhase = KeepPhase.Pending, val attempts: Int = 0,
     val next: Long = 0, val reason: String = "", val bytes: Long = 0, val total: Long = 0, val dressed: Boolean = false,
-    val fallback: Boolean = false,
+    val fallback: Boolean = false, val restarts: Int = 0,
 )
 
 /**
@@ -37,20 +37,27 @@ internal data class KeepTask(
  * 改勾选时和 CarStore 共用一把锁，提交和更新保护名单之间不能发生淘汰。
  */
 internal object CarLibrary {
-    private const val UNPLAYABLE = "这台车机放不了"
-    @Volatile private var blocked = emptySet<Pair<String, Long>>()
-    fun unplayable(owner: String, id: Long) = blocked.isNotEmpty() && (owner to id) in blocked
+    const val UNPLAYABLE = "这台车机放不了"
+    @Volatile private var blocked = emptySet<String>()
+    fun unplayable(key: String) = key in blocked
 
-    @Synchronized fun cannotPlay(owner: String, id: Long) {
-        db.execSQL("UPDATE task SET phase='Failed',reason=? WHERE owner=? AND track=?", arrayOf<Any>(UNPLAYABLE, owner, id))
-        blocked = blocked + (owner to id)
+    @Synchronized fun cannotPlay(owner: String, id: Long, kbps: Int) {
+        transaction {
+            db.execSQL("INSERT OR IGNORE INTO unplayable VALUES(?,?,?)", arrayOf<Any>(owner, id, kbps))
+            db.execSQL("UPDATE task SET phase='Failed',reason=? WHERE owner=? AND track=? AND (exact=0 OR kbps=?)",
+                arrayOf<Any>(UNPLAYABLE, owner, id, kbps))
+        }
+        blocked = blocked + carKey(owner, id, kbps)
     }
 
     @Synchronized fun retry(owner: String, id: Long?) {
         val where = if (id == null) "" else " AND track=?"
         val args = if (id == null) arrayOf(owner) else arrayOf<Any>(owner, id)
-        db.execSQL("""UPDATE task SET phase='Pending',attempts=0,reason=''
-            WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0)$where""", args)
+        transaction {
+            db.execSQL("DELETE FROM unplayable WHERE owner=?$where", args)
+            db.execSQL("""UPDATE task SET phase='Pending',attempts=0,restarts=0,reason=''
+                WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0 OR restarts>0)$where""", args)
+        }
         index()
     }
 
@@ -86,9 +93,9 @@ internal object CarLibrary {
     @WorkerThread @Synchronized fun open(context: Context, link: TvLink?, recover: () -> List<RecoveredSong> = { emptyList() }) {
         check(CarMode.on.value)
         val file = File(context.noBackupFilesDir, "car_library.db")
-        if (database == null || !trusted) {
-            close()
-            try {
+        try {
+            if (database == null || !trusted) {
+                close()
                 try { load(file, recover) } catch (e: SQLiteDatabaseCorruptException) {
                     close()
                     // 只隔离损坏的名单，打不开、磁盘满等其他错误不动原库。
@@ -99,18 +106,18 @@ internal object CarLibrary {
                     }
                     load(file, recover)
                 }
-                trusted = true
-            } catch (e: Exception) { close(); throw e }
-        }
-        if (link != null) {
-            val id = owner(link)
-            val server = KeepServer(link.server.pin, link.server.name)
-            if (servers[id] != server) {
-                db.execSQL("INSERT OR REPLACE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
-                owners = owners + (server.pin to id)
-                servers = servers + (id to server)
             }
-        }
+            if (link != null) {
+                val id = owner(link)
+                val server = KeepServer(link.server.pin, link.server.name)
+                if (servers[id] != server) {
+                    db.execSQL("INSERT OR REPLACE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
+                    owners = owners + (server.pin to id)
+                    servers = servers + (id to server)
+                }
+            }
+            trusted = true
+        } catch (e: Exception) { close(); throw e }
     }
 
     private fun load(file: File, recover: () -> List<RecoveredSong>) {
@@ -142,6 +149,21 @@ internal object CarLibrary {
                 db.execSQL("INSERT INTO keep_item VALUES(?,?,?,0,?)", arrayOf<Any>(id, key.type, key.id, song.id))
             }
             db.version = 1
+        } else {
+            // 只在首次开库时线性扫描各表的页，遇到第一处损坏就隔离。
+            db.rawQuery("PRAGMA quick_check(1)", null).use {
+                if (!it.moveToFirst() || it.getString(0) != "ok") throw SQLiteDatabaseCorruptException()
+            }
+        }
+        if (db.version == 1) transaction {
+            db.execSQL("ALTER TABLE task ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0")
+            db.version = 2
+        }
+        if (db.version == 2) transaction {
+            db.execSQL("CREATE TABLE unplayable(owner TEXT, track INTEGER, kbps INTEGER, PRIMARY KEY(owner,track,kbps))")
+            // 旧名单只知道任务的音质，不能把其他副本也判成放不了。
+            db.execSQL("INSERT INTO unplayable SELECT owner,track,kbps FROM task WHERE reason=?", arrayOf(UNPLAYABLE))
+            db.version = 3
         }
         servers = db.rawQuery("SELECT owner,pin,name FROM owner", null).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), KeepServer(c.getString(1), c.getString(2))) }
@@ -149,8 +171,6 @@ internal object CarLibrary {
         owners = servers.entries.associate { it.value.pin to it.key }
         index()
     }
-
-    @Synchronized fun isOpen() = database != null
 
     @Synchronized fun close() {
         trusted = false
@@ -167,8 +187,8 @@ internal object CarLibrary {
         db.rawQuery("SELECT owner,track,kbps,exact FROM task", null).use { c ->
             while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashMap() }[c.getLong(1)] = KeepQuality(c.getInt(2), c.getInt(3) != 0)
         }
-        blocked = db.rawQuery("SELECT owner,track FROM task WHERE reason=?", arrayOf(UNPLAYABLE)).use { c ->
-            buildSet { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) }
+        blocked = db.rawQuery("SELECT owner,track,kbps FROM unplayable", null).use { c ->
+            buildSet { while (c.moveToNext()) add(carKey(c.getString(0), c.getLong(1), c.getInt(2))) }
         }
         protected = byOwner
     }
@@ -178,7 +198,7 @@ internal object CarLibrary {
         db.rawQuery("SELECT type,id,track FROM keep_item WHERE owner=? ORDER BY type,id,pos", arrayOf(owner)).use { c ->
             while (c.moveToNext()) items.getOrPut(KeepKey(c.getString(0), c.getString(1))) { ArrayList() }.add(c.getLong(2))
         }
-        return db.rawQuery("SELECT * FROM keep_list WHERE owner=? ORDER BY synced DESC", arrayOf(owner)).use { c ->
+        return db.rawQuery("SELECT * FROM keep_list WHERE owner=? ORDER BY synced DESC,rowid DESC", arrayOf(owner)).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val key = KeepKey(c.getString(1), c.getString(2))
@@ -224,6 +244,25 @@ internal object CarLibrary {
         return skipped
     }
 
+    /** 联网补歌只在末尾加成员，旧的顺序、续播位置、音质和勾选时间都不动。 */
+    @Synchronized fun append(owner: String, list: KeptList, additions: List<NasTrack>, kbps: Int): Boolean {
+        val key = list.key
+        val args = arrayOf(owner, key.type, key.id, list.synced.toString())
+        // 网络请求期间可能已取消或重新勾选。绝不替已取消的列表建立孤立任务。
+        if (!db.rawQuery("SELECT 1 FROM keep_list WHERE owner=? AND type=? AND id=? AND synced=?", args)
+                .use { it.moveToFirst() }) return false
+        val existing = kept(owner)
+        transaction {
+            additions.forEachIndexed { index, song ->
+                db.execSQL("INSERT INTO keep_item VALUES(?,?,?,?,?)",
+                    arrayOf<Any>(owner, key.type, key.id, list.ids.size + index, song.id))
+                if (song.id !in existing) insertSong(owner, song, kbps)
+            }
+        }
+        if (additions.any { it.id !in existing }) index()
+        return true
+    }
+
     private fun insertSong(owner: String, song: NasTrack, kbps: Int, exact: Boolean = false) {
         db.execSQL("INSERT OR REPLACE INTO song VALUES(?,?,?,?,?,?,?,?)",
             arrayOf<Any>(owner, song.id, song.title, song.artist, song.album, song.albumId, song.duration, song.cover))
@@ -237,30 +276,30 @@ internal object CarLibrary {
             val args = if (key == null) arrayOf(owner) else arrayOf(owner, key.type, key.id)
             db.delete("keep_item", where, args)
             db.delete("keep_list", where, args)
-            for (table in listOf("song", "task")) db.delete(table,
+            for (table in listOf("song", "task", "unplayable")) db.delete(table,
                 "owner=? AND track NOT IN (SELECT track FROM keep_item WHERE owner=?)", arrayOf(owner, owner))
         }
         index()
     }
 
     @Synchronized fun tasks(owner: String): Map<Long, KeepTask> =
-        db.rawQuery("""SELECT track,title,artist,album,album_id,duration,cover,kbps,phase,attempts,reason,bytes,total,dressed
+        db.rawQuery("""SELECT track,title,artist,album,album_id,duration,cover,kbps,phase,attempts,reason,bytes,total,dressed,restarts
             FROM task JOIN song USING(owner,track) WHERE owner=? ORDER BY task.rowid""", arrayOf(owner)).use { c ->
             buildMap {
                 while (c.moveToNext()) {
                     val song = NasTrack(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
                         c.getString(4), c.getLong(5), c.getString(6))
                     put(song.id, KeepTask(song, c.getInt(7), KeepPhase.valueOf(c.getString(8)), c.getInt(9),
-                        0, c.getString(10), c.getLong(11), c.getLong(12), c.getInt(13) != 0))
+                        0, c.getString(10), c.getLong(11), c.getLong(12), c.getInt(13) != 0, restarts = c.getInt(14)))
                 }
             }
         }
 
     @Synchronized fun save(owner: String, changes: Iterable<KeepTask>) {
         transaction {
-            for (t in changes) if (!unplayable(owner, t.song.id)) db.execSQL("""UPDATE task SET phase=?,attempts=?,reason=?,bytes=?,total=?,dressed=?
+            for (t in changes) db.execSQL("""UPDATE task SET phase=?,attempts=?,reason=?,bytes=?,total=?,dressed=?,restarts=?
                 WHERE owner=? AND track=? AND kbps=?""", arrayOf<Any>(t.phase.name, t.attempts, t.reason,
-                t.bytes, t.total, if (t.dressed) 1 else 0, owner, t.song.id, t.kbps))
+                t.bytes, t.total, if (t.dressed) 1 else 0, t.restarts, owner, t.song.id, t.kbps))
         }
     }
 }

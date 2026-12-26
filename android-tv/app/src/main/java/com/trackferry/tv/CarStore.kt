@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -193,19 +194,25 @@ internal object CarStore {
             root = home(context)
             if (opened || !force && !CarLibrary.hasSelections() && CarMode.keep.value == CarKeep.Off && !home(context).exists()) return
             val made = openCache(context)
-            // 断电时索引可能先落盘。只核对最近存完的 32 份，不逐首读文件属性。
+            // 断电时索引可能先落盘。核对所有半截和最近存完的 32 份。
             val keys = made.keys
+            fun verify(key: String) {
+                for (span in made.getCachedSpans(key)) {
+                    if (span.file?.length() != span.length) made.removeSpan(span)
+                }
+            }
             val recent = java.util.PriorityQueue<Pair<String, Long>>(32, compareBy { it.second })
             for (key in keys) {
-                val finished = made.getContentMetadata(key).get(FINISHED, 0L)
-                if (finished > 0 && (recent.size < 32 || finished > recent.element().second)) {
+                val meta = made.getContentMetadata(key)
+                val finished = meta.get(FINISHED, 0L)
+                val total = meta.get(TOTAL, 0L)
+                if (finished <= 0 || total <= 0 || !made.isCached(key, 0, total)) verify(key)
+                else if (recent.size < 32 || finished > recent.element().second) {
                     recent.add(key to finished)
                     if (recent.size > 32) recent.remove()
                 }
             }
-            for ((key, _) in recent) for (span in made.getCachedSpans(key)) {
-                if (span.file?.length() != span.length) made.removeSpan(span)
-            }
+            for ((key, _) in recent) verify(key)
             for (key in keys) look(key)
             more?.listFiles()?.forEach { if (it.extension == "art" || it.extension == "lrc") extraSizes[it.name] = it.length() }
             // 旧版封面只有内容名，没有服务器前缀。按引用它的旧音频认回一次。
@@ -257,8 +264,13 @@ internal object CarStore {
     private fun kept(key: String): Boolean {
         if (!CarLibrary.trusted) return true
         val rate = target(key) ?: return false
+        if (rate.exact) {
+            val wanted = key.substringBeforeLast('/') + "/" + rate.kbps
+            // 重存到可用的新副本前，旧的完整副本仍是离线退路。
+            return key == wanted || copies[key]?.full == true && copies[wanted]?.playable() != true
+        }
         if (copies[key]?.full == true) return true
-        return key.endsWith("/${rate.kbps}") && (rate.exact || byTrack[key.substringBeforeLast('/')].orEmpty().none { copies[it]?.full == true })
+        return key.endsWith("/${rate.kbps}") && byTrack[key.substringBeforeLast('/')].orEmpty().none { copies[it]?.full == true }
     }
 
     /** 副本本身也记下归属，损坏时不依赖任务库。已有标记只在勾选改变时改写。 */
@@ -333,8 +345,11 @@ internal object CarStore {
     @Synchronized fun flush() { if (dirty) publish() }
     private fun space() = (cache?.cacheSpace ?: 0L) + extras
 
-    fun unplayable(track: Long) = CarLibrary.unplayable(owner(), track)
-    private fun CarCopy.playable() = full && key !in doomed && !CarLibrary.unplayable(key.substringBefore('/'), track)
+    fun unplayable(track: Long): Boolean {
+        val all = variants(track)
+        return all.any { CarLibrary.unplayable(it.key) } && all.none { it.playable() }
+    }
+    private fun CarCopy.playable() = full && key !in doomed && !CarLibrary.unplayable(key)
 
     private fun publish() {
         dirty = false
@@ -391,12 +406,13 @@ internal object CarStore {
     @Synchronized fun spoil(uri: Uri): Boolean {
         val track = uri.getQueryParameter("track")?.toLongOrNull() ?: return false
         val key = carKey(owner(), track, pins.remove(uri.toString()) ?: return false)
-        if (copies[key] == null || !CarLibrary.trusted) return false
+        val copy = copies[key] ?: return false
+        if (!CarLibrary.trusted) return false
         if (kept(key)) {
-            CarLibrary.cannotPlay(key.substringBefore('/'), track)
-            publish()
+            CarLibrary.cannotPlay(key.substringBefore('/'), track, copy.kbps)
+            selectionChanged()
             CarKeeper.changed()
-            return false
+            return stored(track).isNotEmpty()
         }
         drop(key)
         return true
@@ -471,13 +487,17 @@ internal object CarStore {
     /** 盘上的空闲已经扣了写出的片段。另留出所有写入者的剩余部分，包括还没提交的缓冲。 */
     internal var freeSpace: (File) -> Long = { it.usableSpace }
     private fun available(dir: File) = freeSpace(dir) - spareSpace(dir.totalSpace) - writing.sumOf { it.remaining() }
-    @Synchronized fun available() = root?.let(::available) ?: 0L
+    @Synchronized fun available(context: Context? = null): Long {
+        // 只查空间不打开 SimpleCache。即使开着自动存歌，首次查询也不创建目录。
+        val dir = root ?: context?.let(::home) ?: return 0L
+        return available(if (dir.exists()) dir else dir.parentFile ?: return 0L)
+    }
     @Synchronized fun busy(track: Long) = writing.any { it.track == track }
     @Synchronized fun originalBytes(track: Long, mine: String) = version(carKey(mine, track, 0))?.total
     @Synchronized fun progress(track: Long, kbps: Int, mine: String): Pair<Long, Long> {
         val key = carKey(mine, track, kbps)
         val exact = CarLibrary.target(mine, track)?.exact == true
-        val full = variants(track, mine).firstOrNull { it.full && it.key !in doomed && (!exact || it.key == key) }
+        val full = variants(track, mine).firstOrNull { it.playable() && (!exact || it.key == key) }
         if (full != null) return full.bytes to full.bytes
         val partial = copies[key]?.bytes ?: 0L
         val active = writing.firstOrNull { it.key == key }
@@ -495,6 +515,8 @@ internal object CarStore {
         if (over() <= 0) return 0
         val locked = writing.mapTo(HashSet()) { it.track }
         locked.addAll(keep)
+        // 下载可能在下一次播放器轮询前就开始腾空间，已固定的旧音质也要保留。
+        for (uri in pins.keys) uri.toUri().getQueryParameter("track")?.toLongOrNull()?.let(locked::add)
         key.substringAfter('/').substringBefore('/').toLongOrNull()?.let(locked::add)
         val room = makeRoom(copies.values.filterNot { kept(it.key) }, need,
             automatic + writing.filterNot { kept(it.key) }.sumOf { it.reserved }, limit, available(dir), 0, locked)
