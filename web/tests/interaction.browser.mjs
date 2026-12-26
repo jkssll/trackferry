@@ -173,3 +173,14 @@ test('减少动态效果时，重按底栏当前页直接回到顶部', async (t
   await tab.tap();
   assert.equal(await page.evaluate(() => scrollY), 0);
 });
+
+test('读不到曲库时只提示来源不可用，不把收藏和歌单说成空的', async (t) => {
+  const page = await phone(t);
+  const unavailable = [{ id: 'offline', name: '示例曲库' }];
+  for (const path of ['favorites', 'playlists']) {
+    await page.route('**/api/library/' + path + '*', (route) => route.fulfill({ json: { total: 0, tracks: [], playlists: [], unavailable } }));
+    await page.goto('http://localhost/#/library/' + path);
+    await page.locator('.artist .notice[role=status]').waitFor();
+    assert.equal(await page.locator('.artist > p.muted').count(), 0);
+  }
+});
