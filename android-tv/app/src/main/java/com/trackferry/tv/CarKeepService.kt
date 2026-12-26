@@ -64,10 +64,6 @@ class CarKeepService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!requested || !CarMode.on.value || timedOut) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "车机存歌", NotificationManager.IMPORTANCE_LOW))
@@ -84,6 +80,11 @@ class CarKeepService : Service() {
             requested = false
             timedOut = true
             stopSelf()
+            return START_NOT_STICKY
+        }
+        // 即使启动请求送达前用户已经暂停，也必须先兑现前台服务启动约定。
+        if (!requested || !CarMode.on.value || timedOut) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         instance = this

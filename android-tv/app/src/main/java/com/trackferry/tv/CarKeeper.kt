@@ -60,7 +60,7 @@ internal object CarKeeper {
     private val bell = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var confirmed: Network? = null
     @Volatile private var foreground = false
-    @Volatile var pending = false
+    @Volatile var downloading = false
         private set
     @Volatile var yielding = false
     @Volatile var rejected: NasConnection? = null
@@ -181,6 +181,7 @@ internal object CarKeeper {
 
     private class Transfer(val task: KeepTask, val extra: Boolean) {
         @Volatile var call: Call? = null
+        @Volatile var receiving = false
         lateinit var job: Job
         fun cancel() { job.cancel(); call?.cancel() }
     }
@@ -189,12 +190,16 @@ internal object CarKeeper {
         val owner = CarLibrary.owner(nas.link)
         private val lists = CarLibrary.lists(owner)
         private val tasks = CarLibrary.tasks(owner).toMutableMap()
-        private val waiting = PriorityQueue(16, compareBy<KeepTask> { it.next }.thenBy { it.song.id })
-        private val extras = PriorityQueue(16, compareBy<KeepTask> { it.next }.thenBy { it.song.id })
+        // task.rowid 是首次勾选的顺序，单次插入顺序就是歌单顺序。
+        private val order = tasks.keys.withIndex().associate { it.value to it.index }
+        private val priority = compareBy<KeepTask> { it.next }.thenBy { order.getValue(it.song.id) }
+        private val waiting = PriorityQueue(16, priority)
+        private val extras = PriorityQueue(16, priority)
         private val running = mutableMapOf<Long, Transfer>()
         private val results = Channel<Pair<Transfer, Throwable?>>(Channel.UNLIMITED)
         private val samples = ArrayDeque<Pair<Long, Long>>()
-        @Volatile private var shortage = 0L
+        private val short = mutableMapOf<Long, Long>()
+        val active get() = running.isNotEmpty()
         private var offline = false
         private var finished: KeepStatus? = null
         @Volatile private var metered = false
@@ -224,17 +229,20 @@ internal object CarKeeper {
 
         private fun enqueue(t: KeepTask) {
             if (t.phase == KeepPhase.Pending) waiting.add(t)
-            if (t.phase == KeepPhase.Stored && !t.dressed) extras.add(t)
+            if (t.phase == KeepPhase.Stored && !t.dressed && t.attempts < 6) extras.add(t)
         }
 
         private fun valid() = version == revision.get() && CarMode.on.value && NasPlayback.connection === nas
         private fun allowed() = valid() && !CarMode.keepPaused.value && foreground && !yielding &&
-            !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered && shortage == 0L
+            !CarNet.offline.value && rejected !== nas && !nas.link.server.verifyBeforeUse && !metered && !needsConsent(net?.activeNetwork)
+
+        private fun needsConsent(now: Network?) = nas.link.server.web && !CarMode.keepMetered.value &&
+            (now == null || confirmed != now)
 
         private fun updateNetwork() {
             val now = net?.activeNetwork
             if (confirmed != now) confirmed = null
-            metered = net?.isActiveNetworkMetered != false && !CarMode.keepMetered.value && (now == null || confirmed != now)
+            metered = needsConsent(now)
             val lost = CarNet.offline.value || nas.link.server.verifyBeforeUse || rejected === nas
             if (!lost && (offline || network != null && network != now)) {
                 for (queue in listOf(waiting, extras)) {
@@ -265,9 +273,12 @@ internal object CarKeeper {
                             CarStore.describe(t.song, owner)
                             val calls = Call.Factory { request ->
                                 if (!allowed() || !CarStore.kept(id)) throw IOException("任务已停止")
-                                nas.audio(request).also { transfer.call = it }
+                                nas.audio(request, keeping = true).also { transfer.call = it }
                             }
-                            CarStore.writer(id, t.kbps, calls)?.cache() ?: throw IOException("无法写入缓存")
+                            // 等第一段数据到达后才开始下一首，三条传输只占一个等待转码的位置。
+                            CarStore.writer(id, t.kbps, calls) { _, _, added ->
+                                if (added > 0 && !transfer.receiving) { transfer.receiving = true; wake() }
+                            }?.cache() ?: throw IOException("无法写入缓存")
                         }
                     }
                     null
@@ -277,6 +288,16 @@ internal object CarKeeper {
                     wake()
                 }
             }
+        }
+
+        private fun backoff(task: KeepTask, attempts: Int): KeepTask {
+            val audio = task.phase != KeepPhase.Stored
+            if (attempts >= 6) return task.copy(attempts = attempts, next = 0,
+                phase = if (audio) KeepPhase.Failed else KeepPhase.Stored,
+                reason = if (audio) "暂时无法存下" else "封面或歌词未补齐")
+            val delay = retryTimes[(attempts - 1).coerceIn(0, retryTimes.lastIndex)]
+            return task.copy(attempts = attempts, next = SystemClock.elapsedRealtime() + delay,
+                reason = if (audio) "暂时无法存下" else "封面或歌词未补齐")
         }
 
         private fun collect() {
@@ -295,20 +316,20 @@ internal object CarKeeper {
                 val next = when {
                     status == 401 -> { rejected(nas); t }
                     // 一个片段都没写下时 SimpleCache 会回收空键，保留响应头里的真实长度。
-                    space != null -> { shortage = maxOf(shortage, space.shortage); t.copy(total = space.total) }
+                    space != null -> { short[id] = space.shortage; t.copy(total = space.total, reason = "空间不足") }
                     transfer.extra && t.phase == KeepPhase.Stored ->
-                        if (error == null || status == 404 || old.attempts >= 4) t.copy(dressed = true, attempts = 0, next = 0)
-                        else t.copy(attempts = old.attempts + 1, next = System.currentTimeMillis() + retryTimes[old.attempts])
+                        if (error == null || status == 404) t.copy(dressed = true, attempts = 0, next = 0, reason = "")
+                        else backoff(t, old.attempts + 1)
                     t.phase == KeepPhase.Stored -> t
+                    causes.any { it is SongChanged } -> t.copy(attempts = 0, next = 0, bytes = 0, total = 0)
                     status == 404 -> t.copy(phase = KeepPhase.Missing, reason = "曲库里没有了")
                     status != null && !temporaryStatus(status) -> t.copy(phase = KeepPhase.Failed, reason = "HTTP $status")
-                    error is CancellationException || CarStore.busy(id) -> t.copy(next = System.currentTimeMillis() + 1_000)
-                    else -> t.copy(attempts = old.attempts + 1, reason = "暂时无法存下",
-                        next = System.currentTimeMillis() + retryTimes[old.attempts.coerceAtMost(retryTimes.lastIndex)])
+                    error is CancellationException || CarStore.busy(id) -> t.copy(next = SystemClock.elapsedRealtime() + 1_000)
+                    else -> backoff(t, if (t.bytes > old.bytes) 0 else old.attempts + 1)
                 }
                 tasks[id] = next
                 changes.add(next)
-                enqueue(next)
+                if (space == null) enqueue(next)
             }
             if (changes.isNotEmpty()) CarLibrary.save(owner, changes)
         }
@@ -327,8 +348,8 @@ internal object CarKeeper {
             finished?.let { return it }
             collect()
             updateNetwork()
-            pending = waiting.isNotEmpty() || extras.isNotEmpty() || running.isNotEmpty()
-            if (!pending) {
+            if (waiting.isEmpty() && extras.isEmpty() && running.isEmpty()) {
+                if (short.isNotEmpty()) return KeepStatus.NoSpace
                 confirmed = null
                 return when {
                     tasks.isEmpty() -> KeepStatus.Idle
@@ -340,14 +361,13 @@ internal object CarKeeper {
                 if (running.isNotEmpty()) stop()
                 return when {
                     CarMode.keepPaused.value || CarKeepService.timedOut -> KeepStatus.Paused
-                    shortage > 0 -> KeepStatus.NoSpace
                     offline -> KeepStatus.Offline
                     metered -> KeepStatus.Metered
                     else -> KeepStatus.Saving
                 }
             }
-            val now = System.currentTimeMillis()
-            while (running.values.count { !it.extra } < 3) {
+            val now = SystemClock.elapsedRealtime()
+            while (running.values.count { !it.extra } < 3 && running.values.none { !it.extra && !it.receiving }) {
                 val next = waiting.peek()?.takeIf { it.next <= now } ?: break
                 waiting.poll()
                 if (CarStore.busy(next.song.id)) {
@@ -386,17 +406,11 @@ internal object CarKeeper {
                 }
                 KeepListState(list, ready, bad, phase)
             }
-            var missing = 0
-            var short = 0L
-            if (shortage > 0) {
-                var free = CarStore.available()
-                for (t in tasks.values) if (t.phase != KeepPhase.Stored && !t.failed) {
-                    free -= t.estimate - t.bytes
-                    if (free < 0) missing++
-                }
-                short = maxOf(shortage, -free)
-            }
-            return KeepProgress(owner, status, groups, tasks.toMap(), stored, failed, bytes, estimate, eta, missing, short)
+            val shortage = if (short.isEmpty()) 0L else maxOf(short.values.max(), short.keys.sumOf {
+                val task = tasks.getValue(it)
+                task.total - task.bytes
+            } - CarStore.available())
+            return KeepProgress(owner, status, groups, tasks.toMap(), stored, failed, bytes, estimate, eta, short.size, shortage)
         }
     }
 
@@ -417,12 +431,13 @@ internal object CarKeeper {
                         if (CarLibrary.isOpen() && CarMode.on.value) Batch(nas, version, context) else null
                     }
                 }
-                if (batch == null) pending = false
                 val status = batch?.step(this) ?: KeepStatus.Idle
                 val now = SystemClock.elapsedRealtime()
                 val needsService = status == KeepStatus.Saving || status == KeepStatus.Offline
-                if (now - last >= 1000 || !needsService || !foreground) {
-                    service(needsService, status == KeepStatus.Saving && !yielding)
+                val active = batch?.active == true
+                if (active != downloading || now - last >= 1000 || !needsService || !foreground) {
+                    downloading = active
+                    service(needsService, active)
                 }
                 if (now - last >= 1000) {
                     if (batch !== published || status != shown.value.status || status == KeepStatus.Saving) {
@@ -437,7 +452,7 @@ internal object CarKeeper {
             batch?.stop()
             confirmed = null
             rejected = null
-            pending = false
+            downloading = false
             yielding = false
             shown.value = KeepProgress()
         }

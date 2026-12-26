@@ -609,6 +609,18 @@ class CarCacheTest {
         } finally { monitor.cancelAndJoin(); player.release() }
     }
 
+    @Test fun noSpaceForArtworkStillLeavesItToRetry() = runBlocking {
+        CarKeeper.select(app, NasTrack(1, "歌", "歌手", "", "", 0, "album"))
+        CarStore.writer(1, 320)!!.cache()
+        val free = CarStore.freeSpace
+        try {
+            CarStore.freeSpace = { spareSpace(it.totalSpace) }
+            assertThrows(IOException::class.java) { CarStore.dress(NasPlayback.connection!!, 1) }
+        } finally { CarStore.freeSpace = free }
+        CarStore.dress(NasPlayback.connection!!, 1)
+        assertEquals(2, extras.count { it.endsWith("/cover/album") })
+    }
+
     @Test fun rebuildingOwnerTableUsesExistingCacheKeys() = runBlocking(Dispatchers.IO) {
         CarStore.writer(1, 320)!!.cache()
         CarStore.release()

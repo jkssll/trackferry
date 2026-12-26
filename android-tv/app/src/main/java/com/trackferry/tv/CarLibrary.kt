@@ -47,7 +47,7 @@ internal object CarLibrary {
     @Synchronized fun retry(owner: String, id: Long?) {
         val where = if (id == null) "" else " AND track=?"
         val args = if (id == null) arrayOf(owner) else arrayOf<Any>(owner, id)
-        db.execSQL("""UPDATE task SET phase='Pending',attempts=0,next=0,reason=''
+        db.execSQL("""UPDATE task SET phase='Pending',attempts=0,reason=''
             WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0)$where""", args)
         index()
     }
@@ -120,7 +120,7 @@ internal object CarLibrary {
             db.execSQL("""CREATE TABLE song(owner TEXT, track INTEGER, title TEXT, artist TEXT, album TEXT,
                 album_id TEXT, duration INTEGER, cover TEXT, PRIMARY KEY(owner,track))""")
             db.execSQL("""CREATE TABLE task(owner TEXT, track INTEGER, kbps INTEGER, phase TEXT DEFAULT 'Pending',
-                attempts INTEGER DEFAULT 0, next INTEGER DEFAULT 0, reason TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
+                attempts INTEGER DEFAULT 0, reason TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
                 total INTEGER DEFAULT 0, dressed INTEGER DEFAULT 0, PRIMARY KEY(owner,track))""")
             // 名单和版本一起提交。中途断电，下一次仍会从元数据恢复。
             for ((id, server, song, kbps) in recover().distinctBy { it.owner to it.song.id }) {
@@ -234,22 +234,22 @@ internal object CarLibrary {
     }
 
     @Synchronized fun tasks(owner: String): Map<Long, KeepTask> =
-        db.rawQuery("""SELECT track,title,artist,album,album_id,duration,cover,kbps,phase,attempts,next,reason,bytes,total,dressed
+        db.rawQuery("""SELECT track,title,artist,album,album_id,duration,cover,kbps,phase,attempts,reason,bytes,total,dressed
             FROM task JOIN song USING(owner,track) WHERE owner=? ORDER BY task.rowid""", arrayOf(owner)).use { c ->
             buildMap {
                 while (c.moveToNext()) {
                     val song = NasTrack(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
                         c.getString(4), c.getLong(5), c.getString(6))
                     put(song.id, KeepTask(song, c.getInt(7), KeepPhase.valueOf(c.getString(8)), c.getInt(9),
-                        c.getLong(10), c.getString(11), c.getLong(12), c.getLong(13), c.getInt(14) != 0))
+                        0, c.getString(10), c.getLong(11), c.getLong(12), c.getInt(13) != 0))
                 }
             }
         }
 
     @Synchronized fun save(owner: String, changes: Iterable<KeepTask>) {
         transaction {
-            for (t in changes) if (!unplayable(owner, t.song.id)) db.execSQL("""UPDATE task SET phase=?,attempts=?,next=?,reason=?,bytes=?,total=?,dressed=?
-                WHERE owner=? AND track=? AND kbps=?""", arrayOf<Any>(t.phase.name, t.attempts, t.next, t.reason,
+            for (t in changes) if (!unplayable(owner, t.song.id)) db.execSQL("""UPDATE task SET phase=?,attempts=?,reason=?,bytes=?,total=?,dressed=?
+                WHERE owner=? AND track=? AND kbps=?""", arrayOf<Any>(t.phase.name, t.attempts, t.reason,
                 t.bytes, t.total, if (t.dressed) 1 else 0, owner, t.song.id, t.kbps))
         }
     }

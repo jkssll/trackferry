@@ -37,6 +37,12 @@ class CarKeeperTest {
     private val continueFile = java.util.concurrent.CountDownLatch(1)
     @Volatile private var large = false
     private val counts = ConcurrentHashMap<Long, Int>()
+    private val order = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+    private var oversized = emptySet<Long>()
+    private val together = java.util.concurrent.CountDownLatch(3)
+    private val waiting = AtomicInteger()
+    private val waitingPeak = AtomicInteger()
+    private var rejectResume = false
     private val playing = AtomicInteger()
     private val peak = AtomicInteger()
     private val list = Collection("路上", "playlist", "p")
@@ -53,10 +59,16 @@ class CarKeeperTest {
                 val audio = uri.path.endsWith("/audio")
                 val id = if (audio) uri.query.substringAfter("track=").substringBefore('&').toLong() else 0L
                 if (audio) {
-                    peak.accumulateAndGet(playing.incrementAndGet(), ::maxOf)
+                    waitingPeak.accumulateAndGet(waiting.incrementAndGet(), ::maxOf)
+                    order.add(id)
                     counts.merge(id, 1, Int::plus)
                     Thread.sleep(5)
-                    playing.decrementAndGet()
+                    waiting.decrementAndGet()
+                    if (rejectResume && it.requestHeaders.getFirst("Range")?.startsWith("bytes=100-") == true) {
+                        it.responseHeaders.add("Content-Range", "bytes */80")
+                        it.sendResponseHeaders(416, -1)
+                        return@use
+                    }
                     if (counts.size >= stopAfter) { CarNet.lost(); return@use }
                 }
                 val bytes = when {
@@ -64,7 +76,7 @@ class CarKeeperTest {
                         val songs = (1..count).joinToString(",") { n -> """{"id":$n,"title":"歌$n","duration_ms":180000}""" }
                         """{"tracks":[$songs,{"id":0,"title":"在线","online":"x"}]}""".toByteArray()
                     }
-                    audio -> ByteArray(if (large) 4 shl 20 else 512) { id.toByte() }
+                    audio -> ByteArray(if (large) 4 shl 20 else if (id in oversized) 4096 else 512) { id.toByte() }
                     else -> "{}".toByteArray()
                 }
                 it.responseHeaders.add("Content-Type", if (audio) "audio/mpeg" else "application/json")
@@ -75,6 +87,15 @@ class CarKeeperTest {
                     fragmentWritten.countDown()
                     continueFile.await(10, java.util.concurrent.TimeUnit.SECONDS)
                     it.responseBody.write(bytes, 3 shl 20, 1 shl 20)
+                } else if (audio && count == 300 && id <= 3) {
+                    // 三首同时传输，但在响应头之前最多只等一首转码。
+                    peak.accumulateAndGet(playing.incrementAndGet(), ::maxOf)
+                    it.responseBody.write(bytes, 0, 1)
+                    it.responseBody.flush()
+                    together.countDown()
+                    together.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    it.responseBody.write(bytes, 1, bytes.size - 1)
+                    playing.decrementAndGet()
                 } else it.responseBody.write(bytes)
             }
         }
@@ -116,6 +137,7 @@ class CarKeeperTest {
         val done = CarStore.tracks()
         assertTrue(done.size in 1..60)
         assertEquals(3, peak.get())
+        assertEquals(1, waitingPeak.get())
         CarStore.release()
         stopAfter = Int.MAX_VALUE
         CarNet.back()
@@ -204,6 +226,139 @@ class CarKeeperTest {
             assertTrue(counts.size in 1..3)
             assertSame(nas, NasPlayback.connection)
         } finally { monitor.cancelAndJoin() }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun shorterReplacementAfterResumeRestartsWithoutUserRetry() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        val uri = mediaUri("1", "", "")
+        val source = CarStore.Source(androidx.media3.datasource.ByteArrayDataSource(byteArrayOf(1)))
+        try {
+            source.open(androidx.media3.datasource.DataSpec(uri))
+            assertEquals(100, source.read(ByteArray(100), 0, 100))
+        } finally { source.close(); CarStore.ended(uri) }
+        rejectResume = true
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            withTimeout(5000) { await { it.status == KeepStatus.Complete } }
+            assertEquals(3, counts[1])
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun awayOverUnmeteredWifiAlsoWaitsForPermission() = runBlocking {
+        val net = app.getSystemService(ConnectivityManager::class.java)
+        shadowOf(net).setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, true))
+        assertFalse(net.isActiveNetworkMetered)
+        count = 1
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            withTimeout(5000) { await { it.status == KeepStatus.Metered } }
+            assertTrue(counts.isEmpty())
+            assertFalse(CarKeeper.downloading)
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun homeNeedsNoConfirmationEvenOnMeteredNetwork() = runBlocking {
+        count = 1
+        assertTrue(app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered)
+        nas = NasConnection(nas.link.copy(server = nas.link.server.copy(web = false)))
+        NasPlayback.connection = nas
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try { assertEquals(1, withTimeout(5000) { await { it.status == KeepStatus.Complete } }.stored) }
+        finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun cancelledStartStillEntersForegroundBeforeStopping() {
+        val service = Robolectric.buildService(CarKeepService::class.java).create()
+        try {
+            NasPlayback.visible = true
+            CarKeepService.update(app, true, false)
+            val intent = shadowOf(app).nextStartedService
+            CarKeepService.update(app, false, false)
+            service.get().onStartCommand(intent, 0, 1)
+            assertTrue(shadowOf(service.get()).lastForegroundNotificationId > 0)
+            assertTrue(shadowOf(service.get()).isStoppedBySelf)
+            assertNull(shadowOf(app).nextStartedService)
+        } finally { NasPlayback.visible = false; service.destroy() }
+    }
+
+    @Test fun failureBackoffReleasesLocksAndStopsAfterSixEmptyResponses() = runBlocking {
+        count = 1
+        status = 503
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val held = java.util.concurrent.atomic.AtomicBoolean()
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, active -> held.set(active) } }
+        try {
+            for (attempt in 1..6) {
+                val progress = await { (it.songs[1]?.attempts ?: 0) >= attempt }
+                assertFalse(held.get())
+                if (attempt < 6) {
+                    assertTrue(progress.songs.getValue(1).next > android.os.SystemClock.elapsedRealtime())
+                    ShadowSystemClock.advanceBy(Duration.ofMinutes(11))
+                    CarKeeper.wake()
+                } else assertEquals(KeepStatus.Failed, progress.status)
+            }
+            assertEquals(6, counts[1])
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun anotherBootNeverWaitsForTheOldClock() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        val owner = CarLibrary.owner(nas.link)
+        CarLibrary.save(owner, listOf(CarLibrary.tasks(owner).getValue(1).copy(next = Long.MAX_VALUE, attempts = 3)))
+        CarStore.release()
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            withTimeout(5000) { await { it.status == KeepStatus.Complete } }
+            assertEquals(listOf(1L), order.toList())
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun selectionAndPlaylistOrderAreKeptAcrossRestarts() = runBlocking {
+        CarKeeper.allowMetered(app, true)
+        val songs = listOf(80L, 40L, 20L, 7L, 3L).map { NasTrack(it, "歌", "", "", "", 1000) }
+        CarKeeper.select(app, songs.first())
+        CarLibrary.select(CarLibrary.owner(nas.link), KeepKey.of(list), list.title, "", ListeningQueue(songs.drop(1)), 320)
+        CarStore.release()
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.status == KeepStatus.Complete }
+            assertEquals(songs.map { it.id }, order.toList())
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun shortageSkipsLargeSongAndContinuesWithSmallerOnes() = runBlocking {
+        count = 6
+        oversized = setOf(1L, 3L)
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        val free = CarStore.freeSpace
+        CarStore.freeSpace = { spareSpace(it.totalSpace) + 3000 }
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            val end = await { it.status == KeepStatus.NoSpace }
+            assertEquals(setOf(2L, 4L, 5L, 6L), CarStore.tracks())
+            assertEquals(2, end.shortSongs)
+            assertEquals(5192L, end.shortBytes)
+            assertEquals(1, counts[1])
+            assertEquals(1, counts[3])
+        } finally { monitor.cancelAndJoin(); CarStore.freeSpace = free }
     }
 
     @Test fun realPlaybackServiceStartsKeeperAndFinishesInBackground() {

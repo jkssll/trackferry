@@ -415,7 +415,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
 
     /** 当前歌只由播放器写，切歌后也不追着补。提前存的歌写完再查，播放器可能占着同一段。 */
     private fun store(nas: NasConnection) {
-        if (CarKeeper.pending) {
+        if (CarKeeper.downloading) {
             CarStore.keep = setOfNotNull(track)
             rest()
             return

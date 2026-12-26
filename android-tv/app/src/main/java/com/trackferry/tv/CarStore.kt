@@ -585,12 +585,12 @@ internal object CarStore {
         .setContentTypePredicate { audioType(it) }.createDataSource()
 
     /** 提前存一首，已有的部分不重取。阻塞，可以从别的线程 cancel。 */
-    fun writer(track: Long, kbps: Int, calls: okhttp3.Call.Factory = NasPlayback.calls): CacheWriter? {
+    fun writer(track: Long, kbps: Int, calls: okhttp3.Call.Factory = NasPlayback.calls, progress: CacheWriter.ProgressListener? = null): CacheWriter? {
         if (!CarMode.on.value || CarMode.keep.value == CarKeep.Off && !kept(track)) return null
         val mine = owner().ifEmpty { return null }
         val key = carKey(mine, track, kbps)
         val from = through(key, kbps, strict = true, calls = calls) ?: return null
-        return CacheWriter(from, DataSpec.Builder().setUri(address(track, kbps)).setKey(key).setFlags(DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN).build(), null, null)
+        return CacheWriter(from, DataSpec.Builder().setUri(address(track, kbps)).setKey(key).setFlags(DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN).build(), null, progress)
     }
 
     /** 一天最多问一次：曲库里这首换过没有。换过的先不再用，等没在放时删。 */
@@ -635,10 +635,13 @@ internal object CarStore {
     /** 每次从网络接着取时核对是不是同一版，不是就整首重来，绝不把两版拼在一起。 */
     private class Guard(private val http: OkHttpDataSource, private val key: String, private val kbps: Int, private val since: Long, private val download: Boolean) : DataSource by http {
         private var seen = version(key)
+        private var changed = false
         private var bytes = 0L
         private var spent = 0L
 
         override fun open(spec: DataSpec): Long {
+            // CacheWriter 遇到有界 Range 失败会再试无界 Range，已换版就不再请求旧起点。
+            if (changed) throw SongChanged()
             val length = try { http.open(spec) } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 if (e.responseCode != 416 || spec.position == 0L || seen == null) throw e
                 changed()
@@ -658,6 +661,7 @@ internal object CarStore {
         }
 
         private fun changed(): Nothing {
+            changed = download
             http.close()
             synchronized(CarStore) {
                 if (since == generation && copies[key]?.full != true && version(key) == seen) drop(key)
@@ -783,24 +787,25 @@ internal object CarStore {
     private fun artFile(name: String, id: String = owner()) = more?.let { File(it, "$id-$name.art") }
     private fun lyricFile(owner: String, track: Long) = more?.let { File(it, "$owner-$track.lrc") }
 
-    @Synchronized private fun File.keepBytes(data: ByteArray, since: Long) {
-        if (since != generation || !CarMode.on.value || owner().isEmpty()) return
+    @Synchronized private fun File.keepBytes(data: ByteArray, since: Long): Boolean {
+        if (since != generation || !CarMode.on.value || owner().isEmpty()) return false
         val extra = !name.endsWith(".queue")
-        val dir = parentFile ?: return
+        val dir = parentFile ?: return false
         try {
             dir.mkdirs()
-            if (available(dir) < data.size) return
-            if (extra && name !in keptExtras && automatic - length() + data.size > CarMode.keep.value.bytes) return
+            if (available(dir) < data.size) return false
+            if (extra && name !in keptExtras && automatic - length() + data.size > CarMode.keep.value.bytes) return false
             val part = File(dir, "$name.part")
             part.writeBytes(data)
-            if (!part.renameTo(this)) { part.delete(); return }
+            if (!part.renameTo(this)) { part.delete(); return false }
             if (extra) {
                 val delta = data.size - (extraSizes.put(name, data.size.toLong()) ?: 0L)
                 extras += delta
                 if (name !in keptExtras) automatic += delta
                 if (name in keptExtras) dirty = true else taken.value = space()
             }
-        } catch (_: IOException) { }
+            return true
+        } catch (_: IOException) { return false }
     }
 
     /** 存好的歌补上封面和歌词，已有的不再取。 */
@@ -811,7 +816,9 @@ internal object CarStore {
         val song = variants(track, mine).firstOrNull { it.full }?.song ?: return
         val art = artFile(artName(song), mine) ?: return
         val missed = try {
-            if (!art.exists()) nas.carArt(song)?.let { art.keepBytes(it, since) }
+            if (!art.exists()) nas.carArt(song)?.let {
+                if (!art.keepBytes(it, since)) throw IOException("封面未写入")
+            }
             null
         } catch (e: IOException) { if (linkState(e) == LinkState.Rejected) throw e else e } // 封面暂时取不到，仍然存歌词
         try { if (generation == since && nas === NasPlayback.connection && lyricFile(mine, track)?.exists() == false) nas.lyrics(track) }

@@ -378,6 +378,8 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
         val videoHttp by lazy { http.newBuilder().readTimeout(20, TimeUnit.SECONDS).build() }
         val audioHttp by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
     }
+    // 存歌可能要等服务端转完整首（上限三分钟），播放器仍用原来的 35 秒。
+    private val keepHttp by lazy { car.http.newBuilder().readTimeout(210, TimeUnit.SECONDS).build() }
     private val tv = Clients(transport)
     private val car by lazy { Clients(link.server.guarded(transport)) }
     private val clients get() = if (CarMode.on.value || link.server.verifyBeforeUse) car else tv
@@ -911,7 +913,7 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
     }
 
     /** 在线音源取流可能需等待上游解析，给音频专用客户端更宽裕的读超时且独立于普通接口。 */
-    fun audio(request: Request): Call {
+    fun audio(request: Request, keeping: Boolean = false): Call {
         val url = link.server.address.newBuilder().addPathSegments("$API/audio")
         for (key in listOf("track","online","title","artist")) request.url.queryParameter(key)?.let { url.addQueryParameter(key,it) }
         val lockedParam = request.url.queryParameter("kbps")?.toIntOrNull()
@@ -919,7 +921,7 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
         if (kbps > 0 && request.url.queryParameter("track") != null && request.url.queryParameter("online") == null) {
             url.addQueryParameter("kbps", kbps.toString())
         }
-        return clients.audioHttp.newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
+        return (if (keeping) keepHttp else clients.audioHttp).newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
     }
 }
 
