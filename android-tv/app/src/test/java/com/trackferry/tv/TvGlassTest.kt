@@ -116,24 +116,38 @@ class TvGlassTest {
         report("提示条")
     }
 
+    /** 按 AmbientStage 的画法算出页面背景在 ([x], [y]) 的颜色，封面取纯色，低音的光取最亮。 */
+    private fun page(cover: Color, tone: Color, x: Float, y: Float, ratio: Float = 9f / 16): Color {
+        fun glow(c: Color, inner: Float, mid: Float, cx: Float, cy: Float, reach: Float): Color {
+            val t = kotlin.math.hypot(x - cx, (y - cy) * ratio) / reach
+            return c.copy(alpha = if (t < .5f) inner + (mid - inner) * t * 2 else (mid * (2 - t * 2)).coerceAtLeast(0f))
+        }
+        val left = if (x < .29f) .72f - .40f * x / .29f else (.32f * (.58f - x) / .29f).coerceAtLeast(0f)
+        val down = ((y - .55f) / .45f).coerceIn(0f, 1f).let { if (it < .5f) .72f * it else .36f + .48f * (it - .5f) }
+        return listOf(cover.copy(alpha = .38f), cover.copy(alpha = .38f * .55f), glow(tone, .78f, .34f, .84f, .05f, .88f),
+            glow(shiftHue(tone, 36f), .50f, .18f, .16f, .96f, .84f), glow(tone, .20f, .10f, .24f, .42f, .49f),
+            StageVoid.copy(alpha = left), StageVoid.copy(alpha = down)).fold(StageVoid) { under, c -> c.compositeOver(under) }
+    }
+
     @Test
-    fun capsuleStaysReadableWhileContentPassesUnderIt() {
-        for (car in listOf(false, true)) for (tint in everyTint) {
-            fun over(content: Color) = tint.copy(alpha = Glass.Thin.opacity(car)).compositeOver(tint.copy(alpha = DOCK_FADE).compositeOver(content))
-            val bright = over(Color.White)
-            check("胶囊", bright, Ink, Muted, dockGlow)
-            // 白字从底下过时看得出，但比胶囊自己的字淡得多，不会叠成一团
-            val ghost = contrast(bright, over(StageVoid))
-            assertTrue("胶囊下的字太显眼：$ghost", ghost <= 1.3f)
-            assertTrue("胶囊完全不透：$ghost", ghost >= 1.08f)
+    fun capsuleStaysReadableOnAnyPageLight() {
+        for (cover in everyColor) for (raw in listOf(cover, Color.White, Color.Yellow, Color.Cyan)) {
+            val tone = enrichStageTone(raw)
+            // 车机屏幕矮，胶囊的位置相对更高，背景压得没那么暗
+            for ((car, y) in listOf(false to .87f, true to .78f)) {
+                fun at(x: Float, tint: Color) = tint.copy(alpha = Glass.Dock.opacity(car)).compositeOver(page(cover, tone, x, y))
+                // 歌名、歌手从胶囊左端起，车机窄屏时胶囊铺满，更靠左
+                for (x in listOf(.10f, .20f, .30f)) check("胶囊", at(x, glassTint(shiftHue(tone, 12f))), Ink, Muted, dockGlow)
+                for (x in listOf(.65f, .75f, .85f)) check("胶囊按钮", at(x, glassTint(tone, TINT_BRIGHT)), Ink, Ink.copy(alpha = .72f), Color.White.copy(alpha = .2f), null)
+            }
         }
-        report("胶囊，焦点上，底下是纯白")
-        // 右边是按钮，图标正中的柔光约 .2；平时的图标是 72% 的白
-        for (tint in brightTint) {
-            val base = tint.copy(alpha = Glass.Thin.opacity(false)).compositeOver(tint.copy(alpha = DOCK_FADE).compositeOver(Color.White))
-            check("胶囊按钮", base, Ink, Ink.copy(alpha = .72f), Color.White.copy(alpha = .2f), null)
+        report("胶囊，任何封面")
+        // 亮封面单独报
+        for (cover in listOf(Color.White, Color.Yellow)) {
+            val tone = enrichStageTone(cover)
+            check("胶囊", glassTint(shiftHue(tone, 12f)).copy(alpha = Glass.Dock.opacity(false)).compositeOver(page(cover, tone, .30f, .87f)), Ink, Muted, dockGlow)
         }
-        report("胶囊按钮，底下是纯白")
+        report("胶囊，纯白和亮黄封面")
     }
 
     @Test

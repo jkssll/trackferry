@@ -1,8 +1,13 @@
 package com.trackferry.tv
 
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +26,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalFocusManager
@@ -35,6 +43,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
@@ -82,11 +92,12 @@ class GlassLayoutTest {
         first.requestFocus()
         settle()
         assertEquals("列表要铺到胶囊下面", capsule.bottom, list.bottom, 1f)
+        val clear = capsule.top - 20 * 2 // 渐隐从胶囊那一条往上 20dp 开始
         for (i in 1 until rows) {
             focus.moveFocus(FocusDirection.Down)
             settle()
             assertEquals("按一次「下」走一行", i, at)
-            assertTrue("第 $i 行停在了胶囊后面：$bottom > ${capsule.top}", bottom <= capsule.top + 1f)
+            assertTrue("第 $i 行停在了渐隐里：$bottom > $clear", bottom <= clear + 1f)
         }
         focus.moveFocus(FocusDirection.Down)
         settle()
@@ -94,5 +105,42 @@ class GlassLayoutTest {
         focus.moveFocus(FocusDirection.Up)
         settle()
         assertEquals("往上回到刚才那一行", rows - 1, at)
+        activity.finish()
+    }
+
+    /** 胶囊那一条里看不到列表：有没有列表，画出来都一样；上面照常显示，中间是渐隐。 */
+    @Test
+    fun nothingOfTheListShowsAroundTheCapsule() {
+        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
+        val dock = DockRoom()
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        var root = Rect.Zero
+        activity.setContent {
+            Box(Modifier.fillMaxSize().background(Color(0xFF402010)).onGloballyPositioned { root = it.boundsInWindow() }) {
+                Box(Modifier.fillMaxSize().dockClear(dock).graphicsLayer().background(Color.White))
+            }
+        }
+        fun column(): List<Int> {
+            settle()
+            val view = activity.window.decorView
+            val shot = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            val done = CountDownLatch(1)
+            val thread = HandlerThread("shot").apply { start() }
+            PixelCopy.request(activity.window, shot, { done.countDown() }, Handler(thread.looper))
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            thread.quit()
+            return (root.center.y.toInt() until root.bottom.toInt()) // 上半边有标题栏的影子，只看下半边
+                .map { shot.getPixel(40, it) and 0xFF }
+        }
+        assertTrue("没有胶囊时一直画到底", column().all { it == 0xFF })
+        dock.measured(132, 36)
+        val seen = column()
+        val end = seen.size - 132 + 16 // 胶囊上沿：那一条高 66dp，上面留白 8dp
+        assertTrue("胶囊上沿往下还有列表", seen.drop(end).all { it == 0x10 })
+        assertTrue("渐隐以上不该变淡", seen.take(end - 56).all { it == 0xFF })
+        val band = seen.subList(end - 56, end)
+        assertTrue("渐隐要一路变淡，没有硬切：$band", band.zipWithNext().all { (a, b) -> b <= a && a - b < 24 })
+        assertTrue(band.last() < 0x20)
+        activity.finish()
     }
 }

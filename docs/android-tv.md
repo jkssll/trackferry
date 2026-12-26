@@ -57,7 +57,7 @@ APK 用 `MediaSessionService`。将来需要让 Android 系统或其他应用浏
 - 弹窗用 `GlassScrim` 加 `Modifier.glass`。打开时用 `PixelCopy` 给页面拍一张 128×128 的小图，在后台线程揉开当底，每次打开只做一次。Android 8 以下、拍不到，或因为卡顿、内存小关了效果时，用跟着页面颜色的半透明底。
 - 后面的页面由系统的窗口压暗，淡入淡出是系统的窗口动画，应用不逐帧画。
 - 底的亮度有上限，左边更暗，给焦点行的柔光留余地。改参数后看 `TvGlassTest` 打印的最坏值：正文不低于 4.5:1，次要文字不低于 3:1。
-- 胶囊浮在列表上面。新加有胶囊的页面时，铺到底的列表用 `dockPadding` 留白，外面的 `TvAnchorScrolling` 传 `dock`，列表再挂上 `LocalDock.current.list`，从胶囊按「上」才回得去；不滚动的页面用 `aboveDock` 整个让开。
+- 胶囊浮在列表上面。页面内容由 `dockClear` 在胶囊上沿淡完，再往下不画，胶囊后面只有页面背景，不能另铺色块。渐隐只给那 28dp 高的一条开离屏图层。新加有胶囊的页面时，铺到底的列表用 `dockPadding` 留白，外面的 `TvAnchorScrolling` 传 `dock`，列表再挂上 `LocalDock.current.list`，从胶囊按「上」才回得去；不滚动的页面用 `aboveDock` 整个让开。
 
 ### 在电视继续听
 
