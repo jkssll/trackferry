@@ -21,6 +21,8 @@ val key = Properties().apply { if (keyFile.isFile) keyFile.inputStream().use(::l
 android {
     namespace = "com.trackferry.tv"
     compileSdk = 36
+    // 整页测试要用到图标和歌单默认图
+    testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all {
         val fixtures = rootProject.file("../native-core/testdata/lyrics.tsv")
         it.systemProperty("trackferry.lyrics.fixtures", fixtures.absolutePath)

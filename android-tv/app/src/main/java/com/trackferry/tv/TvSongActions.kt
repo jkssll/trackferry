@@ -132,6 +132,10 @@ internal fun TvSongActions(nas: NasConnection, song: NasTrack, onDismiss: () -> 
                     }
                 }
                 ActionRow("加入歌单", TvGlyph.Add, mod().focusRequester(pickFocus), enabled = !busy) { said = ""; picking = true }
+                if (LocalCarFrame.current != null && !online) {
+                    val (words, press) = rememberCarSong(track) { said = it }
+                    ActionRow(words.label, TvGlyph.Download, mod(), on = words.on, note = words.note, onClick = press)
+                }
                 if (mv != null && hasMv(track.id)) ActionRow("看 MV", TvGlyph.Film, mod()) {
                     onDismiss()
                     mv.open(MvSong(track.id, track.title, track.artist, track.album, track.cover))

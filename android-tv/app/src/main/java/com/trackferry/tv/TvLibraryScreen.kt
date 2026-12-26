@@ -139,6 +139,12 @@ internal class TvBrowseState {
         spotColor = color
     }
 
+    /** 车机盖在首页上的页，最上面的在最后。电视上总是空的。 */
+    var carPages by mutableStateOf(emptyList<CarPage>())
+    /** 「车里的歌」滚到哪了。 */
+    var carIndex = 0
+    var carOffset = 0
+
     fun closeCollection() {
         collection = null
         tracks = null
@@ -174,11 +180,13 @@ internal fun TvLibraryScreen(
     val selected = state.collection
     val section = state.section
     val discover = state.discover
-    val atHome = selected == null && discover == null && section == TvSection.Home
+    val carPage = state.carPages.lastOrNull()
+    val atHome = selected == null && discover == null && carPage == null && section == TvSection.Home
     val navFocus = remember { FocusRequester() }
     fun land(to: TvSection) {
-        if (section == to && selected == null && discover == null) return
+        if (section == to && selected == null && discover == null && carPage == null) return
         state.closeCollection()
+        state.carPages = emptyList()
         state.discover = null
         state.section = to
         state.spotlight()
@@ -216,6 +224,12 @@ internal fun TvLibraryScreen(
         if (kind == Discover.Albums) state.albumTurn++ else state.artistTurn++
         playList(next, kind.name)
     }
+    fun openCar(page: CarPage) {
+        if (page == CarPage.Songs) { state.carIndex = 0; state.carOffset = 0 }
+        state.carPages = state.carPages.filter { it != page } + page
+    }
+    fun closeCar() { state.carPages = state.carPages.dropLast(1) }
+    fun playInCar(tracks: List<NasTrack>, index: Int, listening: ListeningQueue?, position: Long) = play(tracks, index, listening = listening, position = position)
     // 车机没网：上面一行字说明，首页改列存在本机的歌；连上后自己恢复
     val offline = carOffline()
     var savedSongs by remember { mutableStateOf(false) }
@@ -259,6 +273,7 @@ internal fun TvLibraryScreen(
         when {
             selected != null -> state.closeCollection()
             discover != null -> state.discover = null
+            carPage != null -> state.carPages = state.carPages.dropLast(1)
             else -> land(TvSection.Home)
         }
     }
@@ -287,6 +302,7 @@ internal fun TvLibraryScreen(
                 }
                 StageClock()
             }
+            if (car != null && !offline && atHome) CarKeepLine(gutter) { state.carPages = listOf(CarPage.Keep) }
             if (offline) CarOfflineLine(gutter, if (!atHome || state.shelf == null) "" else if (savedSongs) "回首页" else "看存下的歌") { savedSongs = !savedSongs }
             if (error.isNotBlank()) {
                 Row(Modifier.padding(horizontal = gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -322,7 +338,9 @@ internal fun TvLibraryScreen(
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
-                    onSavedSongs -> CarSongs(nas, player, gutter, now) { list, i -> play(list, i) }
+                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, songs = { openCar(CarPage.Songs) }, clean = { land(TvSection.Mine) }, back = ::closeCar)
+                    carPage == CarPage.Songs || onSavedSongs -> CarSongs(nas, player, state, gutter, now, ::playInCar, ::openCar, if (carPage == null) null else ::closeCar)
+                    carPage != null -> CarGroup(nas, player, carPage, gutter, ::playInCar, ::closeCar)
                     section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect) }
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
@@ -332,6 +350,7 @@ internal fun TvLibraryScreen(
                 }
             } }
             if (!atHome) NowCapsule(player, nas, gutter, dock, Modifier.align(Alignment.BottomCenter), now)
+            if (car != null) CarPickHost(Modifier.align(Alignment.BottomCenter).aboveDock(dock).padding(bottom = 12.dp))
             }
         }
     }
@@ -1688,6 +1707,7 @@ private fun TrackBrowser(
                 if (saved != null) TvButton("从第 ${saved.resumeIndex + 1} 首继续", glyph = TvGlyph.Play) { start(tracks.orEmpty(), saved.resumeIndex, saved.resumePosition) }
                 TvButton(if (saved == null) "全部播放" else "从头播放", enabled = !tracks.isNullOrEmpty(), glyph = TvGlyph.Play) { start(tracks.orEmpty(), 0, 0) }
                 if (selected.source == "album" || selected.source == "artist") TvBatchAction(nas, tracks.orEmpty()) { state.listsChanged() }
+                if (LocalCarFrame.current != null) CarKeepButton(selected, tracks)
                 if (canAcquireAll) TvButton(if (batchAcquiring) "加入中…" else "全部转存", enabled = !batchAcquiring, glyph = TvGlyph.Download, onClick = ::downloadAllOnline)
                 if (!about?.points.isNullOrEmpty()) TvButton(if (aboutOpen) "收起" else "怎么来的") { aboutOpen = !aboutOpen }
             }
