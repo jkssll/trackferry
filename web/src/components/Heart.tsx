@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type PlaylistSource, type WriteTarget } from '../api';
 import { acquireChanged } from './Acquire';
 import { Sheet } from './Sheet';
+import { useToast } from './Toast';
 import { WriteResults } from './WriteResults';
 
 /** Sent when a favourite or a playlist changed, so what shows it reads it again. */
@@ -23,14 +24,15 @@ export function useListsChanged(f: () => void) {
 export function Heart({ trackID, online, title, on }: { trackID?: number; online?: string; title: string; on?: boolean }) {
   const [now, setNow] = useState(!!on);
   const [busy, setBusy] = useState(false);
-  const [bad, setBad] = useState('');
+  const [bad, setError] = useState('');
+  const [toast, say] = useToast();
   const [removing, setRemoving] = useState<PlaylistSource[] | null>(null);
   const [result, setResult] = useState<{ desired: boolean; targets: WriteTarget[] } | null>(null);
   // 同一颗心换了歌（播放区切到下一首）时，上一首还没回来的结果不能算到这一首头上。
   const who = `${trackID ?? ''}|${online ?? ''}`;
   const current = useRef(who);
   current.current = who;
-  useEffect(() => { setRemoving(null); setResult(null); setBad(''); }, [who]);
+  useEffect(() => { setRemoving(null); setResult(null); setError(''); say(null); }, [who, say]);
   useEffect(() => {
     if (on !== undefined) { setNow(on); return; }
     let live = true;
@@ -39,6 +41,11 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
     return () => { live = false; };
   }, [trackID, online, on]);
   if (!trackID && !online) return null;
+  // 多处移除和重试的错误留在当前弹窗。直接点红心时，触屏上看不到 title。
+  const setBad = (message: string) => {
+    setError(message);
+    say(message && !removing && !result ? { tone: 'bad', text: message } : null);
+  };
   const write = async (desired: boolean, targets?: string[]) => {
     const mine = who;
     setBusy(true);
@@ -66,16 +73,15 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
     setBusy(true);
     setBad('');
     try {
-      const mine = who;
       const r = trackID ? await api.isFavorite(trackID) : await api.isOnlineFavorite(online!);
-      if (current.current !== mine) return;
+      if (current.current !== who) return;
       if ((r.locations?.length ?? 0) > 1) {
         setRemoving(r.locations!);
         return;
       }
       await write(false);
     } catch (e) {
-      setBad((e as Error).message);
+      if (current.current === who) setBad((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -86,6 +92,7 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
     <button type="button" className={`heart ${now ? 'on' : ''} ${bad ? 'bad' : ''}`} disabled={busy} aria-pressed={now} aria-label={`${now ? '取消收藏' : '收藏'}${title}`} title={bad || (now ? '取消收藏' : '收藏')} onClick={flip}>
       <svg viewBox="0 0 20 18" width="18" height="16" aria-hidden="true"><path d="M10 16.6S1.4 11.6 1.4 5.9C1.4 3.3 3.4 1.4 5.8 1.4c1.8 0 3.3 1 4.2 2.6.9-1.6 2.4-2.6 4.2-2.6 2.4 0 4.4 1.9 4.4 4.5 0 5.7-8.6 10.7-8.6 10.7z" fill={now ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
     </button>
+    {toast}
     {removing && <Sheet title="从哪里移除收藏" onClose={() => setRemoving(null)}>
       <p className="sheet-by">《{title}》</p>
       <div className="picks">
