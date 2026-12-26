@@ -77,6 +77,8 @@ internal object CarKeeper {
     @Volatile private var foreground = false
     @Volatile var downloading = false
         private set
+    @Volatile var waitingForNetwork = false
+        private set
     @Volatile var yielding = false
     @Volatile var rejected: NasConnection? = null
         private set
@@ -420,8 +422,8 @@ internal object CarKeeper {
                 if (running.isNotEmpty()) stop()
                 return when {
                     CarMode.keepPaused.value || CarKeepService.timedOut -> KeepStatus.Paused
-                    offline -> KeepStatus.Offline
                     metered -> KeepStatus.Metered
+                    offline -> KeepStatus.Offline
                     else -> KeepStatus.Saving
                 }
             }
@@ -499,6 +501,8 @@ internal object CarKeeper {
                 val status = batch?.step(this) ?: if (nas == null) KeepStatus.Offline else KeepStatus.StorageError
                 val now = SystemClock.elapsedRealtime()
                 val needsService = batch != null && (status == KeepStatus.Saving || status == KeepStatus.Offline)
+                // 断网时仍需原有线路探测来恢复下载。等确认、退避和空间不足都不探测。
+                waitingForNetwork = needsService && foreground && status == KeepStatus.Offline
                 val active = batch?.active == true
                 if (active != downloading || now - last >= 1000 || !needsService || !foreground) {
                     downloading = active
@@ -518,6 +522,7 @@ internal object CarKeeper {
             confirmed = null
             rejected = null
             downloading = false
+            waitingForNetwork = false
             yielding = false
             shown.value = KeepProgress()
         }

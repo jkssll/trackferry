@@ -178,9 +178,10 @@ internal class TvRemote(
                 if (nas !== link) bind(nas)
                 val probe = CarMode.on.value && player.playWhenReady && player.playerError.carNetworkFailure()
                 val keeping = CarMode.on.value && CarKeeper.downloading
+                val reconnect = CarMode.on.value && CarKeeper.waitingForNetwork
                 if (nas != null && CarMode.on.value && CarKeeper.rejected === nas) {
                     handleRejection(nas, true)
-                } else if (nas != null && (NasPlayback.visible || keeping || probe || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
+                } else if (nas != null && (NasPlayback.visible || keeping || reconnect || probe || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
                     report(nas)
                 }
                 if (!CarMode.on.value) save(false)

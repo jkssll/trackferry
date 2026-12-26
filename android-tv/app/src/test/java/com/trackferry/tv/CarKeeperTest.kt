@@ -44,6 +44,8 @@ class CarKeeperTest {
     private val waiting = AtomicInteger()
     private val waitingPeak = AtomicInteger()
     private var rejectResume = false
+    private var truncateOnce = false
+    private val reports = AtomicInteger()
     private val playing = AtomicInteger()
     private val peak = AtomicInteger()
     private val list = Collection("路上", "playlist", "p")
@@ -57,6 +59,7 @@ class CarKeeperTest {
         server.createContext("/") { exchange ->
             exchange.use {
                 val uri = it.requestURI
+                if (uri.path.endsWith("/sync")) reports.incrementAndGet()
                 val audio = uri.path.endsWith("/audio")
                 val id = if (audio) uri.query.substringAfter("track=").substringBefore('&').toLong() else 0L
                 if (audio) {
@@ -81,6 +84,14 @@ class CarKeeperTest {
                     else -> "{}".toByteArray()
                 }
                 it.responseHeaders.add("Content-Type", if (audio) "audio/mpeg" else "application/json")
+                if (audio && truncateOnce) {
+                    truncateOnce = false
+                    it.responseHeaders.add("Connection", "close")
+                    it.sendResponseHeaders(200, bytes.size.toLong())
+                    it.responseBody.write(bytes, 0, 100)
+                    it.responseBody.flush()
+                    return@use
+                }
                 it.sendResponseHeaders(if (audio) status else 200, bytes.size.toLong())
                 if (audio && large) {
                     it.responseBody.write(bytes, 0, 3 shl 20)
@@ -359,6 +370,23 @@ class CarKeeperTest {
         } finally { monitor.cancelAndJoin() }
     }
 
+    @Test fun progressAfterFiveFailuresStartsANewBudget() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        val owner = CarLibrary.owner(nas.link)
+        CarLibrary.save(owner, listOf(CarLibrary.tasks(owner).getValue(1).copy(attempts = 5)))
+        truncateOnce = true
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            val task = withTimeout(5000) { await { it.songs[1]?.let { t -> t.bytes == 100L && t.phase != KeepPhase.Saving } == true } }
+                .songs.getValue(1)
+            assertEquals(KeepPhase.Pending, task.phase)
+            assertEquals(0, task.attempts)
+        } finally { monitor.cancelAndJoin() }
+    }
+
     @Test fun anotherBootNeverWaitsForTheOldClock() = runBlocking {
         count = 1
         CarKeeper.allowMetered(app, true)
@@ -407,6 +435,37 @@ class CarKeeperTest {
         } finally { monitor.cancelAndJoin(); CarStore.freeSpace = free }
     }
 
+    private fun pump(ready: () -> Boolean) {
+        for (i in 1..1000) {
+            shadowOf(Looper.getMainLooper()).idleFor(25, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (ready()) return
+            Thread.sleep(5)
+        }
+        fail("存歌没有到达预期状态，当前为 ${CarKeeper.state.value.status}")
+    }
+
+    @Test fun backgroundOnlyProbesOfflineWorkWithPermission() {
+        count = 1
+        runBlocking { CarKeeper.select(app, list) }
+        NasPlayback.visible = false
+        val playback = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = Robolectric.buildService(CarKeepService::class.java).create()
+        try {
+            pump { CarKeeper.state.value.status == KeepStatus.Metered }
+            shadowOf(Looper.getMainLooper()).idleFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(0, reports.get())
+            CarNet.lost()
+            NasPlayback.visible = true
+            CarKeeper.allowMetered(app, true)
+            pump { shadowOf(app).peekNextStartedService() != null }
+            service.get().onStartCommand(shadowOf(app).nextStartedService, 0, 1)
+            NasPlayback.visible = false
+            pump { CarKeeper.state.value.status == KeepStatus.Complete }
+            assertTrue(reports.get() > 0)
+            assertEquals(1, counts[1])
+        } finally { service.destroy(); playback.destroy() }
+    }
+
     @Test fun realPlaybackServiceStartsKeeperAndFinishesInBackground() {
         count = 8
         CarKeeper.allowMetered(app, true)
@@ -415,14 +474,6 @@ class CarKeeperTest {
         NasPlayback.visible = true
         val playback = Robolectric.buildService(PlaybackService::class.java).create()
         val service = Robolectric.buildService(CarKeepService::class.java).create()
-        fun pump(ready: () -> Boolean) {
-            for (i in 1..1000) {
-                shadowOf(Looper.getMainLooper()).idleFor(25, java.util.concurrent.TimeUnit.MILLISECONDS)
-                if (ready()) return
-                Thread.sleep(5)
-            }
-            fail("存歌没有到达预期状态，当前为 ${CarKeeper.state.value.status}")
-        }
         try {
             pump { CarKeeper.state.value.status == KeepStatus.Paused }
             assertTrue(counts.isEmpty())
