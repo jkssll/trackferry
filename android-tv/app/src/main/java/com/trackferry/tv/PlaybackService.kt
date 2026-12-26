@@ -1,5 +1,9 @@
 package com.trackferry.tv
 
+import android.content.Intent
+import android.media.session.MediaSessionManager
+import android.view.KeyEvent
+import androidx.core.content.IntentCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -129,10 +133,12 @@ class PlaybackService : MediaSessionService() {
 
     private fun switchMode(on: Boolean, copy: android.net.Uri?, waiting: Boolean) {
         val old = player
-        val prepare = old.playbackState == Player.STATE_READY || old.playbackState == Player.STATE_BUFFERING ||
-            old.playerError != null && old.playWhenReady || waiting
-        // 释放当前取流和已排队的重试。stop 保留队列、位置和播放意愿。
-        if (prepare) old.stop()
+        val ended = old.playbackState == Player.STATE_ENDED
+        val prepare = !ended && (old.playbackState == Player.STATE_READY || old.playbackState == Player.STATE_BUFFERING ||
+            old.playerError != null && old.playWhenReady || waiting)
+        // 播完也要释放旧缓冲。先取消播放意愿，避免替换条目时重新响起来。
+        if (ended) old.pause()
+        if (prepare || ended) old.stop()
         if (copy != null) {
             val position = old.currentPosition
             old.replaceMediaItem(old.currentMediaItemIndex, old.currentMediaItem!!.buildUpon().setUri(copy).build())
@@ -144,7 +150,7 @@ class PlaybackService : MediaSessionService() {
             next.volume = old.volume
             next.setMode(old.modeName())
             if (old.mediaItemCount > 0) next.setMediaItems(List(old.mediaItemCount, old::getMediaItemAt), old.currentMediaItemIndex, old.currentPosition)
-            next.playWhenReady = old.playWhenReady && old.playbackState != Player.STATE_ENDED
+            next.playWhenReady = old.playWhenReady && !ended
             player = next
             remote?.replacePlayer(next)
             session?.player = next
@@ -194,7 +200,24 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private inner class Controls : MediaSession.Callback {
+    internal inner class Controls : MediaSession.Callback {
+        override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
+            // 通知按 playWhenReady 切换。旧式媒体键却把 IDLE 一律当成播放。
+            if (!CarMode.on.value || player.playbackState != Player.STATE_IDLE || !player.playWhenReady ||
+                controllerInfo.controllerVersion != MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION ||
+                session.isMediaNotificationController(controllerInfo)) return false
+            val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+            if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount != 0 ||
+                key.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && key.keyCode != KeyEvent.KEYCODE_HEADSETHOOK) return false
+            // 旧式媒体键比 onConnect 早到，不能跳过控制权限检查。
+            if (!controllerInfo.isTrusted && controllerInfo.uid != applicationInfo.uid) {
+                if (android.os.Build.VERSION.SDK_INT < 28 || getSystemService(MediaSessionManager::class.java)
+                        ?.isTrustedForMediaControl(MediaSessionManager.RemoteUserInfo(controllerInfo.packageName, -1, controllerInfo.uid)) != true) return false
+            }
+            player.pause()
+            return true
+        }
+
         override fun onAddMediaItems(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,

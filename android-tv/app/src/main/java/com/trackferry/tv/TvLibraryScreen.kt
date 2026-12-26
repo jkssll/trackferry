@@ -1052,12 +1052,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                                     size = if (short) 48.dp else 54.dp,
                                     main = true,
                                 ) {
-                                    when {
-                                        playback.failed || playback.state == Player.STATE_IDLE -> { player.prepare(); player.play() }
-                                        playback.state == Player.STATE_ENDED -> { player.seekToDefaultPosition(0); player.play() }
-                                        playing -> player.pause()
-                                        else -> player.play()
-                                    }
+                                    player.togglePlayback(playback, car != null)
                                 }
                                 GlyphButton(
                                     label = "下一首",

@@ -217,7 +217,7 @@ class CarCacheTest {
             driver.step()
             assertTrue(CarNet.stuck.value)
             assertEquals(Player.STATE_IDLE, player.playbackState)
-            player.pause()
+            player.togglePlayback(player.snapshot(), car = true)
             CarNet.back()
             driver.online()
             assertFalse(player.playWhenReady)

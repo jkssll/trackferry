@@ -1,6 +1,18 @@
 package com.trackferry.tv
 
+import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import androidx.media3.exoplayer.source.MediaSource
@@ -65,6 +77,80 @@ class CarServiceTest {
             assertEquals("5", player.getMediaItemAt(0).mediaId)
             assertEquals((1..5).toSet(), List(5) { player.getMediaItemAt(it).mediaId.toInt() }.toSet())
         } finally { player.release() }
+    }
+
+    // 让每一次取流直接报给播放器。Media3 内部三次重试的预算由下面的 CarRetry 测试覆盖。
+    private fun streamFailure(status: Int, check: (ExoPlayer, List<Long>) -> Unit) {
+        val app = RuntimeEnvironment.getApplication()
+        val attempts = CopyOnWriteArrayList<Long>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val audio = chain.request().url.encodedPath.endsWith("/audio")
+            if (audio) {
+                attempts += SystemClock.elapsedRealtime()
+                if (status == 0) throw java.net.ConnectException()
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("test")
+                .code(if (audio) status else 200).body("{}".toResponseBody()).build()
+        }.build()
+        CarMode.choose(app, true)
+        NasPlayback.connection = NasConnection(TvLink(Server("https://music.example.com/".toHttpUrl(), "家", "a", true), "test"), http)
+        val player = ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(http))
+            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(info: LoadErrorInfo) = C.TIME_UNSET
+            })).build()
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val remote = TvRemote(app, player, scope) {}
+        try {
+            remote.begin()
+            player.setMediaItem(MediaItem.fromUri(MEDIA_ORIGIN))
+            player.play()
+            player.prepare()
+            pumpUntil { player.playerError != null }
+            check(player, attempts)
+        } finally {
+            remote.close()
+            scope.cancel()
+            player.release()
+            NasPlayback.connection = null
+            CarMode.choose(app, false)
+            CarNet.reset()
+        }
+    }
+
+    private fun pumpUntil(limit: Long = 3000, done: () -> Boolean) {
+        val start = SystemClock.elapsedRealtime()
+        while (!done() && SystemClock.elapsedRealtime() - start < limit) {
+            shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+            Thread.sleep(2)
+        }
+        assertTrue("播放器在 $limit ms 内没有到达预期状态", done())
+    }
+
+    @Test fun backgroundRetriesTemporaryHttpErrorsButNotMissingSongs() {
+        for (status in listOf(502, 408, 429, 500, 404)) streamFailure(status) { player, attempts ->
+            if (status != 404) {
+                pumpUntil { attempts.size == 2 && player.playerError != null }
+                assertFalse(CarNet.stuck.value)
+                player.togglePlayback(player.snapshot(), car = true)
+                assertFalse(player.playWhenReady)
+            } else {
+                val scope = CoroutineScope(Dispatchers.Main.immediate)
+                try { CarDriver(player, scope).online() } finally { scope.cancel() }
+                assertEquals(Player.STATE_IDLE, player.playbackState)
+                assertNotNull(player.playerError)
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(35, TimeUnit.SECONDS)
+            assertEquals(if (status == 404) 1 else 2, attempts.size)
+        }
+    }
+
+    @Test fun backgroundRetryStartsSoonThenBacksOff() = streamFailure(0) { player, attempts ->
+        for ((i, delay) in listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L, 30000L).withIndex()) {
+            shadowOf(Looper.getMainLooper()).idleFor(delay - 100, TimeUnit.MILLISECONDS)
+            assertEquals(i + 1, attempts.size)
+            pumpUntil { attempts.size == i + 2 && player.playerError != null }
+            assertTrue(attempts[i + 1] - attempts[i] >= delay)
+        }
     }
 
     @Test fun repeatedStreamFailuresStopUntilANewLoad() {

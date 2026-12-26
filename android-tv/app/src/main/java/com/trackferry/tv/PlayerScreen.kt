@@ -150,6 +150,17 @@ internal fun playModeNotice(mode: String): String = when (mode) {
     else -> playModeLabel(mode)
 }
 
+/** 车机等网或退避重试时也会显示暂停。先取消播放意愿，不能因 IDLE 或报错重新取流。 */
+internal fun Player.togglePlayback(playback: Playback, car: Boolean) {
+    when {
+        car && playback.wantsPlay && playback.state != Player.STATE_ENDED -> pause()
+        playback.failed || playback.state == Player.STATE_IDLE -> { prepare(); play() }
+        playback.state == Player.STATE_ENDED -> { seekToDefaultPosition(0); play() }
+        playback.wantsPlay -> pause()
+        else -> play()
+    }
+}
+
 internal fun Player.snapshot(items: List<MediaItem> = List(mediaItemCount, ::getMediaItemAt)): Playback {
     val itemMeta = currentMediaItem?.mediaMetadata
     val meta = mediaMetadata
@@ -745,13 +756,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         GlyphButton("上一首", TvGlyph.Previous, size = stepBtnSize, enabled = canPrev) { TvOrder.previous(player) }
                         GlyphButton(if (playback.wantsPlay && playback.state != Player.STATE_ENDED) "暂停" else "播放", if (playback.wantsPlay && playback.state != Player.STATE_ENDED) TvGlyph.Pause else TvGlyph.Play,
                             Modifier.focusRequester(playFocus).focusProperties { if (playback.seekable) up = seekFocus }.liquidHalo(buffering), size = playBtnSize, main = true) {
-                            when {
-                                waiting -> player.pause()
-                                playback.failed || playback.state == Player.STATE_IDLE -> { player.prepare(); player.play() }
-                                playback.state == Player.STATE_ENDED -> { player.seekToDefaultPosition(0); player.play() }
-                                playback.wantsPlay -> player.pause()
-                                else -> player.play()
-                            }
+                            player.togglePlayback(playback, car != null)
                         }
                         GlyphButton("下一首", TvGlyph.Next, size = stepBtnSize, enabled = canNext) { TvOrder.next(player) }
                         GlyphButton("播放队列", TvGlyph.Queue, Modifier.focusRequester(queueFocus), size = modeBtnSize, enabled = playback.items.isNotEmpty()) { panel = PlayerPanel.Queue }

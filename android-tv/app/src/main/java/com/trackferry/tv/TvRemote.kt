@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -94,6 +95,13 @@ internal fun Player.startMode(name: String, arranged: Boolean = false) =
 private fun PlaybackException?.networkFailure() = this != null && (errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
     errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT || errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun PlaybackException?.carNetworkFailure(): Boolean {
+    if (this == null) return false
+    val response = generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+    return if (response != null) temporaryStatus(response.responseCode) else networkFailure()
+}
+
 /** Owns the local snapshot and the remote command channel of the same ExoPlayer. */
 internal class TvRemote(
     private val context: Context,
@@ -133,6 +141,7 @@ internal class TvRemote(
         playlistSession = session
         onContinuation(automatic)
     }
+    private var carRetries = 0
     private var retries = 0
     private var retryAt = 0L
 
@@ -148,6 +157,7 @@ internal class TvRemote(
                     if (drove) { retryAt = 0; retries = 0; save(true) }
                     return@collectLatest
                 }
+                carRetries = 0
                 drove = true
                 writtenQueue = ""
                 save(true)
@@ -161,14 +171,15 @@ internal class TvRemote(
             while (true) {
                 val nas = NasPlayback.connection
                 if (nas !== link) bind(nas)
-                val probe = CarMode.on.value && player.playWhenReady && player.playerError.networkFailure()
+                val probe = CarMode.on.value && player.playWhenReady && player.playerError.carNetworkFailure()
                 if (nas != null && (NasPlayback.visible || probe || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
                     report(nas)
                 }
                 if (!CarMode.on.value) save(false)
                 // 车机连不上时隔久一点再试，网络一来马上试；电视照旧
-                if (CarMode.on.value && probe && !NasPlayback.visible && player.playerError != null) CarNet.rest(15_000)
-                else if (CarMode.on.value && failures > 0) CarNet.rest(retryDelay(failures))
+                if (CarMode.on.value && failures > 0) CarNet.rest(retryDelay(failures))
+                else if (CarMode.on.value && probe && !NasPlayback.visible && player.playerError != null)
+                    CarNet.rest((retryAt - SystemClock.elapsedRealtime()).coerceAtLeast(550))
                 else delay(if (pending != null) 230L else if (NasPlayback.visible || player.isPlaying) 550L else 850L)
             }
         }
@@ -213,9 +224,13 @@ internal class TvRemote(
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
-        if (CarMode.on.value && events.contains(Player.EVENT_PLAYER_ERROR) && player.playerError.networkFailure()) {
-            retryAt = SystemClock.elapsedRealtime() + 30_000
-            CarNet.knock()
+        if (CarMode.on.value) {
+            // prepare 只表示又开始取流，真正播起来才算恢复。
+            if (player.isPlaying || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) carRetries = 0
+            if (events.contains(Player.EVENT_PLAYER_ERROR) && player.playerError.carNetworkFailure()) {
+                retryAt = SystemClock.elapsedRealtime() + retryDelay(++carRetries)
+                CarNet.knock()
+            }
         }
         if (events.contains(Player.EVENT_VOLUME_CHANGED)) disk.edit().putFloat("volume", player.volume).apply()
         if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
@@ -346,11 +361,8 @@ internal class TvRemote(
             if (cmd != null && cmd.optString("id") != handled) perform(nas, cmd)
             else if (pending != null && cmd == null) cancelPending()
             if (CarMode.on.value) {
-                if (player.playWhenReady && player.playerError.networkFailure() && pending == null &&
-                    (reconnecting || SystemClock.elapsedRealtime() >= retryAt)) {
-                    retryAt = SystemClock.elapsedRealtime() + 30_000
-                    player.prepare()
-                }
+                if (player.playWhenReady && player.playerError.carNetworkFailure() && pending == null &&
+                    (reconnecting || SystemClock.elapsedRealtime() >= retryAt)) player.prepare()
             } else recoverPlayback()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -416,7 +428,7 @@ internal class TvRemote(
                 val current = NasConnection(renewed)
                 NasPlayback.connection = current
                 NasPlayback.relocated.value = current
-                if (player.playerError != null && (!CarMode.on.value || player.playWhenReady)) player.prepare()
+                if (player.playerError != null && (!CarMode.on.value || player.playWhenReady && player.playerError.carNetworkFailure())) player.prepare()
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -438,7 +450,7 @@ internal class TvRemote(
             val current = NasConnection(renewed)
             NasPlayback.connection = current
             NasPlayback.relocated.value = current
-            if (player.playerError != null && (!CarMode.on.value || player.playWhenReady)) player.prepare()
+            if (player.playerError != null && (!CarMode.on.value || player.playWhenReady && player.playerError.carNetworkFailure())) player.prepare()
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Try again after a failed report. */ }
     }

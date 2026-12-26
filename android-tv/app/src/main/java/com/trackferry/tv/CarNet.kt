@@ -135,6 +135,8 @@ internal object CarNet {
 internal fun TvLink.kbpsNow(): Int = kbpsFor(CarMode.on.value, CarNet.weak.value)
 internal fun TvLink.kbpsFor(car: Boolean, weak: Boolean): Int = if (car && weak && server.web) lowerRate(activeKbps) else activeKbps
 
+internal fun temporaryStatus(status: Int) = status in 500..599 || status == 408 || status == 429
+
 /** Media3 在取流有进展时会重置 errorCount。连续失败三次后交回服务低频探测。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class CarRetry : DefaultLoadErrorHandlingPolicy() {
@@ -144,7 +146,7 @@ internal class CarRetry : DefaultLoadErrorHandlingPolicy() {
         val e = info.exception
         return when {
             e is SongChanged || e is HttpDataSource.InvalidContentTypeException -> C.TIME_UNSET
-            e is HttpDataSource.InvalidResponseCodeException -> if (e.responseCode >= 500 || e.responseCode == 408 || e.responseCode == 429) super.getRetryDelayMsFor(info) else C.TIME_UNSET
+            e is HttpDataSource.InvalidResponseCodeException -> if (temporaryStatus(e.responseCode)) super.getRetryDelayMsFor(info) else C.TIME_UNSET
             e is HttpDataSource.HttpDataSourceException || e.javaClass == IOException::class.java -> { CarNet.broke(); retryDelay(info.errorCount, 15_000) }
             else -> super.getRetryDelayMsFor(info)
         }
@@ -302,7 +304,8 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
 
     fun online() {
         rested.clear()
-        if (player.playWhenReady && (waitingForNetwork || waiting())) restart()
+        if (player.playWhenReady && (waitingForNetwork || waiting()) &&
+            (player.playerError == null || player.playerError.carNetworkFailure())) restart()
         waitingForNetwork = false
     }
 
