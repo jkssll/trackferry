@@ -260,7 +260,7 @@ internal fun StageClock(size: Int = 14) {
  * Paths and gradients are made once per size; a frame only redraws, it never recomposes.
  */
 @Composable
-internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = FishHigh, points: Int = 28) {
+internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = FishHigh, points: Int = 28, animate: Boolean = true) {
     val shown = remember(points) { FloatArray(points) }
     val frame = remember { FloatArray(Spectrum.BANDS) }
     // Each band against its own recent quiet and loud: a fixed scale leaves music sitting high and
@@ -269,7 +269,12 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
     val ceil = remember(points) { FloatArray(points) }
     val smooth = remember(points) { FloatArray(points) }
     val tick = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(playing, points) {
+    LaunchedEffect(playing, points, animate) {
+        if (!animate) {
+            shown.fill(0f)
+            tick.longValue = 0L
+            return@LaunchedEffect
+        }
         var rest = 0
         while (true) {
             withFrameNanos { tick.longValue = it }
@@ -300,6 +305,9 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
         val fillBrush = Brush.verticalGradient(listOf(tone.copy(alpha = .55f), low.copy(alpha = .18f), Color.Transparent), 0f, base)
         val edgeBrush = Brush.horizontalGradient(listOf(Color.Transparent, low, tone, Color(0xFFFFE6DA), tone, low, Color.Transparent))
         val reflectBrush = Brush.verticalGradient(listOf(tone.copy(alpha = .16f), Color.Transparent), base, size.height)
+        val baseline = Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = .22f), Color.Transparent))
+        val wide = Stroke(6.dp.toPx(), cap = StrokeCap.Round)
+        val fine = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round)
         val xs = FloatArray(points * 2)
         val ys = FloatArray(points * 2)
         onDrawBehind {
@@ -343,9 +351,9 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
             reflect.lineTo(size.width, base); reflect.close()
             drawPath(reflect, reflectBrush)
             drawPath(fill, fillBrush)
-            drawPath(top, edgeBrush, alpha = .35f, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
-            drawPath(top, edgeBrush, style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round))
-            drawLine(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = .22f), Color.Transparent)),
+            drawPath(top, edgeBrush, alpha = .35f, style = wide)
+            drawPath(top, edgeBrush, style = fine)
+            drawLine(baseline,
                 Offset(0f, base), Offset(size.width, base), 1f)
         }
     })

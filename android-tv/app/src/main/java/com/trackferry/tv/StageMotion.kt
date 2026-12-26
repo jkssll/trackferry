@@ -22,6 +22,7 @@ internal interface StageChoice {
 
 internal data class StageStyle(
     val cover: StageCover = StageCover.Original,
+    val wave: StageWave = StageWave.Ridge,
 )
 
 /** Compose 的系统动画倍率也覆盖 API 23–25。MV 盖住播放页时 Activity 仍在前台。 */

@@ -545,7 +545,10 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val style = remember { StageStyle() }
         val animate = stageMotionEnabled(mvShown)
         val visible = panel == PlayerPanel.Main || panel == PlayerPanel.Lyrics || (panel == PlayerPanel.Queue && !tall)
-        val motion = rememberStageMotion(animate && visible && style.cover != StageCover.Original, playback.playing)
+        val hasCover = visible && !(panel == PlayerPanel.Lyrics && tall)
+        val hasWave = hasCover && !low && panel != PlayerPanel.Queue
+        val motion = rememberStageMotion(animate && ((hasCover && style.cover != StageCover.Original) ||
+            (hasWave && style.wave.usesBands)), playback.playing)
         AmbientStage(bitmap, tone, playback.playing && animate, focus = Offset(.25f, .46f))
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -619,7 +622,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         TvButton("飘在画面上", selected = afloat, glyph = TvGlyph.Talk) { CommentSettings.choose(context, !afloat) }
                     }
                 }
-                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth(), style, motion)
+                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth(), style, motion, animate)
                 PlayerPanel.LyricsSource -> Box(Modifier.weight(1f).fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
                     if (nas != null && nasKey != null) {
                         TvLyricsSourcePanel(
@@ -720,12 +723,12 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 // The spectrum stands just above the progress line, clear of the fish, and takes no row of
                 // its own: that height is the lyrics'. It is reported as no height at all.
                 Box(Modifier.fillMaxWidth()) {
-                    if (!low) SpectrumWave(Modifier.fillMaxWidth().height(if (short) 48.dp else if (compact) 72.dp else 104.dp)
+                    if (!low) PlayerWave(Modifier.fillMaxWidth().height(if (short) 48.dp else if (compact) 72.dp else 104.dp)
                         .layout { m, c ->
                             val p = m.measure(c)
                             layout(p.width, 0) { p.place(0, (p.height * -.72f).toInt() - (if (short) 10.dp else 14.dp).roundToPx()) }
                         }
-                        .graphicsLayer { alpha = heard.value }, playback.playing, tone = lerp(Accent, tone, .3f))
+                        .graphicsLayer { alpha = heard.value }, style.wave, playback.playing, animate, tone, motion, lerp(Accent, tone, .3f))
                     val buffering = !waiting && playback.state == Player.STATE_BUFFERING
                     FishSeekBar(position, playback.duration, playback.seekable,
                         Modifier.fillMaxWidth().then(if (low) Modifier.height(TouchMin) else Modifier).focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)
@@ -897,7 +900,7 @@ internal fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
 @Composable
 internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long, playback: Playback, bitmap: android.graphics.Bitmap?,
                        seed: String, loading: Boolean, short: Boolean, modifier: Modifier,
-                       style: StageStyle = StageStyle(), motion: StageMotion = remember { StageMotion() }) {
+                       style: StageStyle = StageStyle(), motion: StageMotion = remember { StageMotion() }, animate: Boolean = true) {
     val index by remember(lines, position, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
     val car = LocalCarFrame.current
     val side = (if (short) 170.dp else 230.dp).let { if (car == null) it else minOf(it, car.height * .36f) }
@@ -908,7 +911,8 @@ internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Lon
             FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
             if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), playing = playback.playing, fish = 20.dp)
-            if (car?.low != true) SpectrumWave(Modifier.fillMaxWidth().height(34.dp), playback.playing, tone = Accent, points = 16)
+            if (car?.low != true) PlayerWave(Modifier.fillMaxWidth().height(34.dp), style.wave, playback.playing, animate,
+                coverTone(bitmap, seed), motion, Accent, points = 16)
         }
         LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f)
     }

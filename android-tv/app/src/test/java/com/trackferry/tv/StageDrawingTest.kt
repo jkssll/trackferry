@@ -65,6 +65,10 @@ class StageDrawingTest {
         }
     }
 
+    @Test fun waves() = drawEach(StageWave.entries) { style, modifier ->
+        PlayerWave(modifier, style, playing = true, animate = true, Teal, stage, Accent)
+    }
+
     @Test fun covers() = drawEach(StageCover.entries) { style, modifier ->
         PlayerCover("Lake", null, Teal, modifier, 20, 40.dp, style, stage)
     }
