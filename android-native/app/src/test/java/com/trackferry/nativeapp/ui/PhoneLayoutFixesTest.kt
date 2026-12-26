@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.data.SandboxRepository
 import com.trackferry.nativeapp.design.DesignTokens
+import com.trackferry.nativeapp.design.GlassBottomSheet
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.model.OutputKind
@@ -116,6 +117,28 @@ class PhoneLayoutFixesTest {
             }
         }
         rule.runOnIdle { assertEquals(listOf("heart", "more"), calls) }
+    }
+
+    @Test fun largeTextFitsBothPlayActionsOnNarrowScreens() {
+        val track = SandboxRepository().library.value.tracks.first()
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Paper) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Box(Modifier.width(320.dp)) {
+                        GlassBottomSheet(visible = true, title = track.title, onDismiss = {}) {
+                            TrackMenuSheetContent(track, emptyList(), PlaybackSnapshot(), onDismiss = {},
+                                onSelectTarget = {}, onPlayNow = {}, onPlayNext = {}, onAddToTail = {},
+                                onAddToPlaylist = {}, onViewAlbum = {}, onViewArtist = {})
+                        }
+                    }
+                }
+            }
+        }
+        for (label in listOf("从这首开始", "下一首放")) {
+            val text = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(text) }
+            assertTrue(label, !text.single().hasVisualOverflow)
+        }
     }
 
     @Test fun songCreditsStayOnOneTightLine() {

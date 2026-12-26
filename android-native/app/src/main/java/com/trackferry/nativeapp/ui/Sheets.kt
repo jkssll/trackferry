@@ -28,6 +28,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -49,6 +50,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -102,6 +104,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -807,7 +810,7 @@ private fun QueueEqBars(tint: Color) {
 /**
  * 2. 曲目更多操作抽屉（严格对齐 `TrackMenu.tsx` & `app.css:1041-1045`）：
  * - 输出选择行「播放到 本机 ▾」可原地展开，不再压入二级 `Output` 弹窗；
- * - 双并排大按钮高度 52dp、圆角 20dp（左：反色 `ink` 底 + `inkInv` 字，右：液态玻璃高亮底）；
+ * - 双并排大按钮最小高度 52dp、圆角 20dp（左：反色 `ink` 底 + `inkInv` 字，右：液态玻璃高亮底）；
  * - 下方列表项统一最小高度 58dp、圆角 20dp、内边距 14dp/10dp。
  */
 @Composable
@@ -947,6 +950,7 @@ internal fun TrackMenuSheetContent(
                 if (searchOnline == true && length.isNotBlank()) said(length, Modifier.padding(start = DesignTokens.Layout.spaceMdDp))
                 if (!missing && onToggleFavorite != null) Box(
                     Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
+                        .alpha(if (checking) 0.42f else 1f)
                         .semantics { contentDescription = (if (favorite) "取消收藏" else "收藏") + track.title }
                         .clickable(enabled = !checking, role = Role.Button) {
                             onToggleFavorite(track.copy(isFavorite = favorite))
@@ -965,16 +969,16 @@ internal fun TrackMenuSheetContent(
             Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
         }
 
-        // 并排双大按钮（严格对齐 app.css:1042：高 52dp，圆角 20dp）
+        // 网页两键同高。默认 52，大字换行时让两边一起长高。
         if (!missing) Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.Layout.searchBoxHeightDp).height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 左按钮：高对比反色 palette.ink 底 + palette.inkInv 字
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(52.dp)
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(20.dp))
                     .background(palette.ink)
                     .clickable {
@@ -988,6 +992,8 @@ internal fun TrackMenuSheetContent(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = if (searchOnline != null) "现在放" else "从这首开始",
+                    textAlign = TextAlign.Center,
+                    style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
                     color = palette.inkInv,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -997,7 +1003,7 @@ internal fun TrackMenuSheetContent(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(52.dp)
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(20.dp))
                     .background(glassHiBg)
                     .border(1.dp, glassHiRim, RoundedCornerShape(20.dp))
@@ -1012,6 +1018,8 @@ internal fun TrackMenuSheetContent(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "下一首放",
+                    textAlign = TextAlign.Center,
+                    style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
                     color = palette.ink,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
