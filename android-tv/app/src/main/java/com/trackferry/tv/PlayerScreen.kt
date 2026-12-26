@@ -548,13 +548,14 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val gutter = gutterOf(maxWidth, .075f, car)
         val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         val index by remember(lyrics, position, offset) { derivedStateOf { lineIndex(lyrics, position.longValue + offset) } }
+        val visible = stageVisible(mvShown)
         val animate = stageMotionEnabled(mvShown)
         val hasCover = panel == PlayerPanel.Main || (!tall && (panel == PlayerPanel.Lyrics || panel == PlayerPanel.Queue))
         val hasWave = hasCover && !low && panel != PlayerPanel.Queue
         val reactive = (hasCover && style.cover != StageCover.Original) || (hasWave && style.wave.usesBands)
         val motion = rememberStageMotion(animate && reactive, playback.playing, style.cover == StageCover.Vinyl)
         val moving = style.scene != StageScene.Paper || hasCover
-        PlayerScene(style.scene, bitmap, tone, playback.playing && animate && moving)
+        PlayerScene(style.scene, bitmap, tone, playback.playing && if (style.scene == StageScene.Aurora) visible else animate && moving)
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -628,7 +629,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         TvButton("飘在画面上", selected = afloat, glyph = TvGlyph.Talk) { CommentSettings.choose(context, !afloat) }
                     }
                 }
-                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth(), style, motion, animate)
+                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth(), style, motion, visible)
                 PlayerPanel.LyricsSource -> Box(Modifier.weight(1f).fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
                     if (nas != null && nasKey != null) {
                         TvLyricsSourcePanel(
@@ -655,7 +656,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                     val art: @Composable () -> Unit = {
                     Box(contentAlignment = Alignment.Center) {
                         PlayerCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true),
-                            20, if (short) 22.dp else 40.dp, style.cover, motion, if (animate) playback.playing else null)
+                            20, if (short) 22.dp else 40.dp, style.cover, motion, playback.playing && visible)
                         // 气泡从封面下沿浮起，到封面上方淡掉；看排队时不冒，免得压住列表
                         if (panel == PlayerPanel.Main && !short && afloat) CommentBubbles(talk.items, Modifier.matchParentSize())
                     }
@@ -734,7 +735,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                             val p = m.measure(c)
                             layout(p.width, 0) { p.place(0, (p.height * -.72f).toInt() - (if (short) 10.dp else 14.dp).roundToPx()) }
                         }
-                        .graphicsLayer { alpha = heard.value }, style.wave, playback.playing, animate, tone, motion, lerp(Accent, tone, .3f))
+                        .graphicsLayer { alpha = heard.value }, style.wave, playback.playing, visible, tone, motion, lerp(Accent, tone, .3f))
                     val buffering = !waiting && playback.state == Player.STATE_BUFFERING
                     FishSeekBar(position, playback.duration, playback.seekable,
                         Modifier.fillMaxWidth().then(if (low) Modifier.height(TouchMin) else Modifier).focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)

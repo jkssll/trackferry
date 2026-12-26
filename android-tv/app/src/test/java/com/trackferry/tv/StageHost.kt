@@ -7,6 +7,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.MotionDurationScale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -15,11 +16,13 @@ import org.robolectric.Shadows.shadowOf
 import java.time.Duration
 
 /** Robolectric 用例之间会重置 Choreographer。各自驱动 Compose 帧，避免复用上次的窗口时钟。 */
-internal class StageHost {
+internal class StageHost(scale: Float = 1f) {
     private val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     val activity: ComponentActivity = host.get()
     private val clock = BroadcastFrameClock()
-    private val scope = CoroutineScope(Dispatchers.Main.immediate + clock)
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + clock + object : MotionDurationScale {
+        override val scaleFactor: Float = scale
+    })
     private val recomposer = Recomposer(scope.coroutineContext)
     private val runner = scope.launch { recomposer.runRecomposeAndApplyChanges() }
     private var time = 0L

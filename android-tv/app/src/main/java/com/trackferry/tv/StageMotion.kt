@@ -27,16 +27,23 @@ internal data class StageStyle(
     val wave: StageWave = StageWave.Ridge,
 )
 
+/** 播放页此刻可见：没被 MV 盖住，且 Activity 处于前台。默认外观只受它限制，其余动效沿用各自原有规则。 */
+@Composable
+internal fun stageVisible(covered: Boolean): Boolean {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    return !covered && lifecycle.isAtLeast(Lifecycle.State.STARTED)
+}
+
 /** Compose 的系统动画倍率也覆盖 API 23–25。MV 盖住播放页时 Activity 仍在前台。 */
 @Composable
 internal fun stageMotionEnabled(covered: Boolean): Boolean {
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val visible = stageVisible(covered)
     val calm by Motion.calm.collectAsState()
     val enabled by produceState(true) {
         val scale = coroutineContext[MotionDurationScale] ?: return@produceState
         snapshotFlow { scale.scaleFactor > 0f }.collect { value = it }
     }
-    return enabled && !covered && !calm && lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    return enabled && visible && !calm
 }
 
 /** 一份出声时刻的频谱同时供唱片和音波读取。仅在 draw / graphicsLayer 里订阅帧号。 */
