@@ -1,6 +1,10 @@
 package com.trackferry.tv
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.view.KeyEvent
 import androidx.media3.common.Player
@@ -10,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
@@ -217,12 +222,18 @@ class PlaybackServiceTest {
         } finally { NasPlayback.connection = null; CarNet.reset() }
     }
 
-    @Test fun appControllerStopsAndClearsWithoutLeavingPlayIntent() = start(true, true) { session ->
-        val future = androidx.media3.session.MediaController.Builder(this, session.token).buildAsync()
+    private fun withController(context: Context, session: MediaSession, check: (MediaController) -> Unit) {
+        val future = MediaController.Builder(context, session.token).buildAsync()
         val main = shadowOf(Looper.getMainLooper())
         try {
             for (i in 1..100) { main.idle(); if (future.isDone) break; Thread.sleep(5) }
-            val controller = future.get(1, java.util.concurrent.TimeUnit.SECONDS)
+            check(future.get(1, java.util.concurrent.TimeUnit.SECONDS))
+        } finally { MediaController.releaseFuture(future) }
+    }
+
+    @Test fun appControllerStopsAndClearsWithoutLeavingPlayIntent() = start(true, true) { session ->
+        withController(this, session) { controller ->
+            val main = shadowOf(Looper.getMainLooper())
             val player = session.player
             player.setMediaItem(MediaItem.fromUri("asset:///song"))
             player.play()
@@ -232,7 +243,57 @@ class PlaybackServiceTest {
             main.idle()
             assertEquals(0, player.mediaItemCount)
             assertFalse(player.playWhenReady)
-        } finally { androidx.media3.session.MediaController.releaseFuture(future) }
+        }
+    }
+
+    private fun PlaybackService.externalStop(session: MediaSession) {
+        // 在测试系统里注册另一个受信任的包，让停止命令走真实的 MediaSession。
+        val remote = object : ContextWrapper(this) {
+            override fun getPackageName() = "com.example.wheel"
+        }
+        shadowOf(packageManager).installPackage(PackageInfo().apply {
+            packageName = remote.packageName
+            applicationInfo = ApplicationInfo().apply {
+                packageName = remote.packageName
+                uid = android.os.Process.myUid()
+            }
+        })
+        withController(remote, session) { controller ->
+            assertTrue(session.connectedControllers.any { it.packageName == remote.packageName })
+            assertTrue(controller.isCommandAvailable(Player.COMMAND_STOP))
+            assertTrue(session.player.playWhenReady)
+            controller.stop()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(Player.STATE_IDLE, session.player.playbackState)
+        }
+    }
+
+    @Test fun externalStopStaysSilentAfterRestart() {
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("断网") }.build()
+        NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+        try {
+            start(true, true) { session ->
+                val player = session.player
+                player.setMediaItem(NasTrack(42, "路上", "", "", "", 10000).mediaItem(true), 2345)
+                player.play()
+                externalStop(session)
+                assertFalse(player.playWhenReady)
+            }
+            CarNet.lost()
+            start(true, true) { session ->
+                waitForQueue(session.player)
+                assertEquals(2345L, session.player.currentPosition)
+                assertFalse(session.player.playWhenReady)
+            }
+        } finally { NasPlayback.connection = null; CarNet.reset() }
+    }
+
+    @Test fun externalStopOnOrdinaryTvKeepsPlayerBehavior() = start(false, false) { session ->
+        session.player.setMediaItem(MediaItem.fromUri("asset:///song"))
+        session.player.play()
+        externalStop(session)
+        assertTrue(session.player.playWhenReady)
     }
 
     @Test fun pauseWhileQueueIsStillResolvingOverridesSavedPlaybackIntent() {
