@@ -385,6 +385,34 @@ internal object CarStore {
         return over().coerceAtLeast(0)
     }
 
+    @Synchronized fun usage(owner: String): KeepUsage {
+        val ids = CarLibrary.kept(owner)
+        val selected = copies.values.filter { it.key.startsWith("$owner/") && it.track in ids }
+        val files = selected.flatMapTo(HashSet()) { it.files() }
+        val size = selected.sumOf { it.bytes } + files.sumOf { extraSizes[it] ?: 0L } +
+            writing.filter { it.key.startsWith("$owner/") && it.track in ids }.sumOf { it.written }
+        return KeepUsage(owner, ids.size, selected.filter { it.full }.map { it.track }.distinct().size, size)
+    }
+
+    /** 只有用户确认删除时才调用。固定要删的 owner，不能操作后来配上的另一台。 */
+    @Synchronized fun deleteKept(id: String, playing: Long?) {
+        val tracks = CarLibrary.kept(id)
+        if (tracks.isEmpty()) { CarLibrary.remove(id, null); return }
+        generation++
+        writing.toList().filter { it.key.startsWith("$id/") && it.track in tracks }.forEach { orNull { it.close() } }
+        val keys = cache?.keys.orEmpty().filter { it.startsWith("$id/") && kept(it) }
+        CarLibrary.remove(id, null)
+        removeAll(keys.filter { key ->
+            if (playing != null && owner() == id && copies[key]?.track == playing) {
+                doomed += key
+                edit(key, REMOVE to 1L)
+                false
+            } else true
+        })
+        more?.let { File(it, "$id.queue").delete() }
+        selectionChanged()
+    }
+
     /** 清空自动存。正在播放的自动副本留到换歌再删。 */
     @Synchronized fun clear(playing: Long?) {
         generation++
@@ -545,7 +573,8 @@ internal object CarStore {
         val track = key.split('/')[1].toLong()
         var reserved = 0L
         var done = 0L
-        private var written = 0L
+        var written = 0L
+            private set
         fun remaining() = (reserved - written + minOf(written, 20_480L)).coerceAtLeast(0)
         private var to: CacheDataSink? = null
         override fun open(spec: DataSpec) = synchronized(CarStore) {
@@ -661,14 +690,14 @@ internal object CarStore {
     fun dress(nas: NasConnection, track: Long) {
         val since = generation
         val mine = owner()
-        if (nas.link.token != NasPlayback.connection?.link?.token) return
+        if (nas !== NasPlayback.connection) return
         val song = variants(track, mine).firstOrNull { it.full }?.song ?: return
         val art = artFile(artName(song)) ?: return
         val missed = try {
             if (!art.exists()) nas.carArt(song)?.let { art.keepBytes(it, since) }
             null
         } catch (e: IOException) { if (linkState(e) == LinkState.Rejected) throw e else e } // 封面暂时取不到，仍然存歌词
-        try { if (generation == since && lyricFile(mine, track)?.exists() == false) nas.lyrics(track) }
+        try { if (generation == since && nas === NasPlayback.connection && lyricFile(mine, track)?.exists() == false) nas.lyrics(track) }
         catch (e: TvHttpError) { if (linkState(e) != LinkState.Answered) throw e /* 服务器说没有就是没有 */ }
         if (missed != null) throw missed
     }

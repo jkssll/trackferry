@@ -322,15 +322,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun forget() {
+    private fun forget() = forget(deleteKept = false)
+
+    /** 页面明确选择一起删除才传 true。服务器撤销配对和现有按钮都默认保留。 */
+    internal fun forget(deleteKept: Boolean) {
+        val previous = saved
         mv.show?.close(MvEnd.Away)
         MvIndex.clear()
         controller?.let { it.stop(); it.clearMediaItems() }
         credentials.clear()
         if (CarMode.on.value) {
+            NasPlayback.connection = null
             CarStore.stopAhead?.invoke()
             lifecycleScope.launch {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { CarStore.open(applicationContext); CarStore.wipe() }
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    CarStore.open(applicationContext, previous)
+                    if (deleteKept && previous != null) CarStore.deleteKept(CarLibrary.owner(previous), null)
+                    if (NasPlayback.connection == null) CarStore.wipe()
+                    CarKeeper.changed()
+                }
             }
         }
         saved = null

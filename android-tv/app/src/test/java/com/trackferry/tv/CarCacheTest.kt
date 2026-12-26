@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -492,5 +493,72 @@ class CarCacheTest {
         CarStore.open(app)
         assertEquals(320.toByte(), read(DataSpec(mediaUri("1", "", ""))))
         assertEquals(listOf(320), rates)
+    }
+
+    @Test fun userCanRemoveOnlyOtherServersOrOnlyAutomaticCopies() = runBlocking {
+        val first = NasTrack(1, "本机", "歌手", "", "", 0)
+        val second = link.copy(server = link.server.copy(pin = "b"))
+        CarKeeper.select(app, first)
+        withContext(Dispatchers.IO) {
+            CarStore.writer(1, 192)!!.cache()
+            CarStore.writer(2, 192)!!.cache()
+        }
+        CarKeeper.clearAutomatic()
+        assertEquals(setOf(1L), CarStore.tracks())
+        val usage = CarKeeper.usage(app, except = second).single()
+        assertEquals(100L, usage.bytes)
+        assertTrue(CarKeeper.usage(app, except = link.copy(token = "new")).isEmpty())
+        NasPlayback.connection = NasConnection(second, fake)
+        CarKeeper.select(app, first)
+        withContext(Dispatchers.IO) {
+            CarStore.tidy(null)
+            CarStore.writer(1, 320)!!.cache()
+        }
+        CarKeeper.deleteKept(app, usage.owner)
+        assertEquals(setOf(320), CarStore.stored(1))
+        assertEquals(100L, CarKeeper.usage(app).single().bytes)
+        assertEquals(100L, CarStore.used.value)
+        CarKeeper.deleteKept(app, CarKeeper.usage(app).single().owner)
+        assertTrue(CarKeeper.usage(app).isEmpty())
+        assertTrue(CarStore.tracks().isEmpty())
+    }
+
+    @Test fun explicitSongSurvivesSwitchOffVerifiedRejectionAndPairingAgain() = runBlocking {
+        val original = link.copy(server = link.server.copy(pin = "a".repeat(64)))
+        NasPlayback.connection = NasConnection(original, fake)
+        val song = NasTrack(1, "车里的歌", "", "", "", 0)
+        CarKeeper.select(app, song)
+        withContext(Dispatchers.IO) {
+            CarStore.describe(song)
+            CarStore.writer(1, 192)!!.cache()
+            CarStore.writer(2, 320)!!.cache()
+            CarMode.choose(app, false)
+            CarStore.wipe()
+            CarStore.release()
+            CarMode.choose(app, true)
+            CarStore.open(app)
+        }
+        assertEquals(setOf(1L), CarStore.tracks())
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            player.setMediaItem(song.mediaItem(true))
+            player.play()
+            coroutineScope {
+                val remote = TvRemote(app, player, this) {}
+                remote.begin()
+                try { withTimeout(5000) { NasPlayback.revoked.first { it } } } finally { remote.close() }
+            }
+            assertNull(NasPlayback.connection)
+            assertEquals(100L, CarKeeper.usage(app).single().bytes)
+            withContext(Dispatchers.IO) {
+                CarStore.release()
+                NasPlayback.connection = NasConnection(original.copy(server = original.server.copy(), token = "new"), fake)
+                CarStore.open(app)
+                CarStore.tidy(null)
+                assertEquals(192.toByte(), read(DataSpec(mediaUri("1", "", ""))))
+            }
+            assertEquals(listOf(192, 320), rates)
+            assertEquals(song.title, CarStore.songs.value.single().song.title)
+        } finally { player.release() }
     }
 }

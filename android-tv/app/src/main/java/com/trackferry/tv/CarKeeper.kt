@@ -24,6 +24,7 @@ import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 internal enum class KeepStatus { Idle, Saving, Paused, Offline, Metered, NoSpace, Complete, Failed }
+internal data class KeepUsage(val owner: String, val total: Int, val stored: Int, val bytes: Long)
 internal data class KeepListState(val list: KeptList, val stored: Int, val failed: Int, val status: KeepStatus)
 internal data class KeepProgress(
     val owner: String = "", val status: KeepStatus = KeepStatus.Idle,
@@ -133,6 +134,35 @@ internal object CarKeeper {
                 CarStore.selectionChanged()
                 CarStore.tidy(playing)
             }
+            changed()
+        }
+    }
+
+    /** 传入将配对的服务器时，只列出其他服务器。原来的编号可在未配对时用于删除。 */
+    suspend fun usage(context: Context, except: TvLink? = null): List<KeepUsage> = withContext(Dispatchers.IO) {
+        if (!CarMode.on.value) return@withContext emptyList()
+        synchronized(CarStore) {
+            CarStore.open(context)
+            val skip = except?.let(CarLibrary::owner)
+            CarLibrary.selectedOwners().filterNot { it == skip }.map(CarStore::usage)
+        }
+    }
+
+    suspend fun clearAutomatic() {
+        if (!CarMode.on.value) return
+        val track = withContext(Dispatchers.Main.immediate) {
+            CarStore.stopAhead?.invoke()
+            PlaybackService.playingTrack?.invoke()
+        }
+        withContext(Dispatchers.IO) { CarStore.clear(track) }
+    }
+
+    suspend fun deleteKept(context: Context, owner: String) {
+        check(CarMode.on.value)
+        val playing = withContext(Dispatchers.Main.immediate) { PlaybackService.playingTrack?.invoke() }
+        withContext(Dispatchers.IO) {
+            CarStore.open(context)
+            CarStore.deleteKept(owner, playing)
             changed()
         }
     }

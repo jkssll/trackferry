@@ -39,6 +39,7 @@ internal object CarLibrary {
     fun owner(link: TvLink) = owners[link.server.pin] ?: carOwner(link.server.pin, link.token)
     fun kept(owner: String) = protected[owner].orEmpty()
     fun hasSelections() = protected.isNotEmpty()
+    fun selectedOwners() = protected.keys
 
     private inline fun transaction(work: () -> Unit) {
         db.beginTransaction()
@@ -124,7 +125,7 @@ internal object CarLibrary {
             }
             db.execSQL("DELETE FROM keep_item WHERE owner=? AND type=? AND id=?", args)
             db.execSQL("INSERT OR REPLACE INTO keep_list VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                arrayOf(owner, key.type, key.id, name, cover, if (queue.ordered) 1 else 0, queue.playlist,
+                arrayOf<Any>(owner, key.type, key.id, name, cover, if (queue.ordered) 1 else 0, queue.playlist,
                     ids.indexOfFirst { it == resume }, queue.resumePosition, System.currentTimeMillis(), skipped))
             db.compileStatement("INSERT INTO keep_item VALUES(?,?,?,?,?)").use { insert ->
                 insert.bindString(1, owner)
@@ -138,8 +139,8 @@ internal object CarLibrary {
             }
             for (song in songs) {
                 db.execSQL("INSERT OR REPLACE INTO song VALUES(?,?,?,?,?,?,?,?)",
-                    arrayOf(owner, song.id, song.title, song.artist, song.album, song.albumId, song.duration, song.cover))
-                db.execSQL("INSERT OR IGNORE INTO task(owner,track,kbps) VALUES(?,?,?)", arrayOf(owner, song.id, kbps))
+                    arrayOf<Any>(owner, song.id, song.title, song.artist, song.album, song.albumId, song.duration, song.cover))
+                db.execSQL("INSERT OR IGNORE INTO task(owner,track,kbps) VALUES(?,?,?)", arrayOf<Any>(owner, song.id, kbps))
             }
         }
         index()
@@ -175,7 +176,7 @@ internal object CarLibrary {
     @Synchronized fun save(owner: String, changes: Iterable<KeepTask>) {
         transaction {
             for (t in changes) db.execSQL("""UPDATE task SET phase=?,attempts=?,next=?,reason=?,bytes=?,total=?,dressed=?
-                WHERE owner=? AND track=? AND kbps=?""", arrayOf(t.phase.name, t.attempts, t.next, t.reason,
+                WHERE owner=? AND track=? AND kbps=?""", arrayOf<Any>(t.phase.name, t.attempts, t.next, t.reason,
                 t.bytes, t.total, if (t.dressed) 1 else 0, owner, t.song.id, t.kbps))
         }
     }
