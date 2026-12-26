@@ -159,3 +159,17 @@ test('榜单切换和筛选的上下边缘可点，更多不会点到整行', as
     await assertTarget(page.locator(selector).first());
   }
 });
+
+test('减少动态效果时，重按底栏当前页直接回到顶部', async (t) => {
+  const page = await phone(t, 'search');
+  const items = Array.from({ length: 20 }, (_, i) => ({ ...song, id: i + 1 }));
+  await page.route('**/api/library/tracks*', (route) => route.fulfill({ json: { items, total: items.length, page: 1, pages: 1 } }));
+  await page.goto('http://localhost/#/library/tracks');
+  await page.locator('.tracks li').last().waitFor();
+  // 只滚一小段，让当前页按钮可直接点按。
+  const tab = page.locator('.capsule a[aria-current=page]');
+  await page.evaluate(() => scrollTo(0, 32));
+  await page.waitForFunction(() => scrollY === 32);
+  await tab.tap();
+  assert.equal(await page.evaluate(() => scrollY), 0);
+});

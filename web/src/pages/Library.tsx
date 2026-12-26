@@ -26,7 +26,7 @@ import { trackHere } from '../here';
 import type { ListPlayback } from '../playback';
 import { day, length } from '../copy';
 import { Singers } from '../components/Singers';
-import { catalogSort, href, type CatalogKind, type CatalogSort, type Place } from '../nav';
+import { catalogSort, href, scrollBehavior, type CatalogKind, type CatalogSort, type Place } from '../nav';
 import { songPicture, useBackdrop } from '../stage/Stage';
 import './library-catalog.css';
 import { sourceDisplayName, sourceTooltip } from '../route';
@@ -772,7 +772,7 @@ function AllSongs({ total, devices, navigate }: { total: number; devices: Device
   }, [near, page, sort, key]);
   const turn = (next: number) => {
     setPage(next);
-    box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    box.current?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
   };
   return (
     <section className="shelf all-songs" ref={box} aria-busy={near && !data && !error}>
