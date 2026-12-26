@@ -1006,7 +1006,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(if (tight) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.dockCapsulePaddingDp))
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .size(DesignTokens.Layout.folderTouchDp)
                             .clip(CircleShape)
                             .semantics { contentDescription = (if (track.isFavorite) "取消收藏" else "收藏") + track.title }
                             .clickable(role = Role.Button, onClick = onToggleFavorite),
@@ -1018,10 +1018,9 @@ fun HomeScreen(
                             size = DesignTokens.Layout.chipRadiusDp,
                         )
                     }
-                    Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .size(DesignTokens.Layout.folderTouchDp)
                             .clip(CircleShape)
                             .semantics { contentDescription = "把${track.title}加入歌单" }
                             .clickable(role = Role.Button, onClick = onOpenAddToPlaylist),
@@ -1039,12 +1038,12 @@ fun HomeScreen(
                     }
                     if (lyrics.isEmpty()) {
                         Box(
-                            modifier = Modifier.size(DesignTokens.Layout.sheetHandleWidthDp).clip(CircleShape)
+                            modifier = Modifier.size(DesignTokens.Layout.folderTouchDp).clip(CircleShape)
                                 .semantics { contentDescription = "手动查找歌词" }
                                 .clickable(role = Role.Button) { showLyricPicker = true },
                             contentAlignment = Alignment.Center,
                         ) {
-                            TfVectorIcon(TfIcon.Search, palette.ink2, size = DesignTokens.Layout.chipRadiusDp)
+                            TfVectorIcon(TfIcon.Search, palette.ink2, size = DesignTokens.Layout.folderToolbarRadiusDp)
                         }
                     }
                     // 对齐 Home.tsx:495 AcquireButton：在线歌曲且服务端已配置转存时展示「转存到曲库」下载键
@@ -1148,7 +1147,7 @@ fun HomeScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         TfVectorIcon(TfIcon.Search, if (lyricChosen) palette.stone else palette.ink3,
-                                            size = DesignTokens.Layout.gutterDp)
+                                            size = DesignTokens.Layout.folderToolbarRadiusDp)
                                     }
                                 }
                                 Box(
@@ -1162,7 +1161,7 @@ fun HomeScreen(
                                     TfVectorIcon(
                                         icon = TfIcon.LyricOffset,
                                         tint = if (playback.lyricOffsetMs != 0L) palette.stone else palette.ink3,
-                                        size = DesignTokens.Layout.gutterDp,
+                                        size = DesignTokens.Layout.deviceIconDp,
                                     )
                                 }
                             }

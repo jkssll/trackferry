@@ -11617,6 +11617,7 @@ internal fun SettingPickIndexButton(
     onSelectIndex: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    horizontalPadding: Dp = DesignTokens.Layout.gutterDp,
 ) {
     val label = options.getOrNull(selectedIndex) ?: options.firstOrNull().orEmpty()
     SettingPickCore(
@@ -11626,6 +11627,7 @@ internal fun SettingPickIndexButton(
         onSelectItem = { idx, _ -> onSelectIndex(idx) },
         modifier = modifier,
         enabled = enabled,
+        horizontalPadding = horizontalPadding,
     )
 }
 
@@ -11637,6 +11639,7 @@ private fun SettingPickCore(
     onSelectItem: (Int, String) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    horizontalPadding: Dp = DesignTokens.Layout.gutterDp,
 ) {
     val palette = LocalPalette.current
     val density = LocalDensity.current
@@ -11675,7 +11678,7 @@ private fun SettingPickCore(
                     shape = RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp),
                 )
                 .clickable(enabled = enabled) { expanded = !expanded }
-                .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
+                .padding(horizontal = horizontalPadding, vertical = DesignTokens.Layout.playerCoverRadiusDp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {

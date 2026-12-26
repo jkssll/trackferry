@@ -520,7 +520,7 @@ fun GlassBottomSheet(
                                         color = subtitleColor ?: p.ink2,
                                         fontSize = DesignTokens.TypeSize.caption,
                                         lineHeight = DesignTokens.TypeSize.captionLineHeight,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }

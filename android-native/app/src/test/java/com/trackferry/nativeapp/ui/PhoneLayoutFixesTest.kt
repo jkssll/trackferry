@@ -173,7 +173,7 @@ class PhoneLayoutFixesTest {
             }
         }
         for (label in listOf("收藏" + track.title, "${track.title}，更多操作")) {
-            rule.onNodeWithContentDescription(label).performTouchInput {
+            rule.onNodeWithContentDescription(label).assertWidthIsAtLeast(44.dp).performTouchInput {
                 // 图形上方、系统 48dp 触区以内。
                 click(center - Offset(0f, DesignTokens.Layout.chipHeightDp.toPx() / 2))
             }
@@ -427,6 +427,25 @@ class PhoneLayoutFixesTest {
             assertEquals(short.artist, (opened[0] as LibraryRoute.ArtistDetail).name)
             assertEquals(LibraryRoute.AlbumDetail("a"), opened[1])
         }
+    }
+
+    @Test fun folderViewSwitchSharesOneLineWithSortAndHeading() {
+        val taps = mutableListOf<Boolean>()
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                Box(Modifier.width(360.dp - DesignTokens.Layout.gutterDp * 2)) {
+                    ChildFolderHeading(12, true, "tracks", true, {}, { taps.add(it) })
+                }
+            }
+        }
+        val heading = rule.onNodeWithText("子文件夹").getUnclippedBoundsInRoot()
+        for (name in listOf("列表视图", "画廊视图")) {
+            val icon = rule.onNodeWithContentDescription(name).assertWidthIsAtLeast(44.dp)
+            val bounds = icon.getUnclippedBoundsInRoot()
+            assertTrue(heading.top in bounds.top..bounds.bottom)
+            icon.performTouchInput { click(center) }
+        }
+        rule.runOnIdle { assertEquals(listOf(false, true), taps) }
     }
 
     /** 抽屉开在自己的窗口里，后画的底栏也盖不住；返回键只关抽屉。 */

@@ -3435,7 +3435,7 @@ internal fun DetailTrackRow(
         ) {
             if (indexNumber != null) {
                 Box(
-                    modifier = Modifier.width(DesignTokens.Layout.chipHeightDp),
+                    modifier = Modifier.width(DesignTokens.Layout.trackCoverSizeDp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isCurrent) {
@@ -3446,7 +3446,7 @@ internal fun DetailTrackRow(
                         // 1:1 对齐 PWA app.css:687 `.play-btn { background: var(--ink); color: var(--ink-inv); }`
                         Box(
                             modifier = Modifier
-                                .size(DesignTokens.Layout.dockLensRadiusDp)
+                                .size(DesignTokens.Layout.chipHeightDp * 0.75f)
                                 .clip(CircleShape)
                                 .background(palette.ink)
                                 .clickable(onClick = onClick),
@@ -3465,14 +3465,14 @@ internal fun DetailTrackRow(
                     CoverArtwork(
                         artwork = track.artwork,
                         size = DesignTokens.Layout.trackCoverSizeDp,
-                        cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
+                        cornerRadius = DesignTokens.Layout.spaceXsDp,
                         coverUrl = track.coverUrl,
                     )
                     if (isCurrent) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceXsDp))
                                 .background(palette.bg.copy(alpha = 0.55f)),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -3484,10 +3484,10 @@ internal fun DetailTrackRow(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .offset(
-                                x = DesignTokens.Layout.dockCapsulePaddingDp,
-                                y = DesignTokens.Layout.dockCapsulePaddingDp,
+                                x = DesignTokens.Layout.spaceSmDp,
+                                y = DesignTokens.Layout.spaceSmDp,
                             )
-                            .size(DesignTokens.Layout.dockLensRadiusDp - DesignTokens.Layout.sheetHandleHeightDp)
+                            .size(DesignTokens.Layout.dockLensRadiusDp)
                             .clip(CircleShape)
                             .background(palette.ink)
                             .clickable(onClick = onClick),
@@ -3520,12 +3520,12 @@ internal fun DetailTrackRow(
                 }
             }
             if (batch != null) {
-                Spacer(Modifier.width(DesignTokens.Layout.sheetHandleWidthDp))
-                BatchCheck(batch, DesignTokens.Layout.sheetHandleWidthDp)
+                Spacer(Modifier.width(DesignTokens.Layout.folderTouchDp))
+                BatchCheck(batch, DesignTokens.Layout.folderTouchDp)
             } else {
                 Box(
                     modifier = Modifier
-                        .size(DesignTokens.Layout.sheetHandleWidthDp)
+                        .size(DesignTokens.Layout.folderTouchDp)
                         .clip(CircleShape)
                         .iconButton((if (track.isFavorite) "取消收藏" else "收藏") + track.title, onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
@@ -3538,12 +3538,12 @@ internal fun DetailTrackRow(
                 }
                 Box(
                     modifier = Modifier
-                        .size(DesignTokens.Layout.sheetHandleWidthDp)
+                        .size(DesignTokens.Layout.folderTouchDp)
                         .clip(CircleShape)
                         .iconButton("${track.title}，更多操作", onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
-                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
+                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.deviceIconDp)
                 }
             }
         }

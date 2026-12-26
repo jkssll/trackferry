@@ -1128,29 +1128,8 @@ fun FolderBrowseScreen(
 
                                 if (d.children.isNotEmpty()) {
                                     item(key = "sub_head") {
-                                        FolderSectionHead("子文件夹", d.children.size) {
-                                                if (folder.id != "fld:all") {
-                                                    FolderSortPick(childSorts, childSort) { childSort = it }
-                                                }
-                                                // 画廊 / 列表视图切换
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(DesignTokens.Layout.folderIndentDp))
-                                                        .background(palette.ink.copy(alpha = 0.08f))
-                                                        .padding(DesignTokens.Layout.folderBarDp),
-                                                ) {
-                                                    LayoutToggleIcon(
-                                                        selected = childGallery,
-                                                        isGrid = true,
-                                                        onClick = { gallery(true) },
-                                                    )
-                                                    LayoutToggleIcon(
-                                                        selected = !childGallery,
-                                                        isGrid = false,
-                                                        onClick = { gallery(false) },
-                                                    )
-                                                }
-                                        }
+                                        ChildFolderHeading(d.children.size, folder.id != "fld:all", childSort, childGallery,
+                                            onSort = { childSort = it }, gallery = ::gallery)
                                     }
 
                                     if (childGallery) {
@@ -1462,12 +1441,44 @@ private fun FolderSectionHead(title: String, count: Int, tools: @Composable () -
 }
 
 @Composable
-private fun FolderSortPick(choices: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+internal fun ChildFolderHeading(
+    count: Int, showSort: Boolean, childSort: String, childGallery: Boolean,
+    onSort: (String) -> Unit, gallery: (Boolean) -> Unit,
+) {
+    FolderSectionHead("子文件夹", count) {
+        if (showSort) {
+            FolderSortPick(childSorts, childSort, compact = true, onPick = onSort)
+        }
+        // 画廊 / 列表视图切换
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(DesignTokens.Layout.folderIndentDp))
+                .background(LocalPalette.current.ink.copy(alpha = 0.08f))
+                .padding(DesignTokens.Layout.folderBarDp),
+        ) {
+            LayoutToggleIcon(
+                selected = childGallery,
+                isGrid = true,
+                onClick = { gallery(true) },
+            )
+            LayoutToggleIcon(
+                selected = !childGallery,
+                isGrid = false,
+                onClick = { gallery(false) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderSortPick(choices: List<Pair<String, String>>, value: String, compact: Boolean = false, onPick: (String) -> Unit) {
     SettingPickIndexButton(
         options = choices.map { it.second },
         selectedIndex = choices.indexOfFirst { it.first == value }.coerceAtLeast(0),
         onSelectIndex = { onPick(choices[it].first) },
-        modifier = Modifier.width(DesignTokens.Layout.folderSortWidthDp),
+        modifier = Modifier.width(if (compact) DesignTokens.Layout.folderSortWidthDp - DesignTokens.Layout.space3xlDp * 2
+            else DesignTokens.Layout.folderSortWidthDp),
+        horizontalPadding = if (compact) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.gutterDp,
     )
 }
 
@@ -1493,13 +1504,14 @@ private fun LayoutToggleIcon(
     val palette = LocalPalette.current
     Box(
         modifier = Modifier
-            .size(width = DesignTokens.Layout.space6xlDp, height = DesignTokens.Layout.space5xlDp)
+            .size(width = DesignTokens.Layout.folderTouchDp, height = DesignTokens.Layout.folderToolbarHeightDp)
+            .semantics { contentDescription = if (isGrid) "画廊视图" else "列表视图" }
             .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
             .background(if (selected) palette.ink.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(DesignTokens.Layout.folderGlyphSmallDp)) {
+        Canvas(modifier = Modifier.size(DesignTokens.Layout.space2xlDp)) {
             val tint = if (selected) palette.inkBright else palette.ink3
             val sw = DesignTokens.Layout.folderGlyphStrokeDp.toPx()
             if (isGrid) {

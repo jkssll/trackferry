@@ -954,7 +954,7 @@ internal fun TrackMenuSheetContent(
                 }
                 if (searchOnline == true && length.isNotBlank()) said(length, Modifier.padding(start = DesignTokens.Layout.spaceMdDp))
                 if (!missing && onToggleFavorite != null) Box(
-                    Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
+                    Modifier.size(DesignTokens.Layout.folderTouchDp).clip(CircleShape)
                         .alpha(if (checking) 0.42f else 1f)
                         .semantics { contentDescription = (if (favorite) "取消收藏" else "收藏") + track.title }
                         .clickable(enabled = !checking, role = Role.Button) {
@@ -1184,6 +1184,8 @@ private fun TrackMenuActionRow(
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             color = if (danger) palette.bad else palette.ink,
             fontSize = DesignTokens.TypeSize.body,
             fontWeight = FontWeight.Medium,
