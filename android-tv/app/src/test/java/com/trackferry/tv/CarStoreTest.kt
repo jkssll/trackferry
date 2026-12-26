@@ -115,7 +115,7 @@ class CarStoreTest {
             val start = testScheduler.currentTime
             val selected = carRoute(previous) { delay(if (it.web) remote else local); it }
             assertEquals(elapsed, testScheduler.currentTime - start)
-            return selected?.server
+            return selected.server
         }
         assertEquals(home, race(1_400, 100, 1_400))
         assertEquals(away, race(7_000, 100, 1_500))
@@ -126,7 +126,17 @@ class CarStoreTest {
         val saved = link(true)
         assertEquals(saved, carRoute(saved) { throw IdentityMismatch() })
         assertTrue(saved.server.verifyBeforeUse)
-        assertNull(carRoute(previous) { throw TvHttpError(401, "") })
+        CarNet.reset()
+    }
+
+    @Test fun failedInfoResponsesRequireVerificationInsteadOfRevoking() = runTest {
+        for (status in listOf(401, 302, 403, 404, 500, 502)) {
+            val route = link(true)
+            CarNet.reset()
+            assertEquals(route, carRoute(route) { throw TvHttpError(status, "") })
+            assertTrue(CarNet.offline.value)
+            assertTrue(route.server.verifyBeforeUse)
+        }
         CarNet.reset()
     }
 

@@ -11,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -264,18 +265,29 @@ internal fun serverAddress(raw: String): HttpUrl? {
 }
 
 internal object TvClient {
-    fun probe(address: HttpUrl, expected: String? = null, web: Boolean = false): Server {
+    fun probe(address: HttpUrl, expected: String? = null, web: Boolean = false, webClient: OkHttpClient? = null): Server {
         require(address.isHttps)
         val trust = if (web) null else ServerTrust(expected)
-        val probe = client(trust)
+        // 反代可以复用原来的系统信任链。直连每次单独握手，核对这次实际看到的公钥。
+        val reuse = webClient?.takeIf { web }
+        val probe = reuse ?: client(trust)
         try {
-            val info = get(probe, address, "info", null)
+            val info = if (!CarMode.on.value) get(probe, address, "info", null) else {
+                // /info 不带凭据。登录页的 401 或收到应答后读不完正文，都不能证明服务身份。
+                val request = Request.Builder().url(address.newBuilder().addPathSegments("$API/info").build()).build()
+                probe.newCall(request).execute().use { response ->
+                    try { readJson(response) } catch (e: IOException) {
+                        if (e is TvHttpError && e.status != 401) throw e
+                        throw IdentityMismatch()
+                    }
+                }
+            }
             val pin = info.getString("id")
             if (!pin.matches(Regex("[0-9a-f]{64}")) || info.optInt("protocol") != 1 ||
                 expected != null && pin != expected || !web && trust?.observed != pin ||
                 web != info.optBoolean("web")) throw IdentityMismatch()
             return Server(address, info.getString("name"), pin, web)
-        } finally { probe.connectionPool.evictAll() }
+        } finally { if (reuse == null) probe.connectionPool.evictAll() }
     }
 
     fun begin(server: Server, name: String): PairAttempt {
@@ -324,31 +336,34 @@ internal object TvClient {
         return json(http, req.build())
     }
 
-    internal fun json(http: OkHttpClient, request: Request): JSONObject = http.newCall(request).execute().use { response ->
-        val body = response.body ?: throw IOException("服务器没有返回数据")
+    internal fun json(http: OkHttpClient, request: Request): JSONObject = http.newCall(request).execute().use(::readJson)
+
+    private fun readJson(response: Response): JSONObject {
+        response.body ?: throw IOException("服务器没有返回数据")
         if (!response.isSuccessful) {
             val detail = runCatching { JSONObject(response.peekBody(8192).string()).optString("message") }.getOrNull()
             throw TvHttpError(response.code, detail?.takeIf { it.isNotBlank() } ?: "服务器暂不可用（${response.code}）")
         }
         val content = response.peekBody(32L * 1024 * 1024 + 1)
         if (content.contentLength() > 32L * 1024 * 1024) throw IOException("曲库响应过大")
-        JSONObject(content.string())
+        return JSONObject(content.string())
     }
 }
 
 internal class IdentityMismatch : IOException("服务身份或版本不匹配")
 
 internal fun needsVerification(error: Throwable?) = error == null || generateSequence(error) { it.cause }.any {
-    it is IdentityMismatch || it is javax.net.ssl.SSLException || it is CertificateException || it is org.json.JSONException
+    it is TvHttpError || it is IdentityMismatch || it is javax.net.ssl.SSLException || it is CertificateException || it is org.json.JSONException
 }
 
-internal fun Server.guarded(client: OkHttpClient): OkHttpClient = if (!verifyBeforeUse) client else
-    client.newBuilder().addInterceptor { chain ->
+internal fun Server.guarded(client: OkHttpClient): OkHttpClient = client.newBuilder().apply {
+    interceptors().add(0) { chain ->
         if (verifyBeforeUse) throw IOException("还没认出这台服务器")
         chain.proceed(chain.request())
-    }.build()
+    }
+}.build()
 
-internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.server.transport()) {
+internal class NasConnection(val link: TvLink, private val transport: OkHttpClient = link.server.transport()) {
     // 只在同一连接的首页和播放页间复用，不同服务器的曲目编号可以相同。
     val lyricCache = LruCache<String, TrackLyrics>(16)
     val techCache = LruCache<String, TvTech>(20)
@@ -356,7 +371,17 @@ internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.se
     private val art = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
-    private val http = link.server.guarded(transport)
+    // 开车机前建好的连接也可能碰到登录页。关闭时沿用电视原来的客户端和超时。
+    private class Clients(val http: OkHttpClient) {
+        val patient by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
+        val batchHttp by lazy { http.newBuilder().readTimeout(105, TimeUnit.SECONDS).build() }
+        val videoHttp by lazy { http.newBuilder().readTimeout(20, TimeUnit.SECONDS).build() }
+        val audioHttp by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
+    }
+    private val tv = Clients(transport)
+    private val car by lazy { Clients(link.server.guarded(transport)) }
+    private val clients get() = if (CarMode.on.value || link.server.verifyBeforeUse) car else tv
+    private val http get() = clients.http
     private fun get(path: String, vararg query: Pair<String, String>) = TvClient.get(http, link.server.address, path, link.token, query.toList())
     fun shelf(batch: Long): Shelf {
         val result = get("shelf", "batch" to batch.toString())
@@ -501,7 +526,7 @@ internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.se
         require(tracks.size in 1..2000)
         val songs = JSONArray().apply { tracks.forEach { put(SongRef(it).json()) } }
         val body = JSONObject().put("ids", JSONArray(listOf(id))).put("songs", songs)
-        val reply = slowPost("lists/playlist-writes/batch", body, batchHttp)
+        val reply = slowPost("lists/playlist-writes/batch", body, clients.batchHttp)
         return reply.getJSONArray("targets").objects().map(::writeTarget).single { it.id == id }
     }
     /** 转存的概况：能不能转存、最近的任务各到哪一步。 */
@@ -568,15 +593,17 @@ internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.se
         .method(method, data.toString().toRequestBody("application/json".toMediaType())).build())
     private fun post(path: String, data: JSONObject): JSONObject = write("POST", path, data)
     /** 写歌单这类服务器要多等一会儿的：读超时放到 35 秒。 */
-    private val patient by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
-    private val batchHttp by lazy { http.newBuilder().readTimeout(105, TimeUnit.SECONDS).build() }
-    private fun slowPost(path: String, data: JSONObject, transport: OkHttpClient = patient): JSONObject = TvClient.json(transport, Request.Builder()
+    private fun slowPost(path: String, data: JSONObject, transport: OkHttpClient = clients.patient): JSONObject = TvClient.json(transport, Request.Builder()
         .url(link.server.address.newBuilder().addPathSegments("$API/$path").build()).header("Authorization", "Bearer ${link.token}")
         .post(data.toString().toRequestBody("application/json".toMediaType())).build())
+    fun verifyServer() {
+        val server = link.server
+        TvClient.probe(server.address, server.pin, server.web, if (CarMode.on.value) transport else null)
+    }
     fun sync(data: JSONObject): JSONObject {
         val server = link.server
         if (server.verifyBeforeUse) {
-            TvClient.probe(server.address, server.pin, server.web)
+            verifyServer()
             server.verifyBeforeUse = false
         }
         return post("sync",data)
@@ -876,16 +903,13 @@ internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.se
         MvItem(it.getLong("id"), it.optString("name"), it.optString("container"), it.optString("video"), it.optString("audio"),
             it.optInt("width"), it.optInt("height"), it.optLong("duration_ms"))
     }
-    private val videoHttp by lazy { http.newBuilder().readTimeout(20, TimeUnit.SECONDS).build() }
     fun mv(request: Request): Call {
         val (track, video) = mvOf(request.url) ?: throw IOException("不支持的视频地址")
         val url = link.server.address.newBuilder().addPathSegments("$API/mv/$track/stream").addQueryParameter("v", video.toString()).build()
-        return videoHttp.newCall(request.newBuilder().url(url).header("Authorization", "Bearer ${link.token}").build())
+        return clients.videoHttp.newCall(request.newBuilder().url(url).header("Authorization", "Bearer ${link.token}").build())
     }
 
     /** 在线音源取流可能需等待上游解析，给音频专用客户端更宽裕的读超时且独立于普通接口。 */
-    private val audioHttp by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
-
     fun audio(request: Request): Call {
         val url = link.server.address.newBuilder().addPathSegments("$API/audio")
         for (key in listOf("track","online","title","artist")) request.url.queryParameter(key)?.let { url.addQueryParameter(key,it) }
@@ -894,7 +918,7 @@ internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.se
         if (kbps > 0 && request.url.queryParameter("track") != null && request.url.queryParameter("online") == null) {
             url.addQueryParameter("kbps", kbps.toString())
         }
-        return audioHttp.newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
+        return clients.audioHttp.newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
     }
 }
 

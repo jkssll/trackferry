@@ -257,14 +257,14 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 车机上打开：两个地址都连不上也照样进曲库，放存在本机的歌，TvRemote 会一直试着连。
-     * 只有服务器明确不认这份配对时才和电视一样去配对页。
+     * 探测不带配对凭据，只有后续上报才能确认配对是否被撤销。
      * 两个地址同时试，在家的先等一秒半；一共最多等六秒，免得在地库里一直转圈。
      */
     private suspend fun startInCar(previous: TvLink) {
         val link = lifecycleScope.carRoute(previous) { cand ->
             withContext(Dispatchers.IO) { TvClient.probe(cand.address, previous.server.pin, cand.web) }
         }
-        if (link == null) page = Page.Setup else useLink(link)
+        useLink(link)
     }
 
     private fun paired(new: TvLink) {
@@ -397,8 +397,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 探测开在界面的作用域里，超时时不用再等阻塞中的 HTTP 请求退出。null 表示服务器拒绝配对。 */
-internal suspend fun CoroutineScope.carRoute(previous: TvLink, probe: suspend (Server) -> Server): TvLink? {
+/** 探测开在界面的作用域里，超时时不用再等阻塞中的 HTTP 请求退出。 */
+internal suspend fun CoroutineScope.carRoute(previous: TvLink, probe: suspend (Server) -> Server): TvLink {
     val routes = listOfNotNull(previous.server, previous.alternate).sortedBy { it.web }
     val tries = routes.map { server -> async { runCatching { probe(server) } } }
     val pending = tries.indices.toMutableList()
@@ -419,7 +419,6 @@ internal suspend fun CoroutineScope.carRoute(previous: TvLink, probe: suspend (S
         }
     } finally { tries.forEach { it.cancel() } }
     if (chosen != null) return chosen
-    if (errors.any { it is TvHttpError && it.status == 401 }) return null
     if (needsVerification(errors[routes.indexOf(previous.server)])) previous.server.verifyBeforeUse = true
     CarNet.lost()
     return previous

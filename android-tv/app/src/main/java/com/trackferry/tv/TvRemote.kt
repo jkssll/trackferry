@@ -325,6 +325,7 @@ internal class TvRemote(
 
     private suspend fun report(nas: NasConnection) {
         checkPending()
+        val reportingInCar = CarMode.on.value
         val atRevision = revision
         val h = JSONObject().put("epoch",epoch).put("sequence",++sequence)
             .put("playback",snapshot(sentRevision != atRevision))
@@ -355,7 +356,23 @@ internal class TvRemote(
         catch (e: Exception) {
             if (NasPlayback.connection?.link?.server?.pin?.let { it != nas.link.server.pin } == true) return
             if (e is TvHttpError && e.status == 401) {
-                if (CarMode.on.value && NasPlayback.connection?.link?.token != nas.link.token) return
+                if (reportingInCar && !CarMode.on.value) return
+                if (CarMode.on.value) {
+                    if (NasPlayback.connection !== nas) return
+                    nas.link.server.verifyBeforeUse = true
+                    val verified = withContext(Dispatchers.IO) {
+                        try { nas.verifyServer(); true }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { false }
+                    }
+                    // 同一服务器也可能换了线路或重新配对。只处理发出上报的那份连接。
+                    if (!CarMode.on.value || NasPlayback.connection !== nas) return
+                    if (!verified) {
+                        CarNet.lost()
+                        reportFailed(nas)
+                        return
+                    }
+                }
                 NasPlayback.revoked.value = true
                 NasPlayback.connection = null
                 player.stop(); player.clearMediaItems()
@@ -366,10 +383,14 @@ internal class TvRemote(
                     CarStore.wipe()
                 }
             } else {
-                if (++failures >= 3 && reconnect?.isActive != true) reconnect = scope.launch { rediscover(nas) }
+                reportFailed(nas)
                 if (CarMode.on.value && failures >= 3 && linkState(e) == LinkState.Lost) CarNet.lost()
             }
         }
+    }
+
+    private fun reportFailed(nas: NasConnection) {
+        if (++failures >= 3 && reconnect?.isActive != true) reconnect = scope.launch { rediscover(nas) }
     }
 
     private fun recoverPlayback() {

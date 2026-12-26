@@ -5,7 +5,11 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,7 +27,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -42,14 +48,29 @@ class CarCacheTest {
     private val link = TvLink(Server("https://music.example.com/".toHttpUrl(), "家", "a", web = true), "test")
     private var type = "audio/mpeg"
     private var wrongRange = false
+    private var infoCode = 200
+    private var syncCode = 401
+    private var onInfo: (() -> Unit)? = null
+    private val requests = mutableListOf<String>()
     private val rates = mutableListOf<Int>()
     private val extras = mutableListOf<String>()
     private val fake = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val path = request.url.encodedPath
-        if (path.endsWith("/sync") || path.endsWith("/resolve")) {
+        if (path.endsWith("/info") || path.endsWith("/sync") || path.endsWith("/resolve")) {
+            val action = path.substringAfterLast('/')
+            requests += action
+            assertEquals(action != "info", request.header("Authorization") != null)
+            val response = when (action) {
+                "info" -> {
+                    onInfo?.invoke()
+                    infoCode to """{"id":"${"a".repeat(64)}","protocol":1,"name":"家","web":true}"""
+                }
+                "sync" -> syncCode to "{}"
+                else -> 200 to "<html>"
+            }
             return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                .message("test").code(if (path.endsWith("/sync")) 401 else 200).body("<html>".toResponseBody()).build()
+                .message("test").code(response.first).body(response.second.toResponseBody()).build()
         }
         if (!path.endsWith("/audio")) {
             extras += path
@@ -211,7 +232,89 @@ class CarCacheTest {
         } finally { driver.stop(); player.release() }
     }
 
+    @Test fun brokenInfoBodyAlsoRequiresVerification() {
+        val broken = object : okio.ForwardingSource(okio.Buffer()) {
+            override fun read(sink: okio.Buffer, byteCount: Long): Long = throw IOException("读取中断")
+        }
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(broken.buffer().asResponseBody()).build()
+        }.build()
+        assertThrows(IdentityMismatch::class.java) { TvClient.probe(link.server.address, link.server.pin, true, http) }
+    }
+
+    @Test fun probe401OnlyChangesTheCarFailure() {
+        infoCode = 401
+        fun probe() = TvClient.probe(link.server.address, link.server.pin, true, fake)
+        assertThrows(IdentityMismatch::class.java) { probe() }
+        CarMode.choose(app, false)
+        assertEquals(401, assertThrows(TvHttpError::class.java) { probe() }.status)
+    }
+
+    @Test fun changedConnectionDuringProbeCannotRevokeTheNewPairing() = runTest {
+        val server = link.server.copy(pin = "a".repeat(64))
+        NasPlayback.connection = NasConnection(link.copy(server = server), fake)
+        val reported = CompletableDeferred<Unit>()
+        val next = NasConnection(link.copy(server = server.copy(), token = "new"), fake.newBuilder().apply {
+            interceptors().add(0) { chain -> chain.proceed(chain.request()).also { reported.complete(Unit) } }
+        }.build())
+        onInfo = { NasPlayback.connection = next; syncCode = 200 }
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            player.setMediaItem(NasTrack(1, "歌", "", "", "", 0).mediaItem(true))
+            player.play()
+            coroutineScope {
+                val remote = TvRemote(app, player, this) {}
+                remote.begin()
+                try { reported.await() } finally { remote.close() }
+            }
+            assertSame(next, NasPlayback.connection)
+            assertFalse(NasPlayback.revoked.value)
+            assertEquals(1, player.mediaItemCount)
+        } finally { player.release() }
+    }
+
+    @Test fun loginPageKeepsPairingQueueAndAudioUntilTheSameHostIsVerified() = runBlocking {
+        val server = link.server.copy(pin = "a".repeat(64))
+        CarMode.choose(app, false)
+        val nas = NasConnection(link.copy(server = server), fake)
+        NasPlayback.connection = nas
+        CarMode.choose(app, true)
+        CarStore.writer(1, 320)!!.cache()
+        // 在出错前已经建好的音频请求也不能发出去。
+        val audio = nas.audio(okhttp3.Request.Builder().url(MEDIA_ORIGIN).build())
+        infoCode = 401
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            player.setMediaItem(NasTrack(1, "歌", "", "", "", 0).mediaItem(true))
+            player.play()
+            coroutineScope {
+                val remote = TvRemote(app, player, this) {}
+                remote.begin()
+                try { withTimeout(5_000) { combine(CarNet.offline, NasPlayback.revoked) { off, revoked -> off || revoked }.first { it } } }
+                finally { remote.close() }
+            }
+            assertSame(nas, NasPlayback.connection)
+            assertFalse(NasPlayback.revoked.value)
+            assertTrue(CarNet.offline.value)
+            assertTrue(player.playWhenReady)
+            assertEquals(1, player.mediaItemCount)
+            assertEquals(setOf(320), CarStore.stored(1))
+            assertThrows(IOException::class.java) { nas.resolve(org.json.JSONArray()) }
+            assertThrows(IOException::class.java) { audio.execute().close() }
+            assertEquals(listOf(320), rates)
+            assertEquals(listOf("sync", "info"), requests)
+            assertThrows(IdentityMismatch::class.java) { nas.sync(org.json.JSONObject()) }
+            infoCode = 200
+            syncCode = 200
+            nas.sync(org.json.JSONObject())
+            assertFalse(server.verifyBeforeUse)
+            assertEquals(listOf("sync", "info", "info", "info", "sync"), requests)
+        } finally { player.release() }
+    }
+
     @Test fun backgroundRejectionRemovesPairingAndStoredAudioWithoutAnActivity() = runTest {
+        NasPlayback.connection = NasConnection(link.copy(server = link.server.copy(pin = "a".repeat(64))), fake)
         CarStore.writer(1, 320)!!.cache()
         val credentials = app.getSharedPreferences("tv_connection", 0)
         credentials.edit().putString("link", "test").apply()
@@ -224,6 +327,7 @@ class CarCacheTest {
                 remote.begin()
                 try { NasPlayback.revoked.first { it } } finally { remote.close() }
             }
+            assertEquals(listOf("sync", "info"), requests)
             assertFalse(credentials.contains("link"))
             assertNull(NasPlayback.connection)
             assertEquals(0L, CarStore.used.value)

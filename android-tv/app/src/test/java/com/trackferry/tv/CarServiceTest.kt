@@ -34,6 +34,7 @@ import javax.net.ssl.SSLHandshakeException
 class CarServiceTest {
     @Test fun identityFailureBlocksDerivedClientsUntilVerified() {
         assertFalse(needsVerification(java.net.ConnectException()))
+        for (code in listOf(302, 403, 404, 503)) assertTrue(needsVerification(TvHttpError(code, "")))
         assertTrue(needsVerification(SSLHandshakeException("tls")))
         assertTrue(needsVerification(IdentityMismatch()))
         val server = Server("https://music.example.com/".toHttpUrl(), "家", "a", web = true)
