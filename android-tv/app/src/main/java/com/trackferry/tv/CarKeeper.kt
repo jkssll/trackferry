@@ -24,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import java.io.IOException
-import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 internal enum class KeepStatus { Loading, StorageError, Idle, Saving, Paused, Offline, Metered, NoSpace, Complete, Failed }
@@ -254,9 +253,8 @@ internal object CarKeeper {
         private val tasks = CarLibrary.tasks(owner).toMutableMap()
         // task.rowid 是首次勾选的顺序，单次插入顺序就是歌单顺序。
         private val order = tasks.keys.withIndex().associate { it.value to it.index }
-        private val priority = compareBy<KeepTask> { it.next }.thenBy { order.getValue(it.song.id) }
-        private val waiting = PriorityQueue(16, priority)
-        private val extras = PriorityQueue(16, priority)
+        private val waiting = sortedMapOf<Int, KeepTask>()
+        private val extras = sortedMapOf<Int, KeepTask>()
         private val running = mutableMapOf<Long, Transfer>()
         private val results = Channel<Pair<Transfer, Throwable?>>(Channel.UNLIMITED)
         private val samples = ArrayDeque<Pair<Long, Long>>()
@@ -290,8 +288,14 @@ internal object CarKeeper {
         }
 
         private fun enqueue(t: KeepTask) {
-            if (t.phase == KeepPhase.Pending) waiting.add(t)
-            if (t.phase == KeepPhase.Stored && !t.dressed && t.attempts < 6) extras.add(t)
+            val pos = order.getValue(t.song.id)
+            if (t.phase == KeepPhase.Pending) waiting[pos] = t
+            if (t.phase == KeepPhase.Stored && !t.dressed && t.attempts < 6) extras[pos] = t
+        }
+
+        private fun MutableMap<Int, KeepTask>.takeDue(now: Long): KeepTask? {
+            val first = entries.firstOrNull { it.value.next <= now } ?: return null
+            return remove(first.key)
         }
 
         private fun valid() = version == revision.get() && CarMode.on.value && NasPlayback.connection === nas
@@ -307,14 +311,11 @@ internal object CarKeeper {
             metered = needsConsent(now)
             val lost = CarNet.offline.value || nas.link.server.verifyBeforeUse || rejected === nas
             if (!lost && (offline || network != null && network != now)) {
-                for (queue in listOf(waiting, extras)) {
-                    val retry = queue.toList()
-                    queue.clear()
-                    for (t in retry) {
-                        val immediate = t.copy(next = 0)
-                        tasks[t.song.id] = immediate
-                        queue.add(immediate)
-                    }
+                for (queue in listOf(waiting, extras)) for (entry in queue.entries) {
+                    if (entry.value.next == 0L) continue
+                    val immediate = entry.value.copy(next = 0)
+                    tasks[immediate.song.id] = immediate
+                    entry.setValue(immediate)
                 }
             }
             network = now
@@ -383,7 +384,11 @@ internal object CarKeeper {
                         if (error == null || status == 404) t.copy(dressed = true, attempts = 0, next = 0, reason = "")
                         else backoff(t, old.attempts + 1)
                     t.phase == KeepPhase.Stored -> t
-                    causes.any { it is SongChanged } -> t.copy(attempts = 0, next = 0, bytes = 0, total = 0)
+                    causes.any { it is SongChanged } -> {
+                        // 来源反复报错总长时，每次从头都能写出一段，不能用新增字节重置这笔计数。
+                        val reset = t.copy(restarts = old.restarts + 1, attempts = 0, next = 0, bytes = 0, total = 0)
+                        if (reset.restarts >= 3) reset.copy(phase = KeepPhase.Failed, reason = "音频长度或版本反复变化") else reset
+                    }
                     status == 404 -> t.copy(phase = KeepPhase.Missing, reason = "曲库里没有了")
                     status != null && !temporaryStatus(status) -> t.copy(phase = KeepPhase.Failed, reason = "HTTP $status")
                     error is CancellationException || CarStore.busy(id) -> t.copy(next = SystemClock.elapsedRealtime() + 1_000)
@@ -430,15 +435,14 @@ internal object CarKeeper {
             }
             val now = SystemClock.elapsedRealtime()
             while (running.values.count { !it.extra } < 3 && running.values.none { !it.extra && !it.receiving }) {
-                val next = waiting.peek()?.takeIf { it.next <= now } ?: break
-                waiting.poll()
+                val next = waiting.takeDue(now) ?: break
                 if (CarStore.busy(next.song.id)) {
-                    waiting.add(next.copy(next = now + 1_000))
+                    enqueue(next.copy(next = now + 1_000))
                     continue
                 }
                 launch(scope, next, false)
             }
-            if (running.values.none { it.extra } && extras.peek()?.let { it.next <= now } == true) launch(scope, extras.remove(), true)
+            if (running.values.none { it.extra }) extras.takeDue(now)?.let { launch(scope, it, true) }
             return KeepStatus.Saving
         }
 

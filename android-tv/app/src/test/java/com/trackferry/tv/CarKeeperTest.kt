@@ -45,6 +45,8 @@ class CarKeeperTest {
     private val waitingPeak = AtomicInteger()
     private var rejectResume = false
     private var truncateOnce = false
+    @Volatile private var truncateAlways = false
+    private var delaySecond = false
     private val reports = AtomicInteger()
     private val playing = AtomicInteger()
     private val peak = AtomicInteger()
@@ -68,6 +70,10 @@ class CarKeeperTest {
                     counts.merge(id, 1, Int::plus)
                     Thread.sleep(5)
                     waiting.decrementAndGet()
+                    if (delaySecond) {
+                        if (id == 1L && counts[id] == 1) { it.sendResponseHeaders(503, -1); return@use }
+                        if (id == 2L) continueFile.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    }
                     if (rejectResume && it.requestHeaders.getFirst("Range")?.startsWith("bytes=100-") == true) {
                         it.responseHeaders.add("Content-Range", "bytes */80")
                         it.sendResponseHeaders(416, -1)
@@ -84,7 +90,7 @@ class CarKeeperTest {
                     else -> "{}".toByteArray()
                 }
                 it.responseHeaders.add("Content-Type", if (audio) "audio/mpeg" else "application/json")
-                if (audio && truncateOnce) {
+                if (audio && (truncateOnce || truncateAlways)) {
                     truncateOnce = false
                     it.responseHeaders.add("Connection", "close")
                     it.sendResponseHeaders(200, bytes.size.toLong())
@@ -431,6 +437,52 @@ class CarKeeperTest {
             }
             assertEquals(6, counts[1])
         } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun repeatedTruncationAndRangeRejectionStopsAfterThreeRestartsUntilRetry() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        truncateAlways = true
+        rejectResume = true
+        CarKeeper.grant(true)
+        fun begin() = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        val first = begin()
+        try {
+            val result = await {
+                ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+                it.status == KeepStatus.Failed || (counts[1] ?: 0) > 6
+            }
+            assertEquals(KeepPhase.Failed, result.songs.getValue(1).phase)
+            assertEquals(6, counts[1])
+        } finally { first.cancelAndJoin() }
+        CarStore.release()
+        truncateAlways = false
+        val second = begin()
+        try {
+            await { it.status == KeepStatus.Failed || it.status == KeepStatus.Complete }
+            assertEquals(6, counts[1])
+            CarKeeper.retry(1)
+            await { it.status == KeepStatus.Complete }
+            assertEquals(7, counts[1])
+        } finally { second.cancelAndJoin() }
+    }
+
+    @Test fun retryTakesItsOriginalPlaceAsSoonAsItIsDue() = runBlocking {
+        count = 4
+        delaySecond = true
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.songs[1]?.attempts == 1 && counts[2] == 1 }
+            assertEquals(listOf(1L, 2L), order.toList())
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(6))
+            continueFile.countDown()
+            await { it.status == KeepStatus.Complete }
+            assertEquals(listOf(1L, 2L, 1L, 3L, 4L), order.toList())
+        } finally { continueFile.countDown(); monitor.cancelAndJoin() }
     }
 
     @Test fun progressAfterFiveFailuresStartsANewBudget() = runBlocking {

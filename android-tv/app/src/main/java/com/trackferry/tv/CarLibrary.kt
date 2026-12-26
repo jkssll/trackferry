@@ -29,7 +29,7 @@ internal enum class KeepPhase { Pending, Saving, Stored, Missing, Failed }
 internal data class KeepTask(
     val song: NasTrack, val kbps: Int, val phase: KeepPhase = KeepPhase.Pending, val attempts: Int = 0,
     val next: Long = 0, val reason: String = "", val bytes: Long = 0, val total: Long = 0, val dressed: Boolean = false,
-    val fallback: Boolean = false,
+    val fallback: Boolean = false, val restarts: Int = 0,
 )
 
 /**
@@ -49,8 +49,8 @@ internal object CarLibrary {
     @Synchronized fun retry(owner: String, id: Long?) {
         val where = if (id == null) "" else " AND track=?"
         val args = if (id == null) arrayOf(owner) else arrayOf<Any>(owner, id)
-        db.execSQL("""UPDATE task SET phase='Pending',attempts=0,reason=''
-            WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0)$where""", args)
+        db.execSQL("""UPDATE task SET phase='Pending',attempts=0,restarts=0,reason=''
+            WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0 OR restarts>0)$where""", args)
         index()
     }
 
@@ -147,6 +147,10 @@ internal object CarLibrary {
             db.rawQuery("PRAGMA quick_check(1)", null).use {
                 if (!it.moveToFirst() || it.getString(0) != "ok") throw SQLiteDatabaseCorruptException()
             }
+        }
+        if (db.version == 1) transaction {
+            db.execSQL("ALTER TABLE task ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0")
+            db.version = 2
         }
         servers = db.rawQuery("SELECT owner,pin,name FROM owner", null).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), KeepServer(c.getString(1), c.getString(2))) }
@@ -249,23 +253,23 @@ internal object CarLibrary {
     }
 
     @Synchronized fun tasks(owner: String): Map<Long, KeepTask> =
-        db.rawQuery("""SELECT track,title,artist,album,album_id,duration,cover,kbps,phase,attempts,reason,bytes,total,dressed
+        db.rawQuery("""SELECT track,title,artist,album,album_id,duration,cover,kbps,phase,attempts,reason,bytes,total,dressed,restarts
             FROM task JOIN song USING(owner,track) WHERE owner=? ORDER BY task.rowid""", arrayOf(owner)).use { c ->
             buildMap {
                 while (c.moveToNext()) {
                     val song = NasTrack(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
                         c.getString(4), c.getLong(5), c.getString(6))
                     put(song.id, KeepTask(song, c.getInt(7), KeepPhase.valueOf(c.getString(8)), c.getInt(9),
-                        0, c.getString(10), c.getLong(11), c.getLong(12), c.getInt(13) != 0))
+                        0, c.getString(10), c.getLong(11), c.getLong(12), c.getInt(13) != 0, restarts = c.getInt(14)))
                 }
             }
         }
 
     @Synchronized fun save(owner: String, changes: Iterable<KeepTask>) {
         transaction {
-            for (t in changes) if (!unplayable(owner, t.song.id)) db.execSQL("""UPDATE task SET phase=?,attempts=?,reason=?,bytes=?,total=?,dressed=?
+            for (t in changes) if (!unplayable(owner, t.song.id)) db.execSQL("""UPDATE task SET phase=?,attempts=?,reason=?,bytes=?,total=?,dressed=?,restarts=?
                 WHERE owner=? AND track=? AND kbps=?""", arrayOf<Any>(t.phase.name, t.attempts, t.reason,
-                t.bytes, t.total, if (t.dressed) 1 else 0, owner, t.song.id, t.kbps))
+                t.bytes, t.total, if (t.dressed) 1 else 0, t.restarts, owner, t.song.id, t.kbps))
         }
     }
 }
