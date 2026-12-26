@@ -94,7 +94,7 @@ internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, 
     val songs by CarStore.songs.collectAsState()
     val shelf by carSongShelf.collectAsState(null)
     val lists by keptLists.collectAsState(null)
-    val summary by CarKeeper.summary.collectAsState(CarKeeper.state.value.summary)
+    val summary by CarKeeper.summary.collectFrom { CarKeeper.state.value.summary }
     val heard = rememberPlayback(player, withItems = false)
     val offline = carOffline()
     val first = remember { FocusRequester() }
@@ -156,8 +156,10 @@ internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, 
 @Composable
 private fun CarHead(title: String, note: String, back: (() -> Unit)?, tools: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (back != null) TvButton("返回", Modifier.hang(), glyph = TvGlyph.Back, onClick = back)
-        FitText(title, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (back != null) TvButton("返回", Modifier.hang(), glyph = TvGlyph.Back, onClick = back)
+            FitText(title, color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+        }
         Text(note, color = Muted, fontSize = 15.sp, lineHeight = 21.sp)
         FlowRow(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { tools() }
     }
@@ -166,7 +168,7 @@ private fun CarHead(title: String, note: String, back: (() -> Unit)?, tools: @Co
 @Composable
 private fun CarGroupTile(nas: NasConnection, list: KeptList, open: () -> Unit) {
     val flow = remember(list.key) { CarKeeper.list(list.key) }
-    val state by flow.collectAsState(CarKeeper.state.value.byKey[list.key])
+    val state by flow.collectFrom { CarKeeper.state.value.byKey[list.key] }
     CarTile(list.name, partNote(state?.stored ?: 0, list.ids.size), open) { KeepCover(nas, list.key, list.name, list.cover) }
 }
 
@@ -202,7 +204,7 @@ internal fun CarGroup(nas: NasConnection, player: Player, page: CarPage, gutter:
     val shelf by carSongShelf.collectAsState(null)
     val key = (page as? CarPage.Of)?.key
     val kept = if (key == null) null else remember(key) { carQueue(key) }.collectAsState(null).value
-    val whole = if (key == null) null else remember(key) { CarKeeper.list(key) }.collectAsState(CarKeeper.state.value.byKey[key]).value
+    val whole = if (key == null) null else remember(key) { CarKeeper.list(key) }.collectFrom { CarKeeper.state.value.byKey[key] }.value
     val title = when (page) { CarPage.All -> "车里的全部歌曲"; CarPage.Heard -> "听过的歌"; CarPage.Alone -> "单独存的歌"; is CarPage.Of -> page.title; else -> "" }
     val queue = if (key != null) kept else remember(shelf, page) {
         when (page) { CarPage.All -> shelf?.all; CarPage.Heard -> shelf?.heard; else -> shelf?.alone }?.let { ListeningQueue(it, title = title) }

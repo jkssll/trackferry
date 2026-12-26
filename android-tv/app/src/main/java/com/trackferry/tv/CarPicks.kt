@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 /*
  * 「存歌上车」页面用的话术和勾选动作，画面在 CarKeepScreen.kt 和 CarOffline.kt。
@@ -98,7 +99,7 @@ internal fun keepNotice(s: KeepSummary, faults: KeepFaults, offline: Boolean, re
         KeepStatus.NoSpace -> notice("空间不够，$count",
             "${s.shortSongs} 首放不下，还差 ${size(s.shortBytes)}。可以取消几张不听的歌单，或到「设置 → 车机模式」清空听过的歌。",
             KeepAct.Clean, KeepAct.Again, *which.toTypedArray(), alert = true)
-        KeepStatus.Complete -> notice("${s.total} 首都存好了", "占 ${size(s.bytes)}，没网也能听。")
+        KeepStatus.Complete -> notice(if (s.total == 1) "1 首存好了" else "${s.total} 首都存好了", "占 ${size(s.bytes)}，没网也能听。")
         KeepStatus.Failed -> notice("存好 ${s.stored} / ${s.total} 首，${s.failed} 首没存下", faults.words.ifEmpty { "可以再试一次" } + "。",
             KeepAct.Retry, KeepAct.Which, alert = true)
     }
@@ -127,7 +128,7 @@ internal fun sourceNote(state: KeepListState?, reading: Boolean, count: Int, rou
     if (state == null) return listOfNotNull("$count 首".takeIf { count > 0 }, rough?.let { "约 $it" }).joinToString(" · ")
     val all = state.list.ids.size
     val skipped = "${state.list.skipped} 首在线歌不存".takeIf { state.list.skipped > 0 }
-    val done = if (state.stored == all) (if (all == 0) "没有能存的歌" else "$all 首都存好了") else "存好 ${state.stored} / $all 首"
+    val done = if (state.stored == all) when (all) { 0 -> "没有能存的歌"; 1 -> "存好了"; else -> "$all 首都存好了" } else "存好 ${state.stored} / $all 首"
     val more = when {
         state.failed > 0 -> "${state.failed} 首没存下"
         state.status == KeepStatus.Paused -> "已暂停"
@@ -161,6 +162,16 @@ internal fun dropWords(only: Int, shared: Int, gone: Boolean): String = listOfNo
 ).joinToString("")
 
 // ——— 勾选 ———
+
+/** 还能放多少。一首都没存过时存歌的目录还没建，底层问不到，会回 0，这时看它要建在的地方。 */
+internal suspend fun carRoom(context: Context): Long {
+    val room = CarKeeper.available(context)
+    if (room > 0) return room
+    return withContext(Dispatchers.IO) {
+        val home = context.noBackupFilesDir
+        if (File(home, "car_songs").exists()) 0 else (home.usableSpace - spareSpace(home.totalSpace)).coerceAtLeast(0)
+    }
+}
 
 internal data class CarPick(val key: KeepKey, val title: String, val item: Collection? = null, val song: NasTrack? = null) {
     companion object {
@@ -229,7 +240,7 @@ internal object CarPicks {
         val queued = (now.estimatedBytes - now.bytes).coerceAtLeast(0)
         // 听过自动存的会给特意存的让位
         val spare = (CarStore.used.value - CarKeeper.usage(context).sumOf { it.bytes }).coerceAtLeast(0)
-        val room = CarKeeper.available(context) + spare
+        val room = carRoom(context) + spare
         return if (need + queued <= room) null else CarAsk.NoRoom(pick, need, queued, room)
     }
 

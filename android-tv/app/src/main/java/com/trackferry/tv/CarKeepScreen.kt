@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +62,14 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /* 车机「存歌上车」的画面。话术和勾选动作在 CarPicks.kt。 */
+
+/** 先用手上的快照画第一帧，不闪空。 */
+@Composable
+internal fun <T> Flow<T>.collectFrom(first: () -> T): State<T> = collectAsState(remember(this) { first() })
 
 @Composable
 private fun rememberSize(): (Long) -> String {
@@ -74,7 +80,7 @@ private fun rememberSize(): (Long) -> String {
 /** 总状态和它的说法。只收总进度，不收整份快照。 */
 @Composable
 private fun rememberKeep(): Pair<KeepSummary, KeepNotice> {
-    val summary by CarKeeper.summary.collectAsState(CarKeeper.state.value.summary)
+    val summary by CarKeeper.summary.collectFrom { CarKeeper.state.value.summary }
     val faults by keepFaults.collectAsState(KeepFaults())
     val paused by CarMode.keepPaused.collectAsState()
     val size = rememberSize()
@@ -114,7 +120,7 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
     }
     var room by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(summary.stored / 5, summary.status, summary.total) {
-        room = try { CarKeeper.available(context) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        room = try { carRoom(context) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }
     var listing by remember { mutableStateOf(false) }
     if (listing) CarFaultSheet { listing = false }
@@ -127,7 +133,7 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
             contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             val whole: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
             item("state", whole) {
-                KeepStatePanel(summary, notice, room?.let { "车机还能放 ${size(it)}" }.orEmpty(), first, back) { act ->
+                KeepStatePanel(summary, notice, first, back) { act ->
                     when (act) {
                         KeepAct.Songs -> songs()
                         KeepAct.Clean -> clean()
@@ -137,7 +143,7 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
                 }
             }
             val (lists, others) = rows ?: return@LazyVerticalGrid
-            item("lists", whole) { PartTitle("歌单", if (lists.isNotEmpty()) "勾上就开始存" else if (busy) "正在读取…" else if (shelf == null) "连上后显示" else "还没有歌单") }
+            item("lists", whole) { PartTitle("歌单", if (lists.isNotEmpty()) "勾上就开始存" + room?.let { "，车机还能放 ${size(it)}" }.orEmpty() else if (busy) "正在读取…" else if (shelf == null) "连上后显示" else "还没有歌单") }
             keyedItemsIndexed(lists, key = { _, it -> it.pick.key.toString() }, contentType = { _, _ -> "source" }) { _, row -> SourceTile(nas, row) }
             if (others.isNotEmpty()) {
                 item("others", whole) { PartTitle("另外存的", "专辑、歌手和单曲，点一下可以取消") }
@@ -157,14 +163,12 @@ internal fun PartTitle(title: String, note: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeepStatePanel(summary: KeepSummary, notice: KeepNotice, room: String, first: FocusRequester, back: () -> Unit, act: (KeepAct) -> Unit) {
+private fun KeepStatePanel(summary: KeepSummary, notice: KeepNotice, first: FocusRequester, back: () -> Unit, act: (KeepAct) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             TvButton("返回", Modifier.hang(), glyph = TvGlyph.Back, onClick = back)
-            Text("存歌上车", Modifier.weight(1f), color = Muted, fontSize = 15.sp, maxLines = 1)
-            if (room.isNotEmpty()) Text(room, color = Muted, fontSize = 15.sp, maxLines = 1)
+            FitText(notice.title, Modifier.weight(1f), color = if (notice.alert) Accent else Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         }
-        FitText(notice.title, color = if (notice.alert) Accent else Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         if (summary.total > 0) KeepBar(summary.stored.toFloat() / summary.total)
         Text(notice.detail, color = Muted, fontSize = 15.sp, lineHeight = 21.sp)
         FlowRow(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,7 +192,7 @@ private fun KeepBar(part: Float) {
 @Composable
 private fun rememberKept(key: KeepKey): KeepListState? {
     val flow = remember(key) { CarKeeper.list(key) }
-    return flow.collectAsState(CarKeeper.state.value.byKey[key]).value
+    return flow.collectFrom { CarKeeper.state.value.byKey[key] }.value
 }
 
 @Composable
@@ -277,7 +281,7 @@ internal fun CarKeepButton(item: Collection, tracks: List<NasTrack>?) {
 internal fun rememberCarSong(song: NasTrack, say: (String) -> Unit): Pair<CarSongWords, () -> Unit> {
     val context = LocalContext.current
     val key = remember(song.id) { KeepKey.song(song.id) }
-    val task by remember(song.id) { CarKeeper.song(song.id) }.collectAsState(CarKeeper.state.value.songs[song.id])
+    val task by remember(song.id) { CarKeeper.song(song.id) }.collectFrom { CarKeeper.state.value.songs[song.id] }
     val own = rememberKept(key) != null
     val busy by CarPicks.busy.collectAsState()
     val said by CarPicks.said.collectAsState()
@@ -309,13 +313,17 @@ internal fun CarPickHost(modifier: Modifier) {
         is CarAsk.NoRoom -> CarSheet("「${it.pick.title}」放不下", CarPicks::dismiss) { first ->
             Text("大约要 ${size(it.need)}，" + (if (it.queued > 0) "之前勾的还有 ${size(it.queued)} 没存完，" else "") +
                 "车机还能放 ${size(it.room.coerceAtLeast(0))}，差约 ${size(it.need + it.queued - it.room)}。可以先取消几张不听的，或只存放得下的。", color = Muted, fontSize = 16.sp, lineHeight = 23.sp)
-            TvButton("先不存", Modifier.hang().focusRequester(first), primary = true, onClick = CarPicks::dismiss)
-            TvButton("存放得下的", Modifier.hang()) { CarPicks.add(context, it.pick, anyway = true) }
+            Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvButton("先不存", Modifier.focusRequester(first), primary = true, onClick = CarPicks::dismiss)
+                TvButton("存放得下的") { CarPicks.add(context, it.pick, anyway = true) }
+            }
         }
         is CarAsk.Drop -> CarSheet("不再存「${it.title}」？", CarPicks::dismiss) { first ->
             Text(dropWords(it.only, it.shared, it.gone), color = Muted, fontSize = 16.sp, lineHeight = 23.sp)
-            TvButton("留着", Modifier.hang().focusRequester(first), primary = true, onClick = CarPicks::dismiss)
-            TvButton("取消存它", Modifier.hang()) { CarPicks.drop(it.key, it.title) }
+            Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvButton("留着", Modifier.focusRequester(first), primary = true, onClick = CarPicks::dismiss)
+                TvButton("取消存它") { CarPicks.drop(it.key, it.title) }
+            }
         }
     }
 }
