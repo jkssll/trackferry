@@ -51,6 +51,39 @@ class CarKeepWordsTest {
         assertEquals("大约还要 1 小时 20 分钟", timeLeft(4_800))
     }
 
+    @Test fun allStoredWhileBackfillingSaysSafeToListen() {
+        val saving = progress(KeepStatus.Saving, lists)
+        val savingNotice = say(saving)
+        assertEquals("10 首都存好了", savingNotice.title)
+        assertEquals("没网也能听。还在补封面和歌词。", savingNotice.detail)
+        assertEquals(listOf(KeepAct.Pause, KeepAct.Songs), savingNotice.acts)
+        assertEquals("10 首都存好了", keepLine(saving.summary, savingNotice))
+        val offline = progress(KeepStatus.Offline, lists)
+        val offlineNotice = say(offline)
+        assertEquals("10 首都存好了", offlineNotice.title)
+        assertEquals("没网也能听。", offlineNotice.detail)
+        assertEquals(listOf(KeepAct.Songs), offlineNotice.acts)
+        assertEquals("10 首都存好了", keepLine(offline.summary, offlineNotice))
+        val one = progress(KeepStatus.Saving, listOf(list("song", "1", "歌 1", listOf(1L))))
+        assertEquals("1 首存好了", say(one).title)
+    }
+
+    @Test fun oneSongShortKeepsTheOldWords() {
+        val saving = progress(KeepStatus.Saving, lists, mapOf(10L to KeepPhase.Pending), left = 480)
+        val notice = say(saving)
+        assertEquals("存好 9 首，共 10 首", notice.title)
+        assertEquals("正在存，大约还要 8 分钟。", notice.detail)
+        assertEquals("正在存歌，存好 9 首，共 10 首", keepLine(saving.summary, notice))
+        val offline = progress(KeepStatus.Offline, lists, mapOf(10L to KeepPhase.Pending))
+        val offlineNotice = say(offline)
+        assertEquals("没网了，存好 9 / 10 首", offlineNotice.title)
+        assertEquals("存好的现在就能听，连上后自动接着存。", offlineNotice.detail)
+        assertEquals("没网了，存好 9 / 10 首", keepLine(offline.summary, offlineNotice))
+        val failed = progress(KeepStatus.Saving, lists, mapOf(10L to KeepPhase.Failed))
+        assertEquals("存好 9 首，共 10 首", say(failed).title)
+        assertTrue(say(failed).detail.contains("1 首没存下"))
+    }
+
     @Test fun failuresAreToldApart() {
         val p = progress(KeepStatus.Failed, lists, mapOf(1L to KeepPhase.Missing, 2L to KeepPhase.Failed, 3L to KeepPhase.Failed, 4L to KeepPhase.Failed),
             mapOf(2L to "这台车机放不了", 3L to "暂时无法存下", 4L to "HTTP 403"))

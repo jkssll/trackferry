@@ -91,19 +91,23 @@ internal fun keepNotice(s: KeepSummary, faults: KeepFaults, offline: Boolean, re
     val count = "存好 ${s.stored} / ${s.total} 首"
     val left = (s.estimatedBytes - s.bytes).coerceAtLeast(0)
     val which = if (s.failed > 0) listOf(KeepAct.Which) else emptyList()
+    val allStored = s.total > 0 && s.stored == s.total
+    val done = if (s.total == 1) "1 首存好了" else "${s.total} 首都存好了"
     fun notice(title: String, detail: String, vararg acts: KeepAct, alert: Boolean = false, songs: Boolean = true) =
         KeepNotice(title, detail, acts.toList() + (if (songs) listOf(KeepAct.Songs) else emptyList()), alert)
     return when (s.status) {
         KeepStatus.Loading -> notice("正在读取车里的歌…", "马上就好。")
         KeepStatus.StorageError -> notice("车机的存储打不开", "没有删掉任何歌。再试一次，还不行就重启车机。", KeepAct.Again, alert = true)
         KeepStatus.Idle -> notice("还没选要存的歌", if (offline) "现在没网。连上家里的 Wi-Fi 或手机热点，再来勾歌单。" else "勾上想听的歌单就开始存，存好后路上没网也能听。")
-        KeepStatus.Saving -> notice("存好 ${s.stored} 首，共 ${s.total} 首",
+        KeepStatus.Saving -> if (allStored) notice(done, "没网也能听。还在补封面和歌词。", KeepAct.Pause, *which.toTypedArray())
+        else notice("存好 ${s.stored} 首，共 ${s.total} 首",
             listOfNotNull(s.secondsLeft?.let { "正在存，${timeLeft(it)}。" } ?: "正在存，还在算要多久。",
                 "${s.shortSongs} 首放不下，还差 ${size(s.shortBytes)}。".takeIf { s.shortSongs > 0 },
                 "${s.failed} 首没存下。".takeIf { s.failed > 0 }).joinToString(""),
             KeepAct.Pause, *which.toTypedArray())
         KeepStatus.Paused -> notice("已暂停，$count", if (rested) "存了很久，系统让它歇一下。点「继续」接着存。" else "点「继续」接着存。", KeepAct.Resume, *which.toTypedArray())
-        KeepStatus.Offline -> notice("没网了，$count", if (s.stored > 0) "存好的现在就能听，连上后自动接着存。" else "连上后自动接着存。", *which.toTypedArray())
+        KeepStatus.Offline -> if (allStored) notice(done, "没网也能听。", *which.toTypedArray())
+        else notice("没网了，$count", if (s.stored > 0) "存好的现在就能听，连上后自动接着存。" else "连上后自动接着存。", *which.toTypedArray())
         KeepStatus.Metered -> notice("要用现在的网络存吗？", "$count。现在用的是热点或外面的网络，" + when {
             left > 0 && s.unknownSongs > 0 -> "剩下的大约要 ${size(left)} 流量，另有 ${s.unknownSongs} 首还不知道多大。"
             left > 0 -> "剩下的大约要 ${size(left)} 流量。"
@@ -112,7 +116,7 @@ internal fun keepNotice(s: KeepSummary, faults: KeepFaults, offline: Boolean, re
         KeepStatus.NoSpace -> notice("空间不够，$count",
             "${s.shortSongs} 首放不下，还差 ${size(s.shortBytes)}。可以取消几张不听的歌单，或到「设置 → 车机模式」清空自动存的歌。",
             KeepAct.Clean, KeepAct.Again, *which.toTypedArray(), alert = true)
-        KeepStatus.Complete -> notice(if (s.total == 1) "1 首存好了" else "${s.total} 首都存好了", "占 ${size(s.bytes)}，没网也能听。")
+        KeepStatus.Complete -> notice(done, "占 ${size(s.bytes)}，没网也能听。")
         KeepStatus.Failed -> notice("存好 ${s.stored} / ${s.total} 首，${s.failed} 首没存下", faults.words.ifEmpty { "可以再试一次" } + "。",
             KeepAct.Retry, KeepAct.Which, alert = true)
     }
@@ -121,7 +125,7 @@ internal fun keepNotice(s: KeepSummary, faults: KeepFaults, offline: Boolean, re
 /** 首页那一行。 */
 internal fun keepLine(s: KeepSummary, notice: KeepNotice): String = when (s.status) {
     KeepStatus.Idle, KeepStatus.Loading -> "趁有网把想听的歌存到车里，路上没网也能听"
-    KeepStatus.Saving -> "正在存歌，${notice.title}"
+    KeepStatus.Saving -> if (s.total > 0 && s.stored == s.total) notice.title else "正在存歌，${notice.title}"
     KeepStatus.Metered -> "存歌在等你确认网络"
     else -> notice.title
 }
