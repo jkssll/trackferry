@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -1477,8 +1479,10 @@ private fun FolderSortPick(choices: List<Pair<String, String>>, value: String, c
         options = choices.map { it.second },
         selectedIndex = choices.indexOfFirst { it.first == value }.coerceAtLeast(0),
         onSelectIndex = { onPick(choices[it].first) },
-        modifier = Modifier.width(if (compact) DesignTokens.Layout.folderSortWidthDp - DesignTokens.Layout.space3xlDp * 2
-            else DesignTokens.Layout.folderSortWidthDp),
+        modifier = if (compact) Modifier
+            .widthIn(min = DesignTokens.Layout.folderSortWidthDp - DesignTokens.Layout.space3xlDp * 2)
+            .width(IntrinsicSize.Max)
+        else Modifier.width(DesignTokens.Layout.folderSortWidthDp),
         horizontalPadding = if (compact) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.gutterDp,
     )
 }

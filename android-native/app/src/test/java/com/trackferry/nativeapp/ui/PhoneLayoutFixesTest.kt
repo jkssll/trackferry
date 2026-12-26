@@ -447,6 +447,47 @@ class PhoneLayoutFixesTest {
         }
     }
 
+    @Test fun largeFolderSortWrapsWithItsControlsInsteadOfClipping() {
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.15f)) {
+                TrackFerryTheme(ThemePreset.Mist) {
+                    Box(Modifier.width(360.dp - DesignTokens.Layout.gutterDp * 2)) {
+                        ChildFolderHeading(12, true, "tracks", true, {}, {})
+                    }
+                }
+            }
+        }
+        val sort = rule.onNodeWithText("曲目数最多", useUnmergedTree = true)
+        val layout = mutableListOf<TextLayoutResult>()
+        sort.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        assertTrue(!layout.single().hasVisualOverflow)
+        val bounds = sort.getUnclippedBoundsInRoot()
+        assertTrue(bounds.top >= rule.onNodeWithText("子文件夹").getUnclippedBoundsInRoot().bottom)
+        val toggle = rule.onNodeWithContentDescription("列表视图").assertWidthIsAtLeast(44.dp).getUnclippedBoundsInRoot()
+        assertTrue(bounds.top in toggle.top..toggle.bottom)
+    }
+
+    @Test fun largeCatalogCountStaysOnOneLineWithoutMovingRandom() {
+        val count = mutableStateOf<Int?>(null)
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.15f)) {
+                TrackFerryTheme(ThemePreset.Mist) {
+                    Box(Modifier.width(360.dp - DesignTokens.Layout.gutterDp * 2)) {
+                        CatalogHeading(CatalogKind.Tracks, count.value, narrow = true, drawing = false) {}
+                    }
+                }
+            }
+        }
+        val action = rule.onNode(hasClickAction())
+        val before = action.getUnclippedBoundsInRoot()
+        count.value = 12_345_678
+        val number = rule.onNodeWithText(com.trackferry.nativeapp.core.grouped(count.value!!), substring = true)
+        val layout = mutableListOf<TextLayoutResult>()
+        number.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        assertTrue(layout.single().lineCount == 1 && !layout.single().hasVisualOverflow)
+        assertEquals(before, action.getUnclippedBoundsInRoot())
+    }
+
     @Test fun folderViewSwitchSharesOneLineWithSortAndHeading() {
         val taps = mutableListOf<Boolean>()
         rule.setContent {

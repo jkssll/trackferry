@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1559,7 +1560,11 @@ internal fun CatalogHeading(kind: CatalogKind, count: Int?, narrow: Boolean, dra
         )
         if (tracks || count != null) Text(
             text = count?.let { "${grouped(it)} ${kind.unit}" }.orEmpty(), color = palette.ink2, fontSize = font,
-            modifier = if (tracks) Modifier.width(with(LocalDensity.current) { font.toDp() * 6.5f }) else Modifier,
+            maxLines = if (tracks) 1 else Int.MAX_VALUE,
+            modifier = if (tracks) Modifier
+                .widthIn(min = with(LocalDensity.current) { font.toDp() * 6.5f })
+                .width(IntrinsicSize.Max)
+            else Modifier,
         )
         if (random != null) PwaButton(
             text = if (drawing) "取歌中" else "随机播放", icon = TfIcon.Play, enabled = !drawing,
