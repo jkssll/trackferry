@@ -527,7 +527,7 @@ class CarKeeperTest {
         val old = CarLibrary.tasks(owner).getValue(1)
         CarLibrary.save(owner, listOf(old.copy(phase = KeepPhase.Failed, restarts = 3)))
         CarMode.keepQuality(app, 192)
-        CarKeeper.rekeep(1)
+        CarKeeper.rekeep(owner, listOf(1), 192)
         truncateOnce = true
         rejectResume = true
         CarKeeper.grant(true)
