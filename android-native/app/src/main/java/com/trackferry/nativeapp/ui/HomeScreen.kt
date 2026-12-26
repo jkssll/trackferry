@@ -1003,7 +1003,7 @@ fun HomeScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.width(if (tight) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.dockCapsulePaddingDp))
+                    if (tight) Spacer(Modifier.width(DesignTokens.Layout.spaceXlDp))
                     Box(
                         modifier = Modifier
                             .size(DesignTokens.Layout.folderTouchDp)
@@ -1033,7 +1033,7 @@ fun HomeScreen(
                         )
                     }
                     if (LocalMv.current.has(track)) {
-                        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
+                        if (tight) Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
                         MvTag(track, big = true)
                     }
                     if (lyrics.isEmpty()) {
@@ -1048,12 +1048,13 @@ fun HomeScreen(
                     }
                     // 对齐 Home.tsx:495 AcquireButton：在线歌曲且服务端已配置转存时展示「转存到曲库」下载键
                     if (isOnlineTrack && !listen && acquireReady) {
-                        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
+                        if (tight) Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
                         Box(
                             modifier = Modifier
                                 .size(DesignTokens.Layout.sheetHandleWidthDp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !acquireBusy) {
+                                .semantics { contentDescription = "把${track.title}转存到曲库" }
+                                .clickable(enabled = !acquireBusy, role = Role.Button) {
                                     val liveApp = app ?: return@clickable
                                     if (liveApp.switchingRepository.isSandboxMode()) {
                                         acquireDone = true
@@ -1408,10 +1409,12 @@ fun HomeScreen(
                 Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
 
                 // 2. 左上角 76dp 封面（带真实水面倒影）+ 右侧歌名/歌手/音质/收藏/加歌单
+                // 操作行向右借用外边距，歌名和歌手仍保留原来的右边距。
+                val actionInset = DesignTokens.Layout.spaceXlDp
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = DesignTokens.Layout.gutterDp),
+                        .padding(start = DesignTokens.Layout.gutterDp, end = DesignTokens.Layout.gutterDp - actionInset),
                 ) {
                     ReflectedPlayerCover(
                         animateReflection = performanceTier != PerformanceTier.Low,
@@ -1440,6 +1443,7 @@ fun HomeScreen(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = actionInset),
                         )
                         Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                         Text(
@@ -1449,6 +1453,7 @@ fun HomeScreen(
                             lineHeight = DesignTokens.TypeSize.bodyLineHeight,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = actionInset),
                         )
                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                         TrackMetaActionsRow(tight = false)
