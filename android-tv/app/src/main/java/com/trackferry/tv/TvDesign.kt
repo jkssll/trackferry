@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -170,6 +171,7 @@ internal fun FerryBrand() {
 internal fun TideBackdrop(tone: Color, playback: Boolean = false) {
     val rich = remember(tone) { enrichStageTone(tone) }
     val washState = animateColorAsState(rich, tween(520), label = "cover tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
     Box(
         Modifier.fillMaxSize().drawWithCache {
             val leftScrim = Brush.horizontalGradient(

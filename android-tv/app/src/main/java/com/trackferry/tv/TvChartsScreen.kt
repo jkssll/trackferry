@@ -311,11 +311,11 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
                 else FitText(summary, color = Muted, fontSize = 12.sp)
                 if (rows.isEmpty()) Text(if (state.show == ChartShow.Library) "这张榜上的歌，曲库里一首都还没有。" else "没有。", color = Muted, fontSize = 16.sp)
                 val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
-                TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+                TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
                     LazyColumn(
                         state = list,
-                        modifier = Modifier.fillMaxSize().focusRestorer(),
-                        contentPadding = PaddingValues(vertical = 2.dp),
+                        modifier = Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(),
+                        contentPadding = dockPadding(vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         keyedItemsIndexed(

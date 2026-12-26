@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.animation.core.animateFloatAsState
@@ -294,7 +295,11 @@ internal fun TvLibraryScreen(
                     TvButton("重试") { navFocus.take(); error = ""; refresh++ }
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // 列表铺到屏幕底，到胶囊上沿淡完；首页没有胶囊，不用让。设置页整个停在胶囊上面，不用淡
+            val settings = selected == null && discover == null && section == TvSection.Mine
+            val dock = remember { DockRoom() }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            CompositionLocalProvider(LocalDock provides dock) { BoxWithConstraints(Modifier.fillMaxSize().then(if (settings) Modifier else Modifier.dockClear(dock))) {
                 when {
                     selected != null -> TrackBrowser(nas, player, selected, state, busy, art, gutter) { tracks, index, at -> play(tracks, index, listening = state.listening, position = at) }
                     discover != null -> DiscoverPage(nas, state, discover, busy, starting, gutter, short, player,
@@ -318,15 +323,16 @@ internal fun TvLibraryScreen(
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
                     onSavedSongs -> CarSongs(nas, player, gutter, now) { list, i -> play(list, i) }
-                    section == TvSection.Mine -> TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect)
+                    section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect) }
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
                         startPicks = { playEntry(Discover.Picks) }, playPick = { i -> state.shelf?.picks?.let { play(it, i, drift = true) } },
                         search = { land(TvSection.Search) }, playSongs = { list, i -> play(list, i) },
                         playRandom = { playList(Collection("曲库随机播放", "library_random"), "library_random") })
                 }
+            } }
+            if (!atHome) NowCapsule(player, nas, gutter, dock, Modifier.align(Alignment.BottomCenter), now)
             }
-            if (!atHome) NowCapsule(player, nas, gutter, now)
         }
     }
 }
@@ -1423,10 +1429,10 @@ private fun DiscoverPage(
         }
         val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
         val car = LocalCarFrame.current
-        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
         if (kind == Discover.Picks) {
-            LazyVerticalGrid(GridCells.Fixed(if (car?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRestorer(), state = grid,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+            LazyVerticalGrid(GridCells.Fixed(if (car?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(), state = grid,
+                contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 keyedItemsIndexed(picks, key = { i, t -> "${t.id}/$i" }, contentType = { _, _ -> "pick_row" }) { i, track ->
                     val here = mediaRef(current.mediaId) == track.identity
@@ -1436,8 +1442,8 @@ private fun DiscoverPage(
                 }
             }
         } else {
-            LazyVerticalGrid(GridCells.Fixed(if (car == null) 6 else ((car.width - gutter * 2) / 140.dp).toInt().coerceIn(3, 9)), Modifier.fillMaxSize().focusRestorer(), state = grid,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+            LazyVerticalGrid(GridCells.Fixed(if (car == null) 6 else ((car.width - gutter * 2) / 140.dp).toInt().coerceIn(3, 9)), Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(), state = grid,
+                contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 keyedItemsIndexed(items, key = { i, c -> "${c.id}/${c.name}/$i" }, contentType = { _, _ -> "cover_card" }) { i, item ->
                     CoverCard(nas, item, round = kind == Discover.Artists, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
@@ -1473,13 +1479,13 @@ private fun CoverCard(nas: NasConnection, item: Collection, round: Boolean, modi
 // ——— The capsule at the bottom of the other pages ———
 
 @Composable
-private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () -> Unit) {
+private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, dock: DockRoom, modifier: Modifier, open: () -> Unit) {
     val playback = rememberPlayback(player, withItems = false)
     if (playback.mediaId == null) return
     val position = rememberPosition(player, playback, 500)
     val bitmap = rememberSongArt(nas, playback.cover, playback.title, playback.artist, playback.album, quick = false)
-    val tone = remember(bitmap, playback.title) { coverTone(bitmap, playback.album.ifBlank { playback.title }) }
     val active = playback.wantsPlay && playback.state != Player.STATE_ENDED
+    DisposableEffect(dock) { onDispose { dock.gone() } }
     val shape = RoundedCornerShape(30.dp)
     val (focused, light) = rememberFocusLight()
     var modeTip by remember { mutableStateOf("") }
@@ -1491,9 +1497,8 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
         "order" -> TvGlyph.Order
         else -> TvGlyph.Repeat
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(if (LocalCarFrame.current?.slim == true) 1f else .76f).clip(shape)
-            .background(Brush.horizontalGradient(listOf(lerp(Backdrop, tone, .45f).copy(alpha = .94f), Color(0xEE0D151B))))
+    Box(modifier.fillMaxWidth().dockBar(dock).glassAppear().padding(horizontal = gutter, vertical = DockEdge), contentAlignment = Alignment.Center) {
+        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(if (LocalCarFrame.current?.slim == true) 1f else .76f).glass(shape, Glass.Dock).clip(shape).carPanel()
             .drawWithContent {
                 drawContent()
                 val f = if (playback.duration > 0) (position.longValue.toFloat() / playback.duration).coerceIn(0f, 1f) else 0f
@@ -1691,8 +1696,8 @@ private fun TrackBrowser(
         if (batchNote.isNotEmpty()) Text(batchNote, color = Teal, fontSize = 14.sp, maxLines = 2)
         if (busy) Text("正在读取…", color = Muted, fontSize = 17.sp)
         if (tracks?.isEmpty() == true && !busy) Text("没有可播放的歌曲", color = Muted, fontSize = 17.sp)
-        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
-            LazyColumn(state = list, modifier = Modifier.focusRestorer(), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
+            LazyColumn(state = list, modifier = Modifier.focusRequester(LocalDock.current.list).focusRestorer(), contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 val listTracks = tracks.orEmpty()
                 keyedItemsIndexed(
                     listTracks,

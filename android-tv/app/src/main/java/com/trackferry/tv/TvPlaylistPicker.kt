@@ -1,9 +1,7 @@
 package com.trackferry.tv
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Dialog
@@ -165,8 +163,8 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
     }
     Dialog(onDismissRequest = { if (!saving) { if (picking) picking = false else open = false } },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        CarScaled { Box(Modifier.fillMaxSize().background(DialogScrim).carLayer { if (!saving) { if (picking) picking = false else open = false } }, contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxSize(if (LocalCarFrame.current == null) .86f else .94f).glass(RoundedCornerShape(20.dp), GlassStyle.Dense).carPanel().padding(18.dp),
+        CarScaled { GlassScrim({ if (!saving) { if (picking) picking = false else open = false } }) {
+            Column(Modifier.fillMaxSize(if (LocalCarFrame.current == null) .86f else .94f).glass(RoundedCornerShape(20.dp)).carPanel().padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val rows = choices.orEmpty()
                 if (picking) {

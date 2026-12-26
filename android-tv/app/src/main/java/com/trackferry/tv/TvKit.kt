@@ -142,7 +142,6 @@ internal fun FishSeekBar(
     val anchor = if (brand.preset == "koi") .72f else .5f
     val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null)
     val measurer = rememberTextMeasurer()
-    val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Box(modifier.height(64.dp).onFocusChanged { light(it.isFocused) }
         .onKeyEvent {
             if (it.type != KeyEventType.KeyDown || !seekable) return@onKeyEvent false
@@ -160,6 +159,7 @@ internal fun FishSeekBar(
         }
         .semantics {
             contentDescription = "播放进度"
+            val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
             progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
             if (seekable) setProgress { seek((it * duration).toLong()); true }
         }
@@ -232,7 +232,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.bubble(measurer: Te
     val h = layout.size.height + padY * 2
     val left = (x - w / 2).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
     val top = bottom - h
-    drawRoundRect(Color(0xEE14202A).copy(alpha = .93f * alpha), Offset(left, top), Size(w, h), CornerRadius(h / 2))
+    drawRoundRect(glassTint(PageLight.wash.value).copy(alpha = Glass.Sheet.opacity * alpha), Offset(left, top), Size(w, h), CornerRadius(h / 2))
     drawText(layout, topLeft = Offset(left + padX, top + padY), alpha = alpha)
 }
 
@@ -260,7 +260,7 @@ internal fun StageClock(size: Int = 14) {
  * Paths and gradients are made once per size; a frame only redraws, it never recomposes.
  */
 @Composable
-internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = FishHigh, points: Int = 28) {
+internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = FishHigh, points: Int = 28, animate: Boolean = true) {
     val shown = remember(points) { FloatArray(points) }
     val frame = remember { FloatArray(Spectrum.BANDS) }
     // Each band against its own recent quiet and loud: a fixed scale leaves music sitting high and
@@ -269,10 +269,15 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
     val ceil = remember(points) { FloatArray(points) }
     val smooth = remember(points) { FloatArray(points) }
     val tick = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(playing, points) {
+    LaunchedEffect(playing, points, animate) {
+        if (!animate) {
+            shown.fill(0f)
+            tick.longValue = 0L
+            return@LaunchedEffect
+        }
         var rest = 0
         while (true) {
-            withFrameNanos { tick.longValue = it }
+            val nowNs = withFrameNanos { it }
             val heard = playing && Spectrum.now(frame)
             var moving = false
             for (i in 0 until points) {
@@ -290,7 +295,8 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
                 if (kotlin.math.abs(next - now) > .001f) moving = true
                 shown[i] = next
             }
-            if (!playing && !moving && ++rest > 3) break
+            if (heard || moving || rest == 0) tick.longValue = nowNs
+            if (moving || heard) rest = 0 else if (++rest > 3 && !playing) break
         }
     }
     val low = lerp(FishLow, tone, .25f)
@@ -300,6 +306,9 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
         val fillBrush = Brush.verticalGradient(listOf(tone.copy(alpha = .55f), low.copy(alpha = .18f), Color.Transparent), 0f, base)
         val edgeBrush = Brush.horizontalGradient(listOf(Color.Transparent, low, tone, Color(0xFFFFE6DA), tone, low, Color.Transparent))
         val reflectBrush = Brush.verticalGradient(listOf(tone.copy(alpha = .16f), Color.Transparent), base, size.height)
+        val baseline = Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = .22f), Color.Transparent))
+        val wide = Stroke(6.dp.toPx(), cap = StrokeCap.Round)
+        val fine = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round)
         val xs = FloatArray(points * 2)
         val ys = FloatArray(points * 2)
         onDrawBehind {
@@ -343,9 +352,9 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
             reflect.lineTo(size.width, base); reflect.close()
             drawPath(reflect, reflectBrush)
             drawPath(fill, fillBrush)
-            drawPath(top, edgeBrush, alpha = .35f, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
-            drawPath(top, edgeBrush, style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round))
-            drawLine(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = .22f), Color.Transparent)),
+            drawPath(top, edgeBrush, alpha = .35f, style = wide)
+            drawPath(top, edgeBrush, style = fine)
+            drawLine(baseline,
                 Offset(0f, base), Offset(size.width, base), 1f)
         }
     })

@@ -1,13 +1,10 @@
 package com.trackferry.tv
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -91,10 +88,10 @@ internal fun TvSongActions(nas: NasConnection, song: NasTrack, onDismiss: () -> 
                 finally { busy = false }
             }
         }
-    Box(Modifier.fillMaxSize().background(DialogScrim).carLayer { if (picking) picking = false else onDismiss() }, contentAlignment = Alignment.Center) {
+    GlassScrim({ if (picking) picking = false else onDismiss() }) {
         val shape = RoundedCornerShape(24.dp)
         Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(panelPart(.54f)).heightIn(max = 620.dp)
-            .glass(shape, GlassStyle.Dense).carPanel()
+            .glass(shape).carPanel()
             .padding(horizontal = 26.dp, vertical = 22.dp).then(if (picking) Modifier else Modifier.carScroll()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (picking) {
                 CarBack { picking = false }
