@@ -516,6 +516,13 @@ private fun Modifier.inputLine(focused: Boolean): Modifier = drawBehind {
     drawRect(Color.White.copy(alpha = .22f), Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
 }.lightMark(focused, inset = 0.dp)
 
+/** 401 交给 [revoked]。电视马上回配对页，不用再说；车机只是去核对，页面照样要有出错提示和重试。 */
+internal fun Exception.handedOver(revoked: () -> Unit): Boolean {
+    if (this !is TvHttpError || status != 401) return false
+    revoked()
+    return !CarMode.on.value
+}
+
 internal fun Throwable.tvMessage(fallback: String): String = when (this) {
     is TvHttpError -> message ?: fallback
     is java.io.IOException if CarMode.on.value && CarNet.offline.value -> "现在没网，连上后再试"

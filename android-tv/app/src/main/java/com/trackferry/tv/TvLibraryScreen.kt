@@ -216,7 +216,7 @@ internal fun TvLibraryScreen(
                 val queue = withContext(Dispatchers.IO) { nas.listeningQueue(item) }
                 if (queue.tracks.isEmpty()) error = "「${item.title}」里没有能放的歌" else play(queue.tracks, queue.resumeIndex.coerceAtLeast(0), listening = queue, position = queue.resumePosition.takeIf { queue.resumeIndex >= 0 } ?: 0)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (e is TvHttpError && e.status == 401) revoked() else error = e.tvMessage("暂时放不了「${item.title}」") }
+            catch (e: Exception) { if (!e.handedOver(revoked)) error = e.tvMessage("暂时放不了「${item.title}」") }
             finally { starting = null }
         }
     }
@@ -265,8 +265,7 @@ internal fun TvLibraryScreen(
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (e is TvHttpError && e.status == 401) revoked()
-            else if (selected != null || section != TvSection.Search) error = e.tvMessage("读不到曲库，请检查服务器连接")
+            if (!e.handedOver(revoked) && (selected != null || section != TvSection.Search)) error = e.tvMessage("读不到曲库，请检查服务器连接")
         } finally { busy = false }
     }
     BackHandler(!atHome) {

@@ -80,7 +80,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
     val list = rememberLazyListState()
 
     fun fail(e: Exception, what: String) {
-        if (e is TvHttpError && e.status == 401) revoked() else error = e.tvMessage(what)
+        if (!e.handedOver(revoked)) error = e.tvMessage(what)
     }
     LaunchedEffect(nas, retry) {
         if (state.platforms != null) return@LaunchedEffect

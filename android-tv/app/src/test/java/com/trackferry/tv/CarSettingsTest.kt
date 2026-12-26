@@ -189,6 +189,18 @@ class CarSettingsTest {
         assertEquals("旧的还能放", setOf(320), CarStore.stored(1))
     }
 
+    @Test fun changingQualityDoesNotAskFromThePreviousServersSnapshot() {
+        fill()
+        NasPlayback.connection = old
+        CarPageKit.show(CarPageKit.progress(KeepStatus.Complete, listOf(CarPageKit.list("playlist", "p", "路上听", (1L..6L).toList()))))
+        NasPlayback.connection = home
+        settings()
+        reveal("192k")
+        tap(host, "192k"); settle()
+        assertEquals(192, CarMode.keepKbps.value)
+        hides("存好的歌也换成")
+    }
+
     @Test fun clearingAutomaticLeavesKeptSongsAlone() {
         fill()
         settings()

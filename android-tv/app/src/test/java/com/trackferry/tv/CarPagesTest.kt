@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.input.InputMode
@@ -16,6 +17,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.tv.material3.LocalTextStyle
 import com.trackferry.tv.CarPageKit.list
@@ -25,6 +27,10 @@ import com.trackferry.tv.CarPageKit.tap
 import com.trackferry.tv.CarPageKit.texts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,6 +66,7 @@ class CarPagesTest {
         CarMode.choose(app, CarKeep.Off)
         CarMode.choose(app, true)
         player = ExoPlayer.Builder(app).build()
+        NasPlayback.connection = NasConnection(CarPageKit.link())
         shelve()
     }
 
@@ -74,6 +81,7 @@ class CarPagesTest {
     @After fun stop() {
         runCatching { if (::host.isInitialized) host.close() }
         player.release()
+        NasPlayback.connection = null
         CarNet.reset()
         CarPageKit.reset()
         CarMode.choose(app, CarSize.Auto)
@@ -250,6 +258,31 @@ class CarPagesTest {
         settle()
         tap(host, "已存到车里")
         shows("再点一次就取消"); shows("从车里删掉")
+    }
+
+    /** 车机的 401 只是去核对，页面不能停在「正在读取」；电视马上回配对页，不闪出错提示。 */
+    @Test fun aRejectedPageInTheCarOffersARetry() {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(401).message("no").body("{}".toResponseBody()).build()
+        }.build()
+        val nas = NasConnection(CarPageKit.link(), http)
+        var told = 0
+        val pages = listOf<Pair<String, @Composable () -> Unit>>(
+            "再搜一次" to { TvSearchScreen(nas, remember { TvSearchState().apply { query = "歌"; request = TvSearchRequest("歌", TvSearchSource.Library) } }, 24.dp, false, { told++ }, {}, {}, { _, _ -> }) },
+            "再试一次" to { TvChartsScreen(nas, player, remember { TvChartsState() }, 24.dp, false, { told++ }, { _, _ -> }, {}, {}) },
+            "重试" to { TvFoldersScreen(nas, remember { TvFoldersState() }, 24.dp, false, { told++ }, { _, _, _ -> }, {}, {}) },
+        )
+        for (car in listOf(true, false)) {
+            CarMode.choose(app, car)
+            for ((again, page) in pages) {
+                told = 0
+                open(car, page)
+                settle()
+                assertEquals("$again 没交给核对", 1, told)
+                if (car) shows(again) else hides(again)
+                host.close()
+            }
+        }
     }
 
     private class SilentDeck : MvDeck {

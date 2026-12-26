@@ -295,6 +295,7 @@ internal fun rememberCarSong(song: NasTrack, say: (String) -> Unit): Pair<CarSon
         when {
             task != null && !own -> say("这首是跟着歌单存的，要取消请到「存歌上车」")
             !own -> CarPicks.toggle(context, checkNotNull(CarPick.of(song)))
+            !CarKeeper.state.value.current -> Unit
             !sure -> { sure = true; say(if (CarMode.keep.value == CarKeep.Off) "取消后会从车里删掉，再点一次就取消" else "取消后变回自动存的，空间不够时可能被清掉，再点一次就取消") }
             else -> CarPicks.drop(CarKeeper.state.value.owner, key, song.title)
         }

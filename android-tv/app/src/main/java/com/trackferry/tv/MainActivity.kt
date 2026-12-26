@@ -126,12 +126,7 @@ class MainActivity : ComponentActivity() {
                 if (saveFailed) Text("无法保存电视配对", color = Accent, fontSize = 16.sp)
                 mv.show?.let { show ->
                     DisposableEffect(show, player) {
-                        val follow = object : Player.Listener {
-                            override fun onEvents(player: Player, events: Player.Events) {
-                                if (events.contains(Player.EVENT_VOLUME_CHANGED)) (show.video as? ExoVideo)?.volume(player.volume)
-                                if (show.songOn) show.songStarted()
-                            }
-                        }
+                        val follow = MvSongWatch(show)
                         player?.addListener(follow)
                         if (show.songOn) show.songStarted() // 在后台时歌可能已经被接力启动
                         onDispose { player?.removeListener(follow) }
