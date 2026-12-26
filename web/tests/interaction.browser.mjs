@@ -181,6 +181,23 @@ test('读不到曲库时只提示来源不可用，不把收藏和歌单说成�
     await page.route('**/api/library/' + path + '*', (route) => route.fulfill({ json: { total: 0, tracks: [], playlists: [], unavailable } }));
     await page.goto('http://localhost/#/library/' + path);
     await page.locator('.artist .notice[role=status]').waitFor();
-    assert.equal(await page.locator('.artist > p.muted').count(), 0);
+    assert.equal(await page.locator('.artist').getByRole('status').count(), 1);
   }
+});
+
+test('歌曲总数返回时，随机播放按钮留在原处', async (t) => {
+  const page = await phone(t, 'search');
+  let reply;
+  const pending = new Promise((resolve) => { reply = resolve; });
+  await page.route('**/api/library/tracks*', async (route) => {
+    await pending;
+    await route.fulfill({ json: { items: [song], total: 170000, page: 1, pages: 1700 } });
+  });
+  await page.goto('http://localhost/#/library/tracks');
+  const button = page.locator('.catalog-head button');
+  const before = await button.boundingBox();
+  reply();
+  await page.locator('.tracks li').first().waitFor();
+  const after = await button.boundingBox();
+  assert.ok(Math.abs(before.x - after.x) < 1 && Math.abs(before.y - after.y) < 1);
 });
