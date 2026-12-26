@@ -130,6 +130,6 @@ internal fun StagePanel(style: StageStyle, select: (StageChoice) -> Unit, close:
         }
         if (calm) Text(
             if (LocalCarFrame.current == null) "这台电视已简化动效，有些样式不会动" else "这台车机已简化动效，有些样式不会动",
-            Modifier.padding(horizontal = 4.dp), color = Muted, fontSize = 10.sp, lineHeight = 10.sp)
+            Modifier.padding(horizontal = 4.dp), color = Muted, fontSize = 11.sp, lineHeight = 11.sp)
     }
 }
