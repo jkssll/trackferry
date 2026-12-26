@@ -461,6 +461,30 @@ class PhoneLayoutFixesTest {
         rule.runOnIdle { assertEquals(listOf(false, true), taps) }
     }
 
+    @Test fun swipeAfterChangingSheetUsesTheCurrentDismissAction() {
+        val nested = mutableStateOf(false)
+        val closed = mutableListOf<Boolean>()
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                val layer = nested.value
+                GlassBottomSheet(visible = true, title = if (layer) "第二层" else "第一层",
+                    showBack = layer, onBack = { nested.value = false }, onDismiss = { closed.add(layer) }) {
+                    Box(Modifier.size(240.dp).testTag("body").clickable { nested.value = true })
+                }
+            }
+        }
+        // 先点第一层进入下一层，让同一个手势监听器接过两次触摸。
+        rule.onNodeWithTag("body").performTouchInput { click() }
+        rule.onNodeWithText("第二层", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("body").performTouchInput {
+            down(topCenter + Offset(0f, 8.dp.toPx()))
+            moveBy(Offset(0f, 120.dp.toPx()))
+        }
+        rule.waitForIdle()
+        rule.onRoot().performTouchInput { up() }
+        rule.runOnIdle { assertEquals(listOf(true), closed) }
+    }
+
     /** 抽屉开在自己的窗口里，后画的底栏也盖不住；返回键只关抽屉。 */
     @Test fun folderTreeCoversTheDockAndBackClosesIt() {
         val nodes = listOf(FolderNodePayload("root", name = "音乐")) +
