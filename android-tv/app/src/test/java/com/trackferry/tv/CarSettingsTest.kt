@@ -185,6 +185,7 @@ class CarSettingsTest {
         tap(host, "192k"); settle()
         tap(host, "都换掉"); settle(); idle()
         assertEquals(192, CarLibrary.target(CarLibrary.owner(home.link), 1)?.kbps)
+        assertEquals("没提到的照原来的存完", 320, CarLibrary.target(CarLibrary.owner(home.link), 20)?.kbps)
         assertEquals("旧的还能放", setOf(320), CarStore.stored(1))
     }
 
@@ -202,6 +203,27 @@ class CarSettingsTest {
         assertEquals((1L..6L).toSet() + 20L, CarStore.tracks())
         assertEquals(mapOf("家" to 7, "旧家" to 2), usage())
         shows("自动存的歌清空了")
+    }
+
+    @Test fun turningAutomaticOffAsksOnlyWhenSomethingWouldBeCleared() {
+        settings()
+        reveal(CarKeep.Off.label)
+        tap(host, CarKeep.Off.label); settle()
+        assertEquals("没有可清的就直接关", CarKeep.Off, CarMode.keep.value)
+        host.close()
+        CarMode.choose(app, CarKeep.One)
+        fill()
+        settings()
+        reveal(CarKeep.Off.label)
+        tap(host, CarKeep.Off.label); settle()
+        shows("关掉自动存歌？"); shows("2 首，占")
+        assertTrue(focused(), focused().contains("留着"))
+        assertEquals("还没答应", CarKeep.One, CarMode.keep.value)
+        tap(host, "留着"); settle()
+        assertEquals(CarKeep.One, CarMode.keep.value)
+        tap(host, CarKeep.Off.label); settle()
+        tap(host, "关掉并清空"); settle()
+        assertEquals(CarKeep.Off, CarMode.keep.value)
     }
 
     @Test fun deletingKeptSongsNamesThemAndLeavesTheRest() {

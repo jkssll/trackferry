@@ -384,6 +384,57 @@ class MvTest {
         assertTrue(s.now.on)
     }
 
+    @Test fun pausingWhileItOpensStopsTheSongRightAway() {
+        for (stop in listOf<(MvShow) -> Unit>({ it.hold(false) }, { it.toggle() }, { it.songPaused() })) {
+            fun stage(reply: CompletableDeferred<List<MvItem>>) = Stage(Deck(1), emptyList(), ask = { reply.await() }).also { it.show.start(); stop(it.show) }
+            val slow = CompletableDeferred<List<MvItem>>()
+            val a = stage(slow)
+            assertEquals("不等 MV 打开", listOf("停"), a.deck.did)
+            slow.complete(listOf(item()))
+            assertFalse("打开后也停着", a.now.on || a.show.on)
+            a.show.close()
+            assertEquals("退出也不响", listOf("停"), a.deck.did)
+            assertFalse(a.deck.free)
+
+            val broken = CompletableDeferred<List<MvItem>>()
+            val b = stage(broken)
+            broken.completeExceptionally(java.io.IOException("断了"))
+            assertEquals(MvPhase.Failed, b.show.phase)
+            assertFalse("没能打开，不是停下了", b.show.started)
+            b.show.close()
+            assertEquals("打不开也停着", listOf("停"), b.deck.did)
+
+            val c = stage(CompletableDeferred())
+            c.show.cut()
+            assertEquals("没网退回来也停着", listOf("停"), c.deck.did)
+
+            val again = CompletableDeferred<List<MvItem>>()
+            val d = stage(again)
+            d.show.hold(true)
+            again.complete(listOf(item()))
+            assertTrue(d.now.on)
+            d.show.close()
+            assertEquals("又按了播放，看完接着放歌", listOf("停", "放"), d.deck.did)
+
+            val e = stage(CompletableDeferred())
+            e.show.pause()
+            assertTrue("离开时还没打开就算了", e.closed)
+            assertEquals(listOf("停"), e.deck.did)
+        }
+    }
+
+    @Test fun pausingWhileItOpensLeavesANewlySentSongAlone() {
+        val reply = CompletableDeferred<List<MvItem>>()
+        val s = Stage(Deck(1), emptyList(), ask = { reply.await() })
+        s.show.start()
+        s.deck.run { key = "n"; track = 9; entries = listOf("8", "9") }
+        s.show.hold(false)
+        assertTrue("刚接力过来的歌不能停", s.deck.on)
+        reply.complete(listOf(item()))
+        assertTrue(s.closed && s.opened.isEmpty() && s.deck.on)
+        assertEquals(emptyList<String>(), s.deck.did)
+    }
+
     @Test fun playKeysBelongToTheSongOnceTheMvIsOut() {
         val a = Stage(Deck(1), listOf(item(audio = "ac3")))
         a.show.start()

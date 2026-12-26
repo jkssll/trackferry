@@ -36,8 +36,10 @@ import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /** 哪些歌有 MV。一份编号清单，界面只查编号在不在里面，不逐首去问。 */
@@ -46,6 +48,11 @@ internal object MvIndex {
     val tracks: StateFlow<Set<Long>> = all
     private var tag = ""
     private var server = ""
+
+    /** 每五分钟读一遍。车机没网时不读，一连上就读，再重新数五分钟。 */
+    suspend fun follow(nas: NasConnection) = CarNet.offline.collectLatest { offline ->
+        while (!offline) { refresh(nas); delay(5 * 60_000L) }
+    }
 
     /** 读不到时保持原样。 */
     suspend fun refresh(nas: NasConnection) {

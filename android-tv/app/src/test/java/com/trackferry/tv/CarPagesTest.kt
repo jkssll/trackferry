@@ -10,6 +10,9 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
@@ -187,6 +190,50 @@ class CarPagesTest {
         shows("标「自动存」的空间不够会先清")
     }
 
+    @Test fun savedSongsOpenOverHomeAndBackGoesOneStepAtATime() {
+        CarPageKit.show(progress(KeepStatus.Offline, everything))
+        CarPageKit.stored((1L..71L).map { song(it) })
+        open()
+        CarNet.lost(); settle()
+        fun back() { host.activity.onBackPressedDispatcher.onBackPressed(); settle() }
+        tap(host, "看存下的歌"); settle()
+        shows("71 首，没网也能听")
+        tap(host, "路上听"); settle()
+        assertEquals(listOf(CarPage.Songs, CarPage.Of(road.key, road.name)), state.carPages)
+        back()
+        shows("71 首，没网也能听")
+        back()
+        shows("看存下的歌"); hides("71 首，没网也能听")
+        assertFalse(host.activity.isFinishing)
+    }
+
+    @Test fun listsBeingSwappedStillCountAsPlayableOffline() {
+        state.shelf = null
+        CarNet.lost()
+        val now = progress(KeepStatus.Offline, listOf(road), road.ids.associateWith { KeepPhase.Pending })
+        CarPageKit.show(now.copy(songs = now.songs.mapValues { it.value.copy(fallback = true) }, lists = now.lists.map { it.copy(playable = 40) }))
+        CarPageKit.stored(road.ids.map { song(it) })
+        open()
+        shows("40 首"); hides("一首都还没存好")
+        tap(host, "路上听"); settle()
+        shows("歌 3"); hides("一首都还没存好")
+    }
+
+    @Test fun retriedSongsAreNotSaidToBeStored() {
+        CarPageKit.show(progress(KeepStatus.Failed, everything, mapOf(1L to KeepPhase.Failed)))
+        state.carPages = listOf(CarPage.Keep)
+        open()
+        tap(host, "看是哪几首"); settle()
+        shows("1 首。点一首只重试它")
+        CarPageKit.show(progress(KeepStatus.Saving, everything, mapOf(1L to KeepPhase.Pending))); settle()
+        shows("已重新排队"); hides("都存下了")
+        CarNet.lost(); settle()
+        shows("连上后重试"); hides("都存下了")
+        CarNet.back()
+        CarPageKit.show(progress(KeepStatus.Complete, everything)); settle()
+        shows("都存下了")
+    }
+
     @Test fun collectionPageAndSongMenuOfferKeeping() {
         CarPageKit.show(progress(KeepStatus.Complete, listOf(single)))
         state.tracks = (1L..5L).map { song(it) }
@@ -291,6 +338,61 @@ class CarPagesTest {
         assertTrue("往下走不到头", !focus.moveFocus(FocusDirection.Down) || texts(host).any { it.contains("范特西") })
         repeat(12) { focus.moveFocus(FocusDirection.Up); host.advance(4) }
         shows("首页")
+    }
+
+    /** 底部有播放条时，三页都至少完整露出两行，没网时也一样。 */
+    @Test fun shortScreensStillShowTwoWholeRows() {
+        player.setMediaItem(song(1).mediaItem(true))
+        CarPageKit.stored((1L..71L).map { song(it) })
+        for ((w, h, size) in listOf(Triple(1920, 720, CarSize.Huge), Triple(1920, 720, CarSize.Large), Triple(1920, 1080, CarSize.Huge))) for (lost in listOf(false, true)) {
+            RuntimeEnvironment.setQualifiers("w${w}dp-h${h}dp-land-mdpi")
+            CarMode.choose(app, size)
+            CarPageKit.show(progress(if (lost) KeepStatus.Offline else KeepStatus.Metered, everything, (31L..60L).associateWith { KeepPhase.Pending }))
+            state.carPages = listOf(CarPage.Keep)
+            open()
+            if (lost) CarNet.lost()
+            val pages = listOf(
+                Triple("存歌", CarPage.Keep, if (h == 720) "孩子的歌" else "路上听"), Triple("车里的歌", CarPage.Songs, if (h == 720) "范特西" else "孩子的歌"), Triple("歌单", CarPage.Of(road.key, road.name), "歌 2"))
+            for ((name, page, second) in pages) {
+                state.carPages = listOf(page); settle()
+                val window = host.activity.window
+                CarPageKit.shoot(window, "$w×$h-${size.key}-${if (lost) "没网" else "有网"}-$name-播放条")
+                val nodes = CarPageKit.nodes(window)
+                val scale = carDensity(w, h, w, h, size)
+                val dock = nodes.last { it.text == "歌手 1" || it.text.startsWith("歌手 1 ") && it.bounds.top > h * .75f }.clickable!!.top
+                val row = nodes.last { it.text == second && it.bounds.top < dock }.clickable!!
+                assertTrue("$w×$h ${size.key} $name 没网=$lost 第二行 $row 被播放条 $dock 挡住", row.height >= 48 * scale && row.bottom <= dock)
+                val back = nodes.first { it.text == "返回" }.clickable!!
+                assertTrue("返回太矮 $back", back.height >= 48 * scale - 2)
+                if (lost) assertTrue("没说没网：${texts(host)}", texts(host).any { it.contains("没网") })
+            }
+            CarNet.back()
+            host.close()
+        }
+    }
+
+    @Test fun shortHeadersGoLeftToRightThenIntoTheList() {
+        RuntimeEnvironment.setQualifiers("w1920dp-h720dp-land-mdpi")
+        CarMode.choose(app, CarSize.Huge)
+        CarPageKit.show(progress(KeepStatus.Complete, everything))
+        CarPageKit.stored((1L..71L).map { song(it) })
+        state.carPages = listOf(CarPage.Of(road.key, road.name))
+        open()
+        input.requestInputMode(InputMode.Keyboard); settle()
+        focus.moveFocus(FocusDirection.Up); host.advance()
+        repeat(4) { focus.moveFocus(FocusDirection.Left); host.advance() }
+        val seen = mutableListOf(focused())
+        repeat(2) { focus.moveFocus(FocusDirection.Right); host.advance(); seen += focused() }
+        assertEquals(listOf("返回", "全部播放", "随机放"), seen)
+        focus.moveFocus(FocusDirection.Down); host.advance()
+        assertTrue(focused(), focused().contains("歌 "))
+    }
+
+    private fun focused(): String {
+        fun words(node: SemanticsNode): String = node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty() + node.children.joinToString("") { words(it) }
+        fun find(node: SemanticsNode): SemanticsNode? = node.children.firstNotNullOfOrNull(::find) ?: node.takeIf { it.config.getOrNull(SemanticsProperties.Focused) == true }
+        return CarPageKit.nodes(host.activity.window).map { it.view }.distinct()
+            .firstNotNullOfOrNull { find((it as androidx.compose.ui.node.RootForTest).semanticsOwner.unmergedRootSemanticsNode) }?.let(::words).orEmpty()
     }
 
     /** 四种屏、两档大小：字不出屏，能点的够大，按钮不被切。 */
