@@ -88,6 +88,26 @@ class PhoneLayoutFixesTest {
         assertEquals(1, calls)
     }
 
+    @Test fun searchLongWordWrapsAndClearRemainsReachable() {
+        val query = "LongWord".repeat(12)
+        val output = OutputTarget("local", "本机", "", OutputKind.Local)
+        val library = SandboxRepository().library.value
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                SearchScreen(library, null, output, { emptyList() }, {}, {}, {})
+            }
+        }
+        val field = rule.onNode(hasSetTextAction())
+        field.performTextInput(query)
+        val result = hasText(query, substring = true) and !hasSetTextAction()
+        rule.waitUntil { rule.onAllNodes(result).fetchSemanticsNodes().isNotEmpty() }
+        val layouts = mutableListOf<TextLayoutResult>()
+        rule.onNode(result).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertTrue(layouts.single().lineCount > 1 && !layouts.single().hasVisualOverflow)
+        rule.onNodeWithContentDescription("清空搜索").assertWidthIsAtLeast(44.dp).performTouchInput { click() }
+        field.assertTextEquals("")
+    }
+
     @Test fun miniBarKeepsActionsReachableBesideLongText() {
         val track = SandboxRepository().library.value.tracks.first().copy(title = "海边的信".repeat(16), coverUrl = null)
         val output = OutputTarget("local", "客厅的播放设备".repeat(8), "", OutputKind.Local)
