@@ -668,7 +668,7 @@ class CarCacheTest {
         CarKeeper.select(app, NasTrack(1, "歌", "", "", "", 0))
         CarStore.writer(1, 320)!!.cache()
         CarMode.keepQuality(app, 192)
-        CarKeeper.rekeep(1)
+        CarKeeper.rekeep(CarLibrary.owner(link), listOf(1), 192)
         CarStore.writer(1, 192)!!.cache()
         val spec = DataSpec(mediaUri("1", "", ""))
         assertEquals(192.toByte(), read(spec))
@@ -691,7 +691,7 @@ class CarCacheTest {
         } finally { monitor.cancelAndJoin() }
     }
 
-    @Test fun rekeepIncludesUnfinishedAndUnplayableSelections() = runBlocking {
+    @Test fun rekeepRestartsUnfinishedAndUnplayableSongsWhenGiven() = runBlocking {
         val song = NasTrack(1, "歌", "", "", "", 0)
         CarKeeper.select(app, song)
         CarKeeper.select(app, song.copy(id = 2))
@@ -701,7 +701,7 @@ class CarCacheTest {
         read(spec)
         CarStore.spoil(spec.uri)
         CarMode.keepQuality(app, 192)
-        CarKeeper.rekeep()
+        CarKeeper.rekeep(CarLibrary.owner(link), listOf(1, 2), 192)
         val tasks = CarLibrary.tasks(CarLibrary.owner(link))
         assertEquals(listOf(192, 192), tasks.values.map { it.kbps })
         assertTrue(tasks.values.all { it.phase == KeepPhase.Pending })
@@ -713,7 +713,7 @@ class CarCacheTest {
         CarKeeper.select(app, NasTrack(1, "歌", "", "", "", 0))
         CarStore.writer(1, 320)!!.cache()
         CarMode.keepQuality(app, 192)
-        CarKeeper.rekeep(1)
+        CarKeeper.rekeep(CarLibrary.owner(link), listOf(1), 192)
         CarStore.clear(null)
         assertEquals(setOf(320), CarStore.stored(1))
         val first = DataSpec(mediaUri("1", "", ""))

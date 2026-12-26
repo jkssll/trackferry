@@ -431,12 +431,13 @@ class CarKeeperTest {
             CarMode.keepQuality(app, 192)
             assertEquals(setOf(320), CarStore.stored(1))
             CarKeeper.pause(app)
-            CarKeeper.rekeep()
+            CarKeeper.rekeep(CarLibrary.owner(nas.link), listOf(1), 192)
             val pending = await { it.status == KeepStatus.Paused }
             assertEquals(1L, pending.queue(KeepKey.of(list))!!.tracks.single().id)
             assertEquals(192, CarKeeper.song(1).first()!!.kbps)
             assertEquals(1, CarKeeper.summary.first().total)
-            assertEquals(0, CarKeeper.list(KeepKey.of(list)).first()!!.stored)
+            val swapping = CarKeeper.list(KeepKey.of(list)).first()!!
+            assertEquals("新的没存好，旧的还能放", 0 to 1, swapping.stored to swapping.playable)
             assertEquals(setOf(320), CarStore.stored(1))
         } finally { monitor.cancelAndJoin() }
         CarStore.release()

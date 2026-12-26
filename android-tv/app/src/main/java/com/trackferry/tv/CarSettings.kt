@@ -116,7 +116,7 @@ private suspend fun carSpace(context: Context, nas: NasConnection): CarSpace {
     val me = CarLibrary.owner(nas.link)
     val songs = withContext(Dispatchers.Default) { CarStore.songs.value.count { !CarStore.kept(it.track) } }
     return CarSpace(all.firstOrNull { it.owner == me }, all.filter { it.owner != me && it.bytes > 0 }, songs,
-        (CarStore.used.value - all.sumOf { it.bytes }).coerceAtLeast(0), carRoom(context))
+        (CarStore.used.value - all.sumOf { it.bytes }).coerceAtLeast(0), CarKeeper.available(context))
 }
 
 /** 车里为各台服务器特意存着的歌。没开车机模式或读不出来是 null；[turn] 变了就重读，免得还列着刚删掉的。 */
@@ -136,8 +136,10 @@ internal fun List<KeepUsage>?.of(server: Server?): KeepUsage? =
 // ——— 设置里的一组 ———
 
 private sealed interface SpaceAsk {
-    data class Swap(val kbps: Int, val words: String) : SpaceAsk
-    data class Auto(val words: String) : SpaceAsk
+    /** 记下估算时的那批歌，确认后只换它们。 */
+    data class Swap(val owner: String, val tracks: List<Long>, val kbps: Int, val words: String) : SpaceAsk
+    /** [off] 是清空后不再自动存。 */
+    data class Auto(val words: String, val off: Boolean = false) : SpaceAsk
     data class Kept(val usage: KeepUsage, val here: Boolean, val words: String) : SpaceAsk
 }
 
@@ -170,14 +172,14 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
         counting[0]?.cancel()
         counting[0] = scope.launch {
             val now = CarKeeper.state.value
+            val owner = CarLibrary.owner(nas.link)
             val (old, pending) = withContext(Dispatchers.Default) {
-                val owner = CarLibrary.owner(nas.link)
                 val (have, wait) = now.songs.values.partition { it.phase == KeepPhase.Stored || it.fallback }
                 have.map { it.song }.filter { want !in CarStore.stored(it.id, owner) } to wait.count { it.phase == KeepPhase.Pending || it.phase == KeepPhase.Saving }
             }
             if (old.isEmpty()) return@launch
             val need = try { CarKeeper.estimate(context, old, want) } catch (e: CancellationException) { throw e } catch (_: Exception) { KeepEstimate(0, old.size) }
-            ask = SpaceAsk.Swap(want, swapWords(old.size, need.bytes, need.unknownSongs, pending, size))
+            ask = SpaceAsk.Swap(owner, old.map { it.id }, want, swapWords(old.size, need.bytes, need.unknownSongs, pending, size))
         }
     }
 
@@ -193,7 +195,13 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
     Column {
         GroupTitle("自动存听过的歌", "和特意存的分开算", short)
         CarKeep.entries.forEach { k ->
-            option(k.label, if (k == CarKeep.Off) "只留特意存的歌，已经自动存的会清掉" else k.note, k == keep) { CarMode.choose(context, k) }
+            option(k.label, if (k == CarKeep.Off) "只留特意存的歌，已经自动存的会清掉" else k.note, k == keep) {
+                // 关掉会清掉已经存的，触屏容易误点，有就先问
+                val now = space
+                if (k == CarKeep.Off && keep != CarKeep.Off && now?.autoBytes != 0L)
+                    ask = SpaceAsk.Auto("${if (now == null) "" else autoNote(now.autoSongs, now.autoBytes, size) + "。"}关掉后会清空，没网就听不了这些，以后听到也不再存。特意存的不动。", off = true)
+                else CarMode.choose(context, k)
+            }
         }
         Text("放过的和接下来的几首会顺手存下，没网也能放。空间不够时先清它们，特意存的不动。在线歌不存。",
             Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
@@ -247,7 +255,7 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
         is SpaceAsk.Swap -> AskSheet("存好的歌也换成 ${rateName(it.kbps)}？", it.words, "先不换", "都换掉", close) {
             close()
             CarPicks.chore("没换成，稍后再试") {
-                CarKeeper.rekeep()
+                CarKeeper.rekeep(it.owner, it.tracks, it.kbps)
                 "换成 ${rateName(it.kbps)}：" + when {
                     CarMode.keepPaused.value -> "存歌暂停着，点「继续」才会开始"
                     CarNet.offline.value -> "连上后开始"
@@ -255,7 +263,8 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
                 }
             }
         }
-        is SpaceAsk.Auto -> AskSheet("清空自动存的歌？", it.words, "留着", "清空", close) {
+        is SpaceAsk.Auto -> if (it.off) AskSheet("关掉自动存歌？", it.words, "留着", "关掉并清空", close) { close(); CarMode.choose(context, CarKeep.Off) }
+        else AskSheet("清空自动存的歌？", it.words, "留着", "清空", close) {
             run("没清掉，稍后再试") { CarKeeper.clearAutomatic(); "自动存的歌清空了" }
         }
         is SpaceAsk.Kept -> AskSheet(if (it.here) "删掉特意存的歌？" else "删掉「${it.usage.label()}」留下的歌？", it.words, "留着", "删掉", close) {

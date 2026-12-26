@@ -120,7 +120,7 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
     }
     var room by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(summary.stored / 5, summary.status, summary.total) {
-        room = try { carRoom(context) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        room = try { CarKeeper.available(context) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }
     var listing by remember { mutableStateOf(false) }
     if (listing) CarFaultSheet { listing = false }
@@ -228,7 +228,7 @@ internal fun KeepCover(nas: NasConnection, key: KeepKey, title: String, cover: S
     val offline = carOffline()
     val song = remember(key, offline) {
         val now = CarKeeper.state.value
-        now.byKey[key]?.list?.ids?.firstNotNullOfOrNull { id -> now.songs[id]?.takeIf { it.phase == KeepPhase.Stored }?.song }
+        now.byKey[key]?.list?.ids?.firstNotNullOfOrNull { id -> now.songs[id]?.takeIf { it.phase == KeepPhase.Stored || it.fallback }?.song }
     }
     val art = if (song != null && (offline || cover.isBlank())) rememberSongArt(nas, song.cover, song.title, song.artist, song.album) else rememberArtwork(nas, cover)
     FerryCover(title, art, Modifier.size(44.dp), radius = 8)
@@ -294,7 +294,7 @@ internal fun rememberCarSong(song: NasTrack, say: (String) -> Unit): Pair<CarSon
             task != null && !own -> say("这首是跟着歌单存的，要取消请到「存歌上车」")
             !own -> CarPicks.toggle(context, checkNotNull(CarPick.of(song)))
             !sure -> { sure = true; say(if (CarMode.keep.value == CarKeep.Off) "取消后会从车里删掉，再点一次就取消" else "取消后变回自动存的，空间不够时可能被清掉，再点一次就取消") }
-            else -> CarPicks.drop(key, song.title)
+            else -> CarPicks.drop(CarKeeper.state.value.owner, key, song.title)
         }
     }
 }
@@ -302,7 +302,6 @@ internal fun rememberCarSong(song: NasTrack, say: (String) -> Unit): Pair<CarSon
 /** 放不下、取消勾选时问一句，再加一条会自己收起的提示。整个曲库页只放一份。 */
 @Composable
 internal fun CarPickHost(modifier: Modifier) {
-    val context = LocalContext.current
     val size = rememberSize()
     val said by CarPicks.said.collectAsState()
     LaunchedEffect(said) { if (said.isNotEmpty()) { delay(4_000); CarPicks.hush() } }
@@ -315,14 +314,14 @@ internal fun CarPickHost(modifier: Modifier) {
                 "车机还能放 ${size(it.room.coerceAtLeast(0))}，差约 ${size(it.need + it.queued - it.room)}。可以先取消几张不听的，或只存放得下的。", color = Muted, fontSize = 16.sp, lineHeight = 23.sp)
             Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvButton("先不存", Modifier.focusRequester(first), primary = true, onClick = CarPicks::dismiss)
-                TvButton("存放得下的") { CarPicks.add(context, it.pick, anyway = true) }
+                TvButton("存放得下的") { CarPicks.answer(true) }
             }
         }
         is CarAsk.Drop -> CarSheet("不再存「${it.title}」？", CarPicks::dismiss) { first ->
             Text(dropWords(it.only, it.shared, it.gone), color = Muted, fontSize = 16.sp, lineHeight = 23.sp)
             Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvButton("留着", Modifier.focusRequester(first), primary = true, onClick = CarPicks::dismiss)
-                TvButton("取消存它") { CarPicks.drop(it.key, it.title) }
+                TvButton("取消存它") { CarPicks.answer(true) }
             }
         }
     }
@@ -347,9 +346,11 @@ internal fun CarSheet(title: String, close: () -> Unit, scroll: Boolean = true, 
 @Composable
 private fun CarFaultSheet(close: () -> Unit) {
     val songs by faultySongs.collectAsState(null)
+    val summary by CarKeeper.summary.collectFrom { CarKeeper.state.value.summary }
+    val offline = carOffline()
     CarSheet("没存下的歌", close, scroll = false) { first ->
         val list = songs
-        Text(when { list == null -> "正在读取…"; list.isEmpty() -> "都存下了，没有要重试的。"; else -> "${list.size} 首。点一首只重试它。" }, color = Muted, fontSize = 15.sp)
+        Text(if (list == null) "正在读取…" else faultNote(list.size, summary, offline), color = Muted, fontSize = 15.sp)
         Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TvButton("全部重试", Modifier.focusRequester(first), primary = true, enabled = !list.isNullOrEmpty()) { CarPicks.retry(null); close() }
             TvButton("关闭", glyph = TvGlyph.Close, onClick = close)

@@ -28,7 +28,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal enum class KeepStatus { Loading, StorageError, Idle, Saving, Paused, Offline, Metered, NoSpace, Complete, Failed }
 internal data class KeepUsage(val owner: String, val total: Int, val stored: Int, val bytes: Long, val name: String)
-internal data class KeepListState(val list: KeptList, val stored: Int, val failed: Int, val status: KeepStatus)
+/** [playable] 比 stored 多算正在重存、旧的还能放的。 */
+internal data class KeepListState(val list: KeptList, val stored: Int, val failed: Int, val status: KeepStatus, val playable: Int = stored)
+/** 换线路会换连接对象，配对没变就还是同一台。 */
+internal val NasConnection.pairing get() = link.server.pin to link.token
+/** 读到的列表和读它的那条连接，存的时候要核对。 */
+internal class KeepListing(val nas: NasConnection, val queue: ListeningQueue)
 internal data class KeepEstimate(val bytes: Long, val unknownSongs: Int)
 internal data class KeepSummary(
     val owner: String, val status: KeepStatus, val total: Int, val stored: Int, val failed: Int,
@@ -98,7 +103,7 @@ internal object CarKeeper {
         wake()
     }
 
-    private fun rejected(nas: NasConnection) {
+    fun rejected(nas: NasConnection) {
         if (CarMode.on.value && nas === NasPlayback.connection) {
             nas.link.server.verifyBeforeUse = true
             rejected = nas
@@ -109,14 +114,17 @@ internal object CarKeeper {
     fun checked(nas: NasConnection) { if (rejected === nas) rejected = null; wake() }
 
     /** 用户主动读取列表，一次请求。网络或权限出错不改原来的勾选。 */
-    suspend fun select(context: Context, item: Collection): Int = withContext(Dispatchers.IO) {
-        val key = KeepKey.of(item)
+    suspend fun read(item: Collection): KeepListing = withContext(Dispatchers.IO) {
         val nas = current()
-        val queue = try { nas.listeningQueue(item) } catch (e: TvHttpError) {
+        try { KeepListing(nas, nas.listeningQueue(item)) } catch (e: TvHttpError) {
             if (e.status == 401) rejected(nas)
             throw e
         }
-        add(context, nas, key, item.title, item.cover, queue)
+    }
+
+    suspend fun select(context: Context, item: Collection): Int = select(context, item, read(item))
+    suspend fun select(context: Context, item: Collection, listing: KeepListing): Int = withContext(Dispatchers.IO) {
+        add(context, listing.nas, KeepKey.of(item), item.title, item.cover, listing.queue)
     }
 
     suspend fun select(context: Context, song: NasTrack): Int = withContext(Dispatchers.IO) {
@@ -131,7 +139,7 @@ internal object CarKeeper {
 
     private fun add(context: Context, nas: NasConnection, key: KeepKey, name: String, cover: String, queue: ListeningQueue): Int {
         val skipped = synchronized(CarStore) {
-            check(current() === nas)
+            check(current().pairing == nas.pairing) // 同一份配对只换了线路，读到的列表照样能用
             CarStore.open(context, nas.link, force = true)
             check(CarLibrary.trusted)
             val owner = CarLibrary.owner(nas.link)
@@ -224,13 +232,11 @@ internal object CarKeeper {
         changed()
     }
 
-    /** 只在用户明确要求时重存。完整旧副本仍可离线播放，正在放的条目也不换源。 */
-    suspend fun rekeep(track: Long? = null) = withContext(Dispatchers.IO) {
+    /** 只在用户明确要求时重存，只动给的这几首。完整旧副本仍可离线播放，正在放的条目也不换源。 */
+    suspend fun rekeep(owner: String, tracks: List<Long>, kbps: Int) = withContext(Dispatchers.IO) {
         synchronized(CarStore) {
-            val owner = CarLibrary.owner(current().link)
-            check(CarLibrary.trusted)
-            val ids = CarLibrary.kept(owner).filter { track == null || it == track }
-            CarLibrary.changeQuality(owner, ids, CarMode.keepKbps.value)
+            check(CarMode.on.value && CarLibrary.trusted)
+            CarLibrary.changeQuality(owner, tracks, kbps)
             CarStore.selectionChanged()
         }
         changed()
@@ -551,7 +557,7 @@ internal object CarKeeper {
                     ready + bad == list.ids.size -> KeepStatus.Failed
                     else -> status
                 }
-                KeepListState(list, ready, bad, phase)
+                KeepListState(list, ready, bad, phase, list.ids.count { id -> tasks[id]?.let { it.phase == KeepPhase.Stored || it.fallback } == true })
             }
             val shortage = if (short.isEmpty()) 0L else maxOf(short.values.max(), short.keys.sumOf {
                 val task = tasks.getValue(it)

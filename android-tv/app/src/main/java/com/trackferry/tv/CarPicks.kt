@@ -2,8 +2,10 @@ package com.trackferry.tv
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,10 +20,10 @@ import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 
 /*
  * 「存歌上车」页面用的话术和勾选动作，画面在 CarKeepScreen.kt 和 CarOffline.kt。
@@ -71,6 +73,17 @@ internal fun timeLeft(seconds: Long): String {
         minutes % 60 == 0L -> "大约还要 ${minutes / 60} 小时"
         else -> "大约还要 ${minutes / 60} 小时 ${minutes % 60} 分钟"
     }
+}
+
+/** 「没存下的歌」上面那句。点了重试，列表会先空下来，那只是重新排上了队。 */
+internal fun faultNote(count: Int, s: KeepSummary, offline: Boolean): String = when {
+    count > 0 -> "$count 首。点一首只重试它。"
+    s.status == KeepStatus.Loading -> "正在读取…"
+    s.status == KeepStatus.StorageError -> "车机的存储打不开，稍后再看。"
+    s.stored == s.total -> "都存下了，没有要重试的。"
+    offline -> "现在没网，连上后重试。"
+    s.status == KeepStatus.Paused -> "已重新排队，存歌暂停着，点「继续」才会存。"
+    else -> "已重新排队。"
 }
 
 /** 总状态怎么说、能做什么。[rested] 是系统到点让存歌停下，不是用户按的暂停。 */
@@ -163,16 +176,6 @@ internal fun dropWords(only: Int, shared: Int, gone: Boolean): String = listOfNo
 
 // ——— 勾选 ———
 
-/** 还能放多少。一首都没存过时存歌的目录还没建，底层问不到，会回 0，这时看它要建在的地方。 */
-internal suspend fun carRoom(context: Context): Long {
-    val room = CarKeeper.available(context)
-    if (room > 0) return room
-    return withContext(Dispatchers.IO) {
-        val home = context.noBackupFilesDir
-        if (File(home, "car_songs").exists()) 0 else (home.usableSpace - spareSpace(home.totalSpace)).coerceAtLeast(0)
-    }
-}
-
 internal data class CarPick(val key: KeepKey, val title: String, val item: Collection? = null, val song: NasTrack? = null) {
     companion object {
         private val sources = setOf("playlist", "favorites", "album", "artist")
@@ -184,7 +187,8 @@ internal data class CarPick(val key: KeepKey, val title: String, val item: Colle
 internal sealed interface CarAsk {
     /** 放不下。[need] 是新勾的，[queued] 是早先勾了还没存完的，[room] 是还能放的。 */
     data class NoRoom(val pick: CarPick, val need: Long, val queued: Long, val room: Long) : CarAsk
-    data class Drop(val key: KeepKey, val title: String, val only: Int, val shared: Int, val gone: Boolean) : CarAsk
+    /** [owner] 是问的时候那台服务器，取消只动它的。 */
+    data class Drop(val owner: String, val key: KeepKey, val title: String, val only: Int, val shared: Int, val gone: Boolean) : CarAsk
 }
 
 /** 勾选要读歌单、算大小，用户可以勾完就走，所以不跟着页面的作用域。 */
@@ -197,39 +201,54 @@ internal object CarPicks {
     val said: StateFlow<String> = words
     val ask: StateFlow<CarAsk?> = asking
 
+    /** 一次只问一件，后来的等前面的答完。 */
+    private val floor = Mutex()
+    private var reply = CompletableDeferred<Boolean>()
+    /** 最后勾的那张。读歌单各读各的，估算、询问、落库按勾的先后来，后一张才算得到前一张占的地方。 */
+    private var last: Job? = null
+
     fun hush() { words.value = "" }
-    fun dismiss() { asking.value = null }
+    fun answer(yes: Boolean) { reply.complete(yes) }
+    fun dismiss() = answer(false)
+    /** 换服务器、解除或撤销配对：原来那台的询问和提示都收掉。连接换好以后再调。 */
+    fun reset() { dismiss(); hush() }
+
+    private fun pairing() = NasPlayback.connection?.pairing
+    /** 已经不是 [from] 那台了，剩下的不做，也不出声。 */
+    private fun stay(from: Pair<String, String>?) { if (pairing() != from) throw CancellationException() }
+
+    private suspend fun confirm(from: Pair<String, String>?, ask: CarAsk): Boolean = floor.withLock {
+        stay(from)
+        reply = CompletableDeferred()
+        asking.value = ask
+        try { reply.await() } finally { asking.value = null }
+    }
 
     fun toggle(context: Context, pick: CarPick) {
         if (CarKeeper.state.value.byKey[pick.key] != null) askDrop(pick.key, pick.title) else add(context, pick)
     }
 
-    /** [anyway]：已经说过放不下，用户要先存放得下的。 */
-    fun add(context: Context, pick: CarPick, anyway: Boolean = false) = work(pick.key, "没存上，稍后再试") {
-        asking.value = null
-        if (pick.item != null && CarNet.offline.value) { words.value = "现在没网，连上后再勾"; return@work }
-        if (!anyway) {
-            val songs = pick.song?.let(::listOf) ?: pick.item?.let { read(it) }
-            if (songs != null) {
-                if (songs.none { it.id > 0 }) { words.value = "「${pick.title}」里没有能存的歌，在线歌不存"; return@work }
-                lack(context, pick, songs)?.let { asking.value = it; return@work }
+    fun add(context: Context, pick: CarPick) {
+        val from = pairing()
+        val before = last
+        last = work(pick.key, "没存上，稍后再试") {
+            if (pick.item != null && CarNet.offline.value) return@work "现在没网，连上后再勾"
+            val listing = pick.item?.let { CarKeeper.read(it) }
+            val songs = listing?.queue?.tracks ?: listOf(checkNotNull(pick.song))
+            if (songs.none { it.id > 0 }) return@work "「${pick.title}」里没有能存的歌，在线歌不存"
+            before?.join()
+            stay(from)
+            lack(context, pick, songs)?.let { if (!confirm(from, it)) return@work "" }
+            stay(from)
+            val skipped = if (listing != null) CarKeeper.select(context, pick.item, listing) else CarKeeper.select(context, songs.single())
+            withTimeoutOrNull(3_000) { CarKeeper.list(pick.key).first { it != null } }
+            "「${pick.title}」勾上了" + when {
+                CarMode.keepPaused.value -> "，存歌暂停着，点「继续」才会存"
+                skipped > 0 -> "，其中 $skipped 首在线歌不存"
+                CarNet.offline.value -> "，连上后开始存"
+                else -> ""
             }
-        }
-        val skipped = if (pick.item != null) CarKeeper.select(context, pick.item) else CarKeeper.select(context, checkNotNull(pick.song))
-        withTimeoutOrNull(3_000) { CarKeeper.list(pick.key).first { it != null } }
-        words.value = "「${pick.title}」勾上了" + when {
-            CarMode.keepPaused.value -> "，存歌暂停着，点「继续」才会存"
-            skipped > 0 -> "，其中 $skipped 首在线歌不存"
-            CarNet.offline.value -> "，连上后开始存"
-            else -> ""
-        }
-    }
-
-    /** 配对被拒时交给 select 再问一次，由它核对配对并报错。 */
-    private suspend fun read(item: Collection): List<NasTrack>? {
-        val nas = checkNotNull(NasPlayback.connection)
-        return try { runInterruptible(Dispatchers.IO) { nas.listeningQueue(item).tracks } }
-        catch (e: TvHttpError) { if (e.status == 401) null else throw e }
+        } ?: last
     }
 
     private suspend fun lack(context: Context, pick: CarPick, songs: List<NasTrack>): CarAsk.NoRoom? {
@@ -240,43 +259,49 @@ internal object CarPicks {
         val queued = (now.estimatedBytes - now.bytes).coerceAtLeast(0)
         // 听过自动存的会给特意存的让位
         val spare = (CarStore.used.value - CarKeeper.usage(context).sumOf { it.bytes }).coerceAtLeast(0)
-        val room = carRoom(context) + spare
+        val room = CarKeeper.available(context) + spare
         return if (need + queued <= room) null else CarAsk.NoRoom(pick, need, queued, room)
     }
 
     fun askDrop(key: KeepKey, title: String) {
+        val from = pairing()
         scope.launch {
             val now = CarKeeper.state.value
-            asking.value = withContext(Dispatchers.Default) {
+            val ask = withContext(Dispatchers.Default) {
                 val mine = now.byKey[key]?.list?.ids?.toHashSet() ?: return@withContext null
                 val others = HashSet<Long>()
                 for (list in now.lists) if (list.list.key != key) others.addAll(list.list.ids)
                 val shared = mine.count { it in others }
-                CarAsk.Drop(key, title, mine.size - shared, shared, CarMode.keep.value == CarKeep.Off)
-            }
+                CarAsk.Drop(now.owner, key, title, mine.size - shared, shared, CarMode.keep.value == CarKeep.Off)
+            } ?: return@launch
+            if (confirm(from, ask)) drop(ask.owner, key, title)
         }
     }
 
-    fun drop(key: KeepKey, title: String) = work(key, "没取消成，稍后再试") {
-        asking.value = null
-        CarKeeper.unselect(key)
-        withTimeoutOrNull(3_000) { CarKeeper.list(key).first { it == null } }
-        words.value = "「$title」已取消"
+    fun drop(owner: String, key: KeepKey, title: String) {
+        work(key, "没取消成，稍后再试") {
+            CarKeeper.unselect(key, owner)
+            withTimeoutOrNull(3_000) { CarKeeper.list(key).first { it == null } }
+            "「$title」已取消"
+        }
     }
 
     /** 设置里删歌、换音质这类要一会儿的事，离开页面也做完。同时只做一件，做完说一句。 */
     val CHORE = KeepKey("chore", "")
-    fun chore(failed: String, act: suspend () -> String) = work(CHORE, failed) { words.value = act() }
+    fun chore(failed: String, act: suspend () -> String) { work(CHORE, failed, act) }
 
-    private fun work(key: KeepKey, failed: String, act: suspend () -> Unit) {
-        if (key in working.value) return
+    /** [act] 回做完要说的话，空的就不说。中途换了服务器也不说。 */
+    private fun work(key: KeepKey, failed: String, act: suspend () -> String): Job? {
+        if (key in working.value) return null
+        val from = pairing()
         working.update { it + key }
         words.value = ""
-        scope.launch {
-            try { act() } catch (e: CancellationException) { throw e }
-            catch (e: IllegalStateException) { words.value = if (CarLibrary.trusted) failed else "车机的存储打不开，$failed" }
-            catch (e: Exception) { words.value = e.tvMessage(failed) }
+        return scope.launch {
+            val result = try { act() } catch (e: CancellationException) { throw e }
+            catch (e: IllegalStateException) { if (CarLibrary.trusted) failed else "车机的存储打不开，$failed" }
+            catch (e: Exception) { e.tvMessage(failed) }
             finally { working.update { it - key } }
+            if (result.isNotEmpty() && pairing() == from) words.value = result
         }
     }
 
