@@ -441,7 +441,7 @@ internal fun QueueSheetContent(
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
             androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.space3xlDp),
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
             ) {
                 if (showReorder) QueueTool(if (editingOrder) "完成排序" else "调整顺序", editingOrder) { editingOrder = !editingOrder }
@@ -518,6 +518,7 @@ internal fun QueueSheetContent(
                     ) {
                         if (editingOrder) {
                             QueueMoveButton("↑", "上移${track.title}", pos > 0) { onMoveItem(origIdx, upcomingEntries[pos - 1].first) }
+                            Spacer(Modifier.width(DesignTokens.Layout.folderBarDp))
                             QueueMoveButton("↓", "下移${track.title}", pos < upcomingEntries.lastIndex) { onMoveItem(origIdx, upcomingEntries[pos + 1].first) }
                         }
                     }
@@ -684,13 +685,13 @@ internal fun QueueSongRow(
         }
         trailing()
         if (busy) {
-            Box(Modifier.size(DesignTokens.Layout.folderChildArtDp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(DesignTokens.Layout.folderChildArtDp, DesignTokens.Layout.searchBoxHeightDp), contentAlignment = Alignment.Center) {
                 PlaybackSpinner()
             }
         } else if (onRemove != null) {
             Box(
                 modifier = Modifier
-                    .size(DesignTokens.Layout.folderChildArtDp)
+                    .size(DesignTokens.Layout.folderChildArtDp, DesignTokens.Layout.searchBoxHeightDp)
                     .clip(CircleShape)
                     .semantics { contentDescription = if (current) "移出$title，放下一首" else "移出$title" }
                     .clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
@@ -709,11 +710,11 @@ private fun QueueTool(text: String, pressed: Boolean = false, onClick: () -> Uni
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
-            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+            .heightIn(min = DesignTokens.Layout.folderTouchDp)
+            .clip(RoundedCornerShape(DesignTokens.Layout.folderTagRadiusDp))
             .background(palette.ink.copy(alpha = if (pressed) 0.15f else 0.07f))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+            .padding(horizontal = DesignTokens.Layout.folderIndentDp, vertical = DesignTokens.Layout.spaceSmDp),
     ) {
         Text(text = text, color = palette.ink, fontSize = DesignTokens.TypeSize.caption)
     }
@@ -724,7 +725,7 @@ private fun QueueMoveButton(mark: String, label: String, enabled: Boolean, onCli
     val palette = LocalPalette.current
     Box(
         modifier = Modifier
-            .size(DesignTokens.Layout.folderResumeHeightDp)
+            .size(DesignTokens.Layout.folderTouchDp)
             .clip(CircleShape)
             .semantics { contentDescription = label }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),

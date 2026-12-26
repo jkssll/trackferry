@@ -183,6 +183,28 @@ class PhoneLayoutFixesTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w740dp-h360dp-land-xhdpi")
+    fun landscapeQueueReachesLastSongAndMovesIt() {
+        val base = SandboxRepository().library.value.tracks.first()
+        val songs = List(20) { base.copy(id = "id$it", title = "歌$it", coverUrl = null) }
+        var moved: Pair<Int, Int>? = null
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                GlassBottomSheet(visible = true, title = "列表", onDismiss = {}) {
+                    QueueSheetContent(null, PlaybackSnapshot(queue = songs, currentIndex = 0),
+                        onDismiss = {}, onSelectIndex = {}, onMoveItem = { from, to -> moved = from to to },
+                        onRemoveItem = {}, onKeepCurrentOnly = {}, onStopPlayback = {})
+                }
+            }
+        }
+        rule.onNodeWithText("调整顺序").performClick()
+        val up = "上移" + songs.last().title
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription(up))
+        rule.onNodeWithContentDescription(up).assertIsDisplayed().performTouchInput { click() }
+        rule.runOnIdle { assertEquals(songs.lastIndex to songs.lastIndex - 1, moved) }
+    }
+
     @Test fun waitingForQueueEditKeepsTheSongColumnInPlace() {
         val track = SandboxRepository().library.value.tracks.first()
         val title = "长长的歌名".repeat(15)
