@@ -228,7 +228,8 @@ internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private class CarDriver(private val player: ExoPlayer, private val scope: CoroutineScope) : Player.Listener {
+internal class CarDriver(private val player: ExoPlayer, private val scope: CoroutineScope) : Player.Listener {
+    private var waitingForNetwork = false
     private var stalledAt = 0L
     private var restartedAt = 0L
     private var direction = 1
@@ -258,7 +259,9 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         restartedAt = 0L
         stalledAt = 0L
         CarNet.stuck(false)
-        rest()
+        if (writer != null || mediaItem == null) rest()
+        if (waitingForNetwork && mediaItem != null && player.playWhenReady) player.prepare()
+        waitingForNetwork = false
         CarStore.ended(playing)
         playing = mediaItem?.address
         allowAhead()
@@ -272,7 +275,7 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         val before = ready
         ready = state == Player.STATE_READY
         if (state != Player.STATE_BUFFERING) return
-        rest() // 正在放的先要带宽
+        if (writer != null) rest() // 正在放的先要带宽
         if (before && player.playWhenReady && player.currentPosition > 1_000 && now() - soughtAt > 3_000) CarNet.stalled()
     }
     override fun onPlayerError(error: PlaybackException) {
@@ -289,7 +292,8 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
 
     fun online() {
         rested.clear()
-        if (player.playWhenReady && waiting()) restart()
+        if (player.playWhenReady && (waitingForNetwork || waiting())) restart()
+        waitingForNetwork = false
     }
 
     /** 在等数据，或者因为取不到而停了。 */
@@ -330,10 +334,16 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
 
     /** 没网时放不出来：存过的重开一次用本机那份，没存过的跳到下一首存过的。 */
     private fun jump(item: MediaItem) {
-        val stalled = item.identity != null && player.playWhenReady && waiting()
-        if (!CarNet.offline.value || !stalled) { stalledAt = 0; CarNet.stuck(false); return }
+        val stalled = item.identity != null && player.playWhenReady && (waiting() || waitingForNetwork)
+        if (!CarNet.offline.value || !stalled) {
+            if (!player.playWhenReady) waitingForNetwork = false
+            stalledAt = 0
+            CarNet.stuck(false)
+            return
+        }
         if (stalledAt == 0L) stalledAt = now()
         if (CarStore.playable(item.address)) {
+            waitingForNetwork = false
             CarNet.stuck(false)
             if (now() - stalledAt >= 1_500 && (restartedAt == 0L || now() - restartedAt >= 30_000)) restart()
             return
@@ -345,7 +355,11 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         fun find(step: Int) = nextStored(player.mediaItemCount, player.currentMediaItemIndex, step, player.repeatMode != Player.REPEAT_MODE_OFF) { player.getMediaItemAt(it).libraryTrack in have }
         val to = find(direction).takeIf { it >= 0 } ?: find(-direction)
         CarNet.stuck(to < 0)
-        if (to < 0) return
+        if (to < 0) {
+            waitingForNetwork = true
+            if (player.playbackState != Player.STATE_IDLE) player.stop() // 保留播放意愿，网络恢复再 prepare
+            return
+        }
         stalledAt = 0
         val wrapped = direction > 0 && to < player.currentMediaItemIndex && player.shuffleModeEnabled
         player.seekToDefaultPosition(to)
@@ -361,8 +375,11 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         val items = near().map(player::getMediaItemAt).filter { it.libraryTrack != null }.distinctBy { it.libraryTrack }
         CarStore.keep = items.mapNotNullTo(HashSet()) { it.libraryTrack }
         busy = if (player.isLoading) busy + 1 else 0
-        if (job?.isActive == true) { if (busy >= 3 || CarNet.offline.value || !player.playWhenReady) rest(); return }
-        if (busy > 0 || CarNet.offline.value || !player.isPlaying) return
+        if (job?.isActive == true) {
+            if (CarNet.offline.value || writer != null && (busy >= 3 || !player.playWhenReady)) rest()
+            return
+        }
+        if (CarNet.offline.value) return
         for (item in items) {
             val id = item.libraryTrack ?: continue
             if (CarStore.leaving(id)) continue
@@ -370,7 +387,9 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
             val have = CarStore.stored(id)
             val copy = pickCopy(want, have, offline = id == track)
             val key = id to copy
-            if (copy !in have && id == track || copy in have && key in dressed || (rested[key]?.second ?: 0) > now()) continue
+            // Media3 自己也会把后面的歌存完。它还在加载时只补封面和歌词，不抢着下音频。
+            if (copy !in have && (id == track || busy > 0 || !player.isPlaying)) continue
+            if (copy in have && key in dressed || (rested[key]?.second ?: 0) > now()) continue
             val fetch = if (copy in have) null else CarStore.writer(id, copy) ?: return
             writer = fetch
             job = scope.launch(Dispatchers.IO) {

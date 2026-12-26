@@ -1,6 +1,16 @@
 package com.trackferry.tv
 
+import android.graphics.Bitmap
 import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.resetMain
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSpec
@@ -29,8 +39,18 @@ class CarCacheTest {
     private var type = "audio/mpeg"
     private var wrongRange = false
     private val rates = mutableListOf<Int>()
+    private val extras = mutableListOf<String>()
     private val fake = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
+        val path = request.url.encodedPath
+        if (!path.endsWith("/audio")) {
+            extras += path
+            val data = if (path.endsWith("/cover/album")) java.io.ByteArrayOutputStream().apply {
+                Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, this)
+            }.toByteArray() else """{"lyrics":"[00:01]小路","offset_ms":100}""".toByteArray()
+            return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("OK").code(200)
+                .body(data.toResponseBody()).build()
+        }
         val rate = request.url.queryParameter("kbps")?.toInt() ?: 0
         rates.add(rate)
         val start = request.header("Range")?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
@@ -94,6 +114,67 @@ class CarCacheTest {
         CarStore.open(app)
         assertTrue(CarStore.stored(1).isEmpty())
         assertEquals(0L, CarStore.used.value)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun preloadedTrackGetsArtworkAndLyricsBeforeItPlays() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            val songs = listOf(NasTrack(1, "当前", "", "", "", 0), NasTrack(2, "接下来", "", "", "", 0, "album"))
+            player.setMediaItems(songs.map { it.mediaItem(true) })
+            CarStore.writer(2, 320)!!.cache()
+            coroutineScope { CarDriver(player, this).step() }
+            assertEquals(2, extras.size)
+            assertEquals(listOf(320), rates)
+            assertTrue(CarStore.used.value > 100L)
+            CarStore.release()
+            CarStore.open(app)
+            CarNet.lost()
+            val offline = NasConnection(link, fake)
+            assertNotNull(offline.artwork("album", true))
+            assertEquals(100L, offline.lyrics(2).offset)
+            assertTrue(offline.lyrics(2).lines.isNotEmpty())
+            assertTrue(offline.lyrics(1).lines.isEmpty())
+            assertEquals(2, extras.size)
+        } finally {
+            player.release()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun offlineWaitStopsLoadingAndOnlyResumesIfStillWanted() = runTest {
+        val player = ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory {
+            ByteArrayDataSource(ByteArray(100))
+        }).build()
+        val driver = CarDriver(player, this)
+        try {
+            player.setMediaItems((1L..3L).map { NasTrack(it, "歌", "", "", "", 0).mediaItem(true) }, 2, 0)
+            CarNet.lost()
+            player.play()
+            player.prepare()
+            driver.step()
+            assertTrue(CarNet.stuck.value)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            player.pause()
+            CarNet.back()
+            driver.online()
+            assertFalse(player.playWhenReady)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            player.play()
+            player.prepare()
+            CarNet.lost()
+            driver.step()
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            CarNet.back()
+            driver.online()
+            assertEquals(Player.STATE_BUFFERING, player.playbackState)
+            CarStore.writer(1, 320)!!.cache()
+            CarNet.lost()
+            driver.step()
+            assertEquals(0, player.currentMediaItemIndex)
+            assertFalse(CarNet.stuck.value)
+        } finally { driver.stop(); player.release() }
     }
 
     @Test fun aLoginPageCannotInvalidateGoodAudio() {

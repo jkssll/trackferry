@@ -47,7 +47,7 @@ internal fun carOffline(): Boolean {
 internal fun CarOfflineLine(gutter: Dp, action: String, onAction: () -> Unit) {
     val stuck by CarNet.stuck.collectAsState()
     Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        FitText(if (stuck) "现在没网，列表里的歌没存到车机，连上后接着放" else "现在没网，能放存在车机里的歌，连上后自动恢复",
+        FitText(if (stuck) "没网，这些歌没存，连上就接着放" else "现在没网，能放存在车机里的歌，连上后自动恢复",
             Modifier.weight(1f, fill = false), color = Muted, fontSize = 15.sp)
         if (action.isNotEmpty()) TvButton(action, onClick = onAction)
     }
@@ -59,10 +59,17 @@ internal fun CarSongs(nas: NasConnection, player: Player, gutter: Dp, now: () ->
     val songs by CarStore.songs.collectAsState()
     val heard = rememberPlayback(player, withItems = false)
     val first = remember { FocusRequester() }
-    LaunchedEffect(songs.isEmpty()) { withFrameNanos {}; first.take() }
+    val current = mediaRef(heard.mediaId)?.toLongOrNull()
+    val resume = heard.title.isNotBlank() && (heard.playing || songs.any { it.track == current } &&
+        PlaybackService.canResume?.invoke() == true)
+    LaunchedEffect(songs.isEmpty(), resume) { if (resume || songs.isNotEmpty()) { withFrameNanos {}; first.take() } }
     Column(Modifier.fillMaxSize().padding(horizontal = gutter)) {
-        if (heard.title.isNotBlank()) TvButton(if (heard.playing) "正在播放：${heard.title}" else "接着听：${heard.title}", Modifier.hang().focusRequester(first), primary = true) {
-            if (!heard.playing) player.play()
+        if (resume) TvButton(if (heard.playing) "正在播放：${heard.title}" else "接着听：${heard.title}", Modifier.hang().focusRequester(first), primary = true) {
+            if (!heard.playing) {
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                player.play()
+            }
             now()
         }
         Text(if (songs.isEmpty()) "还没有歌存到车机。有网时听过的歌会存下来。" else "存在车机里的歌 · ${songs.size} 首",
@@ -70,7 +77,7 @@ internal fun CarSongs(nas: NasConnection, player: Player, gutter: Dp, now: () ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             keyedItemsIndexed(songs, key = { _, it -> it.track }) { i, copy ->
                 val song = copy.song
-                FerryTile(Modifier.fillMaxWidth().then(if (i == 0 && heard.title.isBlank()) Modifier.focusRequester(first) else Modifier), onClick = { play(songs.map { it.song }, i) }) {
+                FerryTile(Modifier.fillMaxWidth().then(if (i == 0 && !resume) Modifier.focusRequester(first) else Modifier), onClick = { play(songs.map { it.song }, i) }) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         FerryCover(song.album.ifBlank { song.title }, rememberSongArt(nas, song.cover, song.title, song.artist, song.album), Modifier.size(44.dp), radius = 8)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

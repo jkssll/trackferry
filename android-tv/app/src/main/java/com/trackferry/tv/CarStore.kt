@@ -513,9 +513,13 @@ internal object CarStore {
         if (nas.link.token != NasPlayback.connection?.link?.token) return
         val song = copies.values.firstOrNull { it.track == track && it.full && it.key.startsWith("$mine/") }?.song ?: return
         val art = artFile(artName(song)) ?: return
-        if (!art.exists()) nas.carArt(song)?.let { art.keepBytes(it, since) }
+        val missed = try {
+            if (!art.exists()) nas.carArt(song)?.let { art.keepBytes(it, since) }
+            null
+        } catch (e: IOException) { e } // 封面暂时取不到，仍然存歌词
         try { if (generation == since && lyricFile(mine, track)?.exists() == false) nas.lyrics(track) }
         catch (e: TvHttpError) { if (linkState(e) != LinkState.Answered) throw e /* 服务器说没有就是没有 */ }
+        if (missed != null) throw missed
     }
 
     fun picture(name: String, size: Int): Bitmap? {
@@ -532,7 +536,7 @@ internal object CarStore {
         val since = generation
         val file = lyricFile(owner(), track)
         fun kept() = file?.takeIf(File::exists)?.let { orNull { JSONObject(it.readText()) } }
-        if (CarNet.offline.value) kept()?.let { return it }
+        if (CarNet.offline.value) return kept() ?: JSONObject()
         return try {
             fetch().also { if (stored(track).isNotEmpty()) file?.keepBytes(it.toString().toByteArray(), since) }
         } catch (e: IOException) { if (linkState(e) == LinkState.Lost) kept() ?: throw e else throw e }
@@ -549,11 +553,12 @@ internal object CarStore {
 
     /** [refs] 是上次存下的顺序。歌名对得上就用留着的，对不上的只认编号，顺序和首数都不变。 */
     fun queue(refs: JSONArray): List<NasTrack> {
+        val mine = owner()
         val kept = queueFile()?.takeIf(File::exists)?.let { orNull { JSONArray(it.readText()) } }.objects().map { it.song(it.optLong("id")) }.associateBy { it.identity }
         return refs.objects().map { ref ->
             val id = ref.optLong("id")
             val online = ref.optString("online")
-            kept[online.ifBlank { id.toString() }] ?: copies.values.firstOrNull { it.track == id && id > 0 }?.song?.takeIf { it.title.isNotBlank() }
+            kept[online.ifBlank { id.toString() }] ?: copies.values.firstOrNull { it.track == id && id > 0 && it.key.startsWith("$mine/") }?.song?.takeIf { it.title.isNotBlank() }
                 ?: NasTrack(id, ref.optString("title").ifBlank { "没存下歌名的歌" }, ref.optString("artist"), "", "", 0, online = online)
         }
     }

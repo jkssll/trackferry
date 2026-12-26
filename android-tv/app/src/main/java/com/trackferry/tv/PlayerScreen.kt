@@ -283,7 +283,11 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     // 车机没网时说一次，不反复弹
     val offline = carOffline()
     val stuck by CarNet.stuck.collectAsState()
-    LaunchedEffect(offline, stuck) { if (offline) notice = if (stuck) "没网，列表里的歌没存到车机，连上后接着放" else "现在没网，先放存在车机里的歌" }
+    val waiting = offline && stuck && playback.wantsPlay
+    LaunchedEffect(offline, stuck) {
+        val hint = "现在没网，先放存在车机里的歌"
+        if (offline && !stuck) notice = hint else if (notice == hint) notice = ""
+    }
     // 收藏：曲库的歌和在线歌都行，在线歌和网页的红心同一份
     fun saveFavorite() {
         if (nas == null || nasKey == null || writing) return
@@ -409,7 +413,15 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     var offset by remember(nasKey, nas) { mutableLongStateOf(remoteWords?.offset ?: 0L) }
     var saved by remember(nasKey, nas) { mutableLongStateOf(offset) }
     var edited by remember(nasKey, nas) { mutableStateOf(false) }
-    LaunchedEffect(nasKey, nas) {
+    LaunchedEffect(nasKey, nas, offline) {
+        if (offline) {
+            loadingLyrics = false
+            if (nasTrack != null && nas != null && !edited && remoteWords == null) {
+                val localWords = withContext(Dispatchers.IO) { orNull { nas.lyrics(nasTrack) } }
+                if (localWords != null && !edited) { remoteWords = localWords; offset = localWords.offset; saved = offset }
+            }
+            return@LaunchedEffect
+        }
         if (nasKey == null || nas == null) { loadingLyrics = false; return@LaunchedEffect }
         // 命中缓存时先显示，再同步网页端的修改。迟到的读取不能覆盖用户刚选的歌词或偏移。
         // Asked again after a failure, as a slow server or platform may answer the next time.
@@ -500,6 +512,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
     val seek: (Long) -> Unit = { target -> if (playback.seekable) player.seekTo(target.coerceIn(0, playback.duration.coerceAtLeast(0))) }
     val status = when {
+        waiting -> "没网，这些歌没存，连上就接着放"
         playback.failed -> "播放失败，可以重试"
         playback.state == Player.STATE_BUFFERING -> "正在缓冲"
         playback.playing -> "正在播放"
@@ -630,7 +643,12 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         if (panel == PlayerPanel.Queue) {
                             Text("播放队列", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                             Text("${playback.items.size} 首", Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
-                            QueuePanel(playback, player.modeName(), nas, nowFocus) { i -> player.seekToDefaultPosition(i); player.play(); close() }
+                            QueuePanel(playback, player.modeName(), nas, nowFocus) { i ->
+                                player.seekToDefaultPosition(i)
+                                if (car != null && player.playbackState == Player.STATE_IDLE) player.prepare()
+                                player.play()
+                                close()
+                            }
                         } else {
                             // 歌名一行，歌手、专辑和音质一行，其余都给歌词。
                             FitText(playback.title.ifBlank { "等待播放" }, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink, fontFamily = FontFamily.SansSerif,
@@ -695,7 +713,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                             layout(p.width, 0) { p.place(0, (p.height * -.72f).toInt() - (if (short) 10.dp else 14.dp).roundToPx()) }
                         }
                         .graphicsLayer { alpha = heard.value }, playback.playing, tone = lerp(Accent, tone, .3f))
-                    val buffering = playback.state == Player.STATE_BUFFERING
+                    val buffering = !waiting && playback.state == Player.STATE_BUFFERING
                     FishSeekBar(position, playback.duration, playback.seekable,
                         Modifier.fillMaxWidth().then(if (low) Modifier.height(TouchMin) else Modifier).focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)
                 }
@@ -707,7 +725,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         "order" -> TvGlyph.Order
                         else -> TvGlyph.Repeat
                     }
-                    val buffering = playback.state == Player.STATE_BUFFERING
+                    val buffering = !waiting && playback.state == Player.STATE_BUFFERING
                     val canPrev = playback.items.isNotEmpty() || !playback.mediaId.isNullOrBlank()
                     val canNext = playback.items.size > 1 || player.hasNextMediaItem()
                     val modeBtnSize = if (short) 34.dp else 38.dp
@@ -728,6 +746,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         GlyphButton(if (playback.wantsPlay && playback.state != Player.STATE_ENDED) "暂停" else "播放", if (playback.wantsPlay && playback.state != Player.STATE_ENDED) TvGlyph.Pause else TvGlyph.Play,
                             Modifier.focusRequester(playFocus).focusProperties { if (playback.seekable) up = seekFocus }.liquidHalo(buffering), size = playBtnSize, main = true) {
                             when {
+                                waiting -> player.pause()
                                 playback.failed || playback.state == Player.STATE_IDLE -> { player.prepare(); player.play() }
                                 playback.state == Player.STATE_ENDED -> { player.seekToDefaultPosition(0); player.play() }
                                 playback.wantsPlay -> player.pause()
@@ -741,7 +760,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 }
             }
         }
-        if (notice.isNotBlank() || playback.failed) {
+        if (notice.isNotBlank() || playback.failed || waiting) {
             val toastShape = RoundedCornerShape(12.dp)
             Text(
                 notice.ifBlank { status },

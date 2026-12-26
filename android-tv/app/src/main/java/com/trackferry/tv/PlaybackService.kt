@@ -35,6 +35,8 @@ class PlaybackService : MediaSessionService() {
         /** 正在放的曲库歌，清空车机里的歌时先留着它。 */
         internal var playingTrack: (() -> Long?)? = null
             private set
+        internal var canResume: (() -> Boolean)? = null
+            private set
         internal var switchServer: (() -> Unit)? = null
             private set
     }
@@ -75,6 +77,7 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player).setCallback(Controls()).build()
         switchServer = { remote?.switchServer() }
         stopPlayback = { player.pause(); player.stop() }
+        canResume = { CarStore.playable(player.currentMediaItem?.localConfiguration?.uri) }
         playingTrack = { player.currentMediaItem?.identity?.toLongOrNull() }
         playCatalog = { tracks, index, goesOn, listening, position ->
             val nas = NasPlayback.connection
@@ -172,6 +175,7 @@ class PlaybackService : MediaSessionService() {
         switchServer = null
         stopPlayback = null
         playingTrack = null
+        canResume = null
         drift?.cancel()
         remote?.close()
         scope.cancel()
