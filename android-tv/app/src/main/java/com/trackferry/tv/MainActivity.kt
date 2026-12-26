@@ -21,9 +21,12 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.Player
@@ -149,12 +152,17 @@ class MainActivity : ComponentActivity() {
                     restoringPair = false
                 }
             }
+            LaunchedEffect(Unit) {
+                // 车机断网后又连上：开机时没取成的名字、图标和另一个地址补上
+                CarNet.offline.drop(1).collect { off -> if (!off && CarMode.on.value) NasPlayback.connection?.let(::catchUp) }
+            }
             LaunchedEffect(Unit) { NasPlayback.remoteSelection.collect { if (it != null && nas != null && NasPlayback.visible) { page = Page.Player; NasPlayback.remoteSelection.value = null } } }
             LaunchedEffect(Unit) {
                 if (kept != null) return@LaunchedEffect
                 saved = withContext(Dispatchers.IO) { credentials.load() }
                 val previous = saved
                 if (previous != null) {
+                    if (CarMode.on.value) { startInCar(previous); return@LaunchedEffect }
                     // 先试在家地址（局域网直连），不通再试在外地址（系统证书校验），均核对服务端指纹 pin。
                     val ordered = listOfNotNull(previous.server, previous.alternate).sortedBy { if (it.web) 1 else 0 }
                     var matched: TvLink? = null
@@ -190,6 +198,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         mv.show?.wake()
         NasPlayback.visible = true
+        if (CarMode.on.value) CarNet.knock()
         nas?.let { current -> lifecycleScope.launch(Dispatchers.IO) { TvBrand.sync(current, applicationContext) } }
         if (nas != null && NasPlayback.remoteSelection.value != null) { page = Page.Player; NasPlayback.remoteSelection.value = null }
         connect()
@@ -244,6 +253,33 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    /**
+     * 车机上打开：两个地址都连不上也照样进曲库，放存在本机的歌，TvRemote 会一直试着连。
+     * 只有服务器明确不认这份配对时才和电视一样去配对页。
+     * 两个地址同时试，在家的先等一秒半；一共最多等六秒，免得在地库里一直转圈。
+     */
+    private suspend fun startInCar(previous: TvLink) {
+        val ordered = listOfNotNull(previous.server, previous.alternate).sortedBy { if (it.web) 1 else 0 }
+        val tries = ordered.map { cand ->
+            lifecycleScope.async(Dispatchers.IO) { runCatching { TvClient.probe(cand.address, previous.server.pin, cand.web) } }
+        }
+        val answers = arrayOfNulls<Result<Server>>(tries.size)
+        val matched = withTimeoutOrNull(6_000) {
+            if (tries.size > 1) withTimeoutOrNull(1_500) { answers[0] = tries[0].await() }
+            for (i in tries.indices.sortedBy { if (answers[0] == null && it == 0) 1 else 0 }) {
+                val got = tries[i].await().also { answers[i] = it }
+                got.getOrNull()?.let { server -> return@withTimeoutOrNull previous.copy(server = server, alternate = ordered.firstOrNull { it.address != ordered[i].address }) }
+            }
+            null
+        }
+        tries.forEach { it.cancel() }
+        when {
+            matched != null -> useLink(matched)
+            answers.any { a -> a?.exceptionOrNull()?.let(::linkState) == LinkState.Rejected } -> page = Page.Setup
+            else -> { CarNet.lost(); useLink(previous) }
+        }
+    }
+
     private fun paired(new: TvLink) {
         // 重新配对同一台服务器时，音质照旧，另一条已经信任的线路也留着
         pairAt = null
@@ -268,6 +304,10 @@ class MainActivity : ComponentActivity() {
         nas = current
         NasPlayback.connection = current
         page = Page.Library
+        catchUp(current)
+    }
+
+    private fun catchUp(current: NasConnection) {
         // 服务器的名字和角标先拉一次：直接进搜索、播放页时来源图标和名字就是对的
         lifecycleScope.launch(Dispatchers.IO) {
             current.sourceLabels()
@@ -298,6 +338,7 @@ class MainActivity : ComponentActivity() {
         MvIndex.clear()
         controller?.let { it.stop(); it.clearMediaItems() }
         credentials.clear()
+        if (CarMode.on.value) lifecycleScope.launch(Dispatchers.IO) { CarStore.wipe() }
         saved = null
         nas = null
         browse = TvBrowseState()

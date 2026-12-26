@@ -215,12 +215,25 @@ internal fun TvLibraryScreen(
         if (kind == Discover.Albums) state.albumTurn++ else state.artistTurn++
         playList(next, kind.name)
     }
+    // 车机没网：上面一行字说明，首页改列存在本机的歌；连上后自己恢复
+    val offline = carOffline()
+    var savedSongs by remember { mutableStateOf(false) }
+    val onSavedSongs = offline && atHome && (savedSongs || state.shelf == null)
+    val wasOffline = remember { booleanArrayOf(offline) }
+    LaunchedEffect(offline) {
+        if (offline == wasOffline[0]) return@LaunchedEffect
+        wasOffline[0] = offline
+        error = ""
+        savedSongs = false
+        if (!offline && (state.shelf == null || selected != null && state.tracks == null)) refresh++
+    }
     val batch = state.batch
     val revision = state.listRevision
     LaunchedEffect(nas, selected, section, refresh, batch, revision) {
         error = ""
         busy = false
         if (if (selected != null) state.tracks != null else state.shelf != null && state.shelfBatch == batch && state.loadedListRevision == revision) return@LaunchedEffect
+        if (selected == null && CarMode.on.value && CarNet.offline.value) return@LaunchedEffect
         busy = true
         try {
             if (selected != null) {
@@ -273,6 +286,7 @@ internal fun TvLibraryScreen(
                 }
                 StageClock()
             }
+            if (offline) CarOfflineLine(gutter, if (!atHome || state.shelf == null) "" else if (savedSongs) "回首页" else "看存下的歌") { savedSongs = !savedSongs }
             if (error.isNotBlank()) {
                 Row(Modifier.padding(horizontal = gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(error, color = Accent, fontSize = 15.sp)
@@ -303,6 +317,7 @@ internal fun TvLibraryScreen(
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
+                    onSavedSongs -> CarSongs(nas, player, gutter, now) { list, i -> play(list, i) }
                     section == TvSection.Mine -> TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect)
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,

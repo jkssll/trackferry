@@ -1,0 +1,349 @@
+package com.trackferry.tv
+
+import android.app.ActivityManager
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.SystemClock
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+
+/* 车机的弱网和断网。只在车机模式打开时用。 */
+
+/** 连不上服务器是哪一种：没网、配对被拒，还是服务器答了话但这件事没成。 */
+internal enum class LinkState { Lost, Rejected, Answered }
+internal fun linkState(e: Throwable): LinkState = when {
+    e !is TvHttpError -> LinkState.Lost
+    e.status == 401 -> LinkState.Rejected
+    e.status in 502..504 -> LinkState.Lost // 反代还在，家里的服务器够不着
+    else -> LinkState.Answered
+}
+
+/** 第几次重试前等多久：1、2、4、8、15、30 秒。 */
+internal fun retryDelay(times: Int, longest: Long = 30_000): Long =
+    minOf(longest, longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 30_000)[(times - 1).coerceIn(0, 5)])
+
+/** 信号差时低一档；原文件降到 320k，128k 不再降。 */
+internal fun lowerRate(kbps: Int): Int = when (kbps) { 0 -> 320; 320 -> 192; else -> 128 }
+
+/** 没网时跳到哪一首：先往 [step] 的方向找存过的，循环时绕回来找。没有就是 -1，停在原处等。 */
+internal fun nextStored(count: Int, on: Int, step: Int, wrap: Boolean, stored: (Int) -> Boolean): Int {
+    var i = on
+    repeat(count - 1) {
+        i += step
+        if (i !in 0 until count) { if (!wrap) return -1; i = i.mod(count) }
+        if (stored(i)) return i
+    }
+    return -1
+}
+
+/** 没网又放不出来时，等多久才跳：还没开始的马上跳，放到一半的多等一会儿，说不定就通了。 */
+internal fun skipAfter(position: Long): Long = if (position < 1_000) 0 else 20_000
+
+/** 信号好坏。卡过一次、连着两次太慢或一分钟内断两次算差；安稳两分钟又够快才算好。 */
+internal class CarSignal {
+    var weak = false
+        private set
+    private var badAt = 0L
+    private var brokeAt = -1L
+    private var slow = 0
+    private var fast = 0
+
+    @Synchronized fun bad(now: Long) { weak = true; badAt = now; slow = 0; fast = 0 }
+    @Synchronized fun broke(now: Long) {
+        if (brokeAt >= 0 && now - brokeAt < 60_000) bad(now)
+        brokeAt = now
+    }
+    /** [speed] 是量到的千比特每秒，[ceiling] 是用户选的音质。 */
+    @Synchronized fun speed(speed: Int, ceiling: Int, now: Long) {
+        val need = if (ceiling == 0) 1_000 else ceiling
+        when {
+            speed < need * 1.3 -> { fast = 0; if (++slow >= 2) bad(now) }
+            speed > need * 2.5 -> { slow = 0; fast++ }
+            else -> { slow = 0; fast = 0 }
+        }
+    }
+    /** 一直没取流就量不到快慢，安稳十分钟也算好了。 */
+    @Synchronized fun settle(now: Long) {
+        if (weak && (now - badAt >= 120_000 && fast >= 3 || now - badAt >= 600_000)) weak = false
+    }
+    @Synchronized fun reset() { weak = false; brokeAt = -1; slow = 0; fast = 0 }
+}
+
+internal object CarNet {
+    private val out = MutableStateFlow(false)
+    private val poor = MutableStateFlow(false)
+    private val waiting = MutableStateFlow(false)
+    /** 在家、在外两个地址都够不着。 */
+    val offline: StateFlow<Boolean> = out
+    val weak: StateFlow<Boolean> = poor
+    /** 没网，列表里也没有存过的歌可放。 */
+    val stuck: StateFlow<Boolean> = waiting
+    private val signal = CarSignal()
+    private val bell = Channel<Unit>(Channel.CONFLATED)
+    private fun now() = SystemClock.elapsedRealtime()
+
+    fun lost() { out.value = true }
+    fun back() { out.value = false; waiting.value = false }
+    fun stuck(on: Boolean) { waiting.value = on }
+    /** 系统说网络来了，或回到应用：不等了，马上再试。 */
+    fun knock() { bell.trySend(Unit) }
+    suspend fun rest(ms: Long) { withTimeoutOrNull(ms) { bell.receive() } }
+
+    fun stalled() { signal.bad(now()); poor.value = signal.weak }
+    fun broke() { signal.broke(now()); poor.value = signal.weak }
+    fun speed(kbps: Int) {
+        val link = NasPlayback.connection?.link ?: return
+        signal.speed(kbps, link.activeKbps, now())
+        poor.value = signal.weak
+    }
+    fun settle() { signal.settle(now()); poor.value = signal.weak }
+    fun steady() { signal.reset(); poor.value = false }
+    fun reset() { steady(); back() }
+}
+
+/** 接下来的歌按多少取。用户选的是上限，只有车机在外面、信号差时低一档。 */
+internal fun TvLink.kbpsNow(): Int = kbpsFor(CarMode.on.value, CarNet.weak.value)
+internal fun TvLink.kbpsFor(car: Boolean, weak: Boolean): Int = if (car && weak && server.web) lowerRate(activeKbps) else activeKbps
+
+/** 取流断了一直接着试，从断的地方续；文件不对、服务器明说不行的不硬试。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class CarRetry : DefaultLoadErrorHandlingPolicy() {
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+        if (CarMode.on.value) Int.MAX_VALUE else super.getMinimumLoadableRetryCount(dataType)
+
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (!CarMode.on.value) return super.getRetryDelayMsFor(info)
+        val e = info.exception
+        val few = { if (info.errorCount > 3) C.TIME_UNSET else super.getRetryDelayMsFor(info) }
+        return when {
+            e is SongChanged || e is HttpDataSource.InvalidContentTypeException -> C.TIME_UNSET
+            e is HttpDataSource.InvalidResponseCodeException -> if (e.responseCode >= 500 || e.responseCode == 408 || e.responseCode == 429) few() else C.TIME_UNSET
+            e is HttpDataSource.HttpDataSourceException || e.javaClass == IOException::class.java -> { CarNet.broke(); retryDelay(info.errorCount, 15_000) }
+            else -> few()
+        }
+    }
+}
+
+/** 缓冲最多占多少内存：内存小的车机少一些。 */
+internal fun bufferBytes(memoryMb: Int, small: Boolean): Int = (if (small) 8 else (memoryMb / 8).coerceIn(12, 40)) shl 20
+
+/** 一到三分钟的缓冲；卡过以后多攒一点再放，免得一顿一顿。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun carLoadControl(context: Context): DefaultLoadControl {
+    val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    return DefaultLoadControl.Builder().setBufferDurationsMs(60_000, 180_000, 2_500, 6_000)
+        .setTargetBufferBytes(bufferBytes(memory.memoryClass, memory.isLowRamDevice)).build()
+}
+
+private const val AHEAD = 3
+
+/** 提前存后面哪几首。 */
+internal fun aheadOf(count: Int, on: Int, repeat: Int): List<Int> = when (repeat) {
+    Player.REPEAT_MODE_ONE -> emptyList()
+    Player.REPEAT_MODE_ALL -> (1..minOf(AHEAD, count - 1)).map { (on + it) % count }
+    else -> (on + 1..minOf(on + AHEAD, count - 1)).toList()
+}
+
+private val MediaItem.libraryTrack: Long? get() = identity?.toLongOrNull()
+private val MediaItem.address get() = localConfiguration?.uri
+internal fun MediaItem.song(): NasTrack? {
+    val ref = identity ?: return null
+    val id = ref.toLongOrNull()
+    val more = mediaMetadata.extras
+    return NasTrack(id ?: 0, mediaMetadata.title?.toString().orEmpty(), mediaMetadata.artist?.toString().orEmpty(), mediaMetadata.albumTitle?.toString().orEmpty(), "", 0,
+        more?.getString("cover").orEmpty(), if (id == null) ref else "", more?.getString("source").orEmpty(), origin = more?.getString("origin").orEmpty(), byName = more?.getBoolean("by_name") == true)
+}
+
+/** 车机模式打开期间一直跑，协程取消就停：存歌、没网跳歌、弱网降音质。都在主线程上看播放器，读写盘和取流另开。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope {
+    val driver = CarDriver(player, this)
+    val net = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val watch = object : ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) = CarNet.knock() }
+    val watched = net != null && android.os.Build.VERSION.SDK_INT >= 24 && runCatching { net.registerDefaultNetworkCallback(watch) }.isSuccess
+    try {
+        withContext(Dispatchers.IO) { CarStore.open(context) }
+        player.addListener(driver)
+        launch { CarNet.weak.drop(1).collect { player.refreshRates() } }
+        launch { CarNet.offline.drop(1).collect { if (!it) driver.online() } }
+        launch { CarMode.keep.drop(1).collect { val on = driver.track; withContext(Dispatchers.IO) { CarStore.open(context); CarStore.tidy(on) } } }
+        while (true) { driver.step(); delay(1_000) }
+    } finally {
+        if (watched) runCatching { net?.unregisterNetworkCallback(watch) }
+        player.removeListener(driver)
+        driver.stop()
+        CarNet.reset()
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class CarDriver(private val player: ExoPlayer, private val scope: CoroutineScope) : Player.Listener {
+    private var stalledAt = 0L
+    private var restartedAt = 0L
+    private var direction = 1
+    private var ready = false       // 刚才缓冲是够的，这时再等才算卡
+    private var searchedAt = 0L
+    private var soughtAt = 0L
+    private var fixes = 0
+    private var last = ""
+    private var link: TvLink? = null
+    private var writer: CacheWriter? = null
+    private var job: Job? = null
+    private var busy = 0
+    private val rested = HashMap<Long, Pair<Int, Long>>() // 没存成的：第几次、什么时候再试
+    private fun now() = SystemClock.elapsedRealtime()
+    val track: Long? get() = player.currentMediaItem?.libraryTrack
+
+    override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK) soughtAt = now()
+        direction = if (reason == Player.DISCONTINUITY_REASON_SEEK && new.mediaItemIndex == old.mediaItemIndex - 1) -1 else 1
+    }
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { fixes = 0 }
+    override fun onPlaybackStateChanged(state: Int) {
+        val before = ready
+        ready = state == Player.STATE_READY
+        if (state != Player.STATE_BUFFERING) return
+        rest() // 正在放的先要带宽
+        if (before && player.playWhenReady && player.currentPosition > 1_000 && now() - soughtAt > 3_000) CarNet.stalled()
+    }
+    override fun onPlayerError(error: PlaybackException) {
+        val address = player.currentMediaItem?.takeIf { it.libraryTrack != null }?.address ?: return
+        val changed = generateSequence(error.cause) { it.cause }.any { it is SongChanged }
+        val broken = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED || error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+        if (!changed && !broken || fixes++ >= 2) return
+        scope.launch {
+            // 存下的这份解不开：删掉再取一次。本来就是从网络放的，再取也一样，不试
+            val again = changed || withContext(Dispatchers.IO) { CarStore.spoil(address) }
+            if (again && player.playerError === error) player.prepare()
+        }
+    }
+
+    fun online() {
+        rested.clear()
+        if (player.playWhenReady && waiting()) restart()
+    }
+
+    /** 在等数据，或者因为取不到而停了。 */
+    private fun waiting() = player.playbackState == Player.STATE_BUFFERING || player.playerError?.errorCode in 2_000..2_999
+
+    private fun restart() {
+        restartedAt = now()
+        if (player.currentPosition < 1_000) CarStore.unpin(player.currentMediaItem?.address)
+        player.stop()
+        player.prepare()
+    }
+
+    fun step() {
+        CarNet.settle()
+        val nas = NasPlayback.connection
+        nas?.link?.let { l ->
+            val before = link
+            link = l
+            if (before != null && before.server.web != l.server.web) CarNet.steady()
+            if (before?.token != l.token || before.server.pin != l.server.pin) tidy()
+        }
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId != last) {
+            last = item.mediaId
+            CarStore.pinOnly(near().map { player.getMediaItemAt(it).address })
+            tidy()
+            track?.let { id -> scope.launch(Dispatchers.IO) { CarStore.touch(id) } }
+        }
+        jump(item)
+        if (nas != null) store(nas)
+    }
+
+    private fun tidy() { val on = track; scope.launch(Dispatchers.IO) { CarStore.tidy(on) } }
+
+    /** 没网时放不出来：存过的重开一次用本机那份，没存过的跳到下一首存过的。 */
+    private fun jump(item: MediaItem) {
+        val stalled = item.identity != null && player.playWhenReady && waiting()
+        if (!CarNet.offline.value || !stalled) { stalledAt = 0; CarNet.stuck(false); return }
+        if (stalledAt == 0L) stalledAt = now()
+        if (player.currentPosition < 1_000) CarStore.unpin(item.address)
+        if (CarStore.playable(item.address)) {
+            CarNet.stuck(false)
+            if (now() - stalledAt >= 1_500 && now() - restartedAt > 10_000) restart()
+            return
+        }
+        if (now() - stalledAt < skipAfter(player.currentPosition)) return
+        if (CarNet.stuck.value && now() - searchedAt < 5_000) return
+        searchedAt = now()
+        val have = CarStore.tracks()
+        fun find(step: Int) = nextStored(player.mediaItemCount, player.currentMediaItemIndex, step, player.repeatMode != Player.REPEAT_MODE_OFF) { player.getMediaItemAt(it).libraryTrack in have }
+        val to = find(direction).takeIf { it >= 0 || direction > 0 } ?: find(1)
+        CarNet.stuck(to < 0)
+        if (to < 0) return
+        stalledAt = 0
+        player.seekToDefaultPosition(to)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+    }
+
+    private fun near() = listOf(player.currentMediaItemIndex) + aheadOf(player.mediaItemCount, player.currentMediaItemIndex, player.repeatMode)
+
+    /** 当前这首缓冲够了才动：先补齐它，再存后面几首。 */
+    private fun store(nas: NasConnection) {
+        val items = near().map(player::getMediaItemAt).filter { it.libraryTrack != null }.distinctBy { it.libraryTrack }
+        CarStore.keep = items.mapNotNullTo(HashSet()) { it.libraryTrack }
+        items.forEach { it.song()?.let(CarStore::describe) }
+        busy = if (player.isLoading) busy + 1 else 0
+        if (job?.isActive == true) { if (busy >= 3 || CarNet.offline.value || !player.playWhenReady) rest(); return }
+        if (busy > 0 || CarNet.offline.value || !player.isPlaying || CarMode.keep.value == CarKeep.Off) return
+        val at = now()
+        val next = items.firstOrNull { item ->
+            val id = item.libraryTrack ?: return@firstOrNull false
+            !CarStore.leaving(id) && (id !in dressed || CarStore.stored(id).isEmpty()) && (rested[id]?.second ?: 0) <= at
+        } ?: return
+        val id = next.libraryTrack ?: return
+        val want = next.address?.getQueryParameter("kbps")?.toIntOrNull() ?: 0
+        val copy = pickCopy(want, CarStore.stored(id), offline = false)
+        val fetch = if (copy in CarStore.stored(id)) null else CarStore.writer(id, copy) ?: return
+        writer = fetch
+        job = scope.launch(Dispatchers.IO) {
+            val failed = try {
+                if (fetch != null) fetch.cache() else CarStore.check(id)
+                CarStore.dress(nas, id)
+                null
+            } catch (e: Exception) { e }
+            withContext(Dispatchers.Main) {
+                if (failed == null) {
+                    rested.remove(id)
+                    if (dressed.size > 500) dressed.clear()
+                    dressed += id
+                    if (id != track && CarStore.leaving(id)) tidy()
+                } else {
+                    val times = (rested[id]?.first ?: 0) + 1
+                    val full = generateSequence<Throwable>(failed) { it.cause }.any { it is NoRoom }
+                    rested[id] = times to now() + if (full) 600_000L else retryDelay(times) * 2
+                }
+            }
+        }
+    }
+    private val dressed = HashSet<Long>() // 这次已经存齐、封面歌词也取过的
+
+    private fun rest() { writer?.cancel(); writer = null; job?.cancel(); job = null }
+    fun stop() = rest()
+}

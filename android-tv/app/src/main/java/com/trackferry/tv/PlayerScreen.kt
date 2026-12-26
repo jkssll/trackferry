@@ -280,6 +280,10 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         catch (_: Exception) { /* a press can retry once the library is back */ }
     }
     LaunchedEffect(notice) { if (notice.isNotEmpty()) { delay(3800); notice = "" } }
+    // 车机没网时说一次，不反复弹
+    val offline = carOffline()
+    val stuck by CarNet.stuck.collectAsState()
+    LaunchedEffect(offline, stuck) { if (offline) notice = if (stuck) "没网，列表里的歌没存到车机，连上后接着放" else "现在没网，先放存在车机里的歌" }
     // 收藏：曲库的歌和在线歌都行，在线歌和网页的红心同一份
     fun saveFavorite() {
         if (nas == null || nasKey == null || writing) return

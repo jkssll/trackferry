@@ -16,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.media3.common.util.UnstableApi
@@ -31,6 +32,12 @@ class PlaybackService : MediaSessionService() {
             private set
         internal var stopPlayback: (() -> Unit)? = null
             private set
+        /** 正在放的曲库歌，清空车机里的歌时先留着它。 */
+        internal var playingTrack: (() -> Long?)? = null
+            private set
+        /** 播放器建的时候接上了车机的存歌和重试。刚在「电视」上打开车机模式时还没有，下次打开应用才有。 */
+        internal var carReady = false
+            private set
     }
 
     private var session: MediaSession? = null
@@ -42,8 +49,19 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val sources = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(NasPlayback.calls))
         SoundSettings.load(this)
+        CarMode.load(this) // 可能由系统的媒体键先叫起来，那时界面还没读过
+        carReady = CarMode.offered.value
         val player = ExoPlayer.Builder(this, SoundRenderers(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(sources))
+            .apply {
+                val media = DefaultMediaSourceFactory(this@PlaybackService)
+                if (carReady) {
+                    // 能开车机模式的设备：每首歌开始取的时候看开关，关着就还是 sources
+                    media.setDataSourceFactory { sources.createDataSource().let { if (CarMode.on.value) CarStore.Source(it) else it } }
+                    media.setLoadErrorHandlingPolicy(CarRetry())
+                } else media.setDataSourceFactory(sources)
+                setMediaSourceFactory(media)
+                if (CarMode.on.value) setLoadControl(carLoadControl(this@PlaybackService))
+            }
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -59,6 +77,13 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         })
+        scope.launch {
+            var drove = false
+            CarMode.on.collectLatest { on ->
+                if (on && carReady) { drove = true; drive(applicationContext, player) }
+                else if (!on && drove) withContext(Dispatchers.IO) { CarStore.wipe() }
+            }
+        }
         remote = TvRemote(applicationContext, player, scope) { automatic ->
             drift?.cancel()
             val nas = NasPlayback.connection
@@ -69,6 +94,7 @@ class PlaybackService : MediaSessionService() {
         }.also { it.begin() }
         session = MediaSession.Builder(this, player).setCallback(Controls()).build()
         stopPlayback = { player.pause(); player.stop() }
+        playingTrack = { player.currentMediaItem?.identity?.toLongOrNull() }
         playCatalog = { tracks, index, goesOn, listening, position ->
             val nas = NasPlayback.connection
             if (nas == null || tracks.size > MAX_QUEUE || index !in tracks.indices) false
@@ -110,6 +136,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         playCatalog = null
         stopPlayback = null
+        playingTrack = null
         drift?.cancel()
         remote?.close()
         scope.cancel()

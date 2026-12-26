@@ -620,6 +620,7 @@ private fun CarPane(on: Boolean, size: CarSize, short: Boolean, focus: FocusRequ
         CarSize.entries.forEach { s -> OptionRow(s.label, s.note, s == size, short) { CarMode.choose(context, s) } }
         Text("屏幕放不下时会自动收小一些。", Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
     }
+    if (on) Column { CarKeepSettings(short) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) } }
 }
 
 /* ==================== 5. 应用更新 ==================== */
