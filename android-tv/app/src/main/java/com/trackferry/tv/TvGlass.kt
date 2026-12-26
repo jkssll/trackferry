@@ -50,6 +50,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -57,6 +58,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -64,10 +66,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -156,8 +161,10 @@ internal val StageVoid = Color(0xFF0B0B0E)
 internal enum class Glass(val opacity: Float, private val inCar: Float) {
     /** 弹窗和提示条：底下可能有字，不能和自己的字叠在一起。 */
     Sheet(.94f, .96f),
-    /** 胶囊和热评气泡：底下的内容隐约透出来。 */
-    Thin(.84f, .90f);
+    /** 热评气泡：底下的封面隐约透出来。 */
+    Thin(.84f, .90f),
+    /** 底部胶囊：底下只有页面的光，见 [dockClear]，所以能透得多。 */
+    Dock(.55f, .70f);
 
     /** 白天车里反光强，车机上实一点。 */
     fun opacity(car: Boolean): Float = if (car) inCar else opacity
@@ -166,9 +173,10 @@ internal enum class Glass(val opacity: Float, private val inCar: Float) {
 /** 弹窗后面的页面压暗多少，只为分清前后。 */
 internal fun scrimOpacity(car: Boolean): Float = if (car) .58f else .45f
 
-/** 胶囊那一条，列表压暗多少；往上渐渐没有。 */
-internal const val DOCK_FADE = .58f
-private val DockReach = 36.dp
+/** 胶囊上下的留白；列表淡到胶囊上沿正好没有，这一段渐隐多高；停住的那行要离胶囊那一条多远才不被淡到。 */
+internal val DockEdge = 8.dp
+internal val DockFade = 28.dp
+internal val DockRest = 18.dp
 
 /**
  * 揉开的页面和半透明底各自最亮到多少（相对亮度）。左边要给焦点行的柔光留余地，收得暗；
@@ -297,15 +305,24 @@ internal fun Modifier.glass(shape: Shape, kind: Glass = Glass.Sheet): Modifier {
     }
 }
 
-/** 胶囊后面，列表往下渐渐沉进页面的光里。画到自己上面 [DockReach] 那么远，[top] 起是胶囊。 */
-internal fun Modifier.dockFade(top: Dp): Modifier = drawWithCache {
-    val from = -DockReach.toPx()
-    val tint = glassTint(PageLight.wash.value)
-    val fade = Brush.verticalGradient(
-        0f to tint.copy(alpha = 0f), (top.toPx() - from) / (size.height - from) to tint.copy(alpha = DOCK_FADE), 1f to tint.copy(alpha = DOCK_FADE + .12f),
-        startY = from, endY = size.height,
-    )
-    onDrawBehind { drawRect(fade, Offset(0f, from), Size(size.width, size.height - from)) }
+/**
+ * 套在页面内容外面：内容到胶囊上沿就淡完，再往下什么都不画，胶囊里外露出的就是页面背景本身。
+ * 只有淡出的那一窄条开离屏图层；别处照常画，滚动时不多花。没有胶囊时和原来一样。
+ */
+internal fun Modifier.dockClear(dock: DockRoom): Modifier = drawWithContent {
+    if (dock.px == 0) { drawContent(); return@drawWithContent }
+    val end = size.height - dock.px + DockEdge.toPx()
+    val start = end - DockFade.toPx()
+    val far = 1e5f // 只裁下边，别处的光照样能伸出去
+    clipRect(-far, -far, size.width + far, start) { this@drawWithContent.drawContent() }
+    val band = Rect(0f, start, size.width, end)
+    drawIntoCanvas { it.saveLayer(band, Paint()) }
+    clipRect(band.left, band.top, band.right, band.bottom) {
+        this@drawWithContent.drawContent()
+        drawRect(Brush.verticalGradient(0f to Color.Black, .35f to Color.Black.copy(alpha = .62f), .7f to Color.Black.copy(alpha = .16f), 1f to Color.Transparent, startY = start, endY = end),
+            band.topLeft, band.size, blendMode = BlendMode.DstIn)
+    }
+    drawIntoCanvas { it.restore() }
 }
 
 /** 和页面一起出现的浮层淡入；简化动效时直接到位。 */
@@ -314,7 +331,7 @@ internal fun Modifier.glassAppear(): Modifier {
     val full = LocalGlassEffects.current
     val shown = remember { Animatable(if (full) 0f else 1f) }
     LaunchedEffect(Unit) { shown.animateTo(1f, tween(GLASS_MS, easing = Settle)) }
-    return graphicsLayer { alpha = shown.value; compositingStrategy = CompositingStrategy.ModulateAlpha } // 不另开图层，伸到上面的渐隐才不会被裁掉
+    return graphicsLayer { alpha = shown.value; compositingStrategy = CompositingStrategy.ModulateAlpha } // 不另开图层
 }
 
 /** 会自己收起的提示条，淡入淡出。 */
@@ -333,6 +350,12 @@ internal fun GlassTip(text: String, modifier: Modifier) {
 /** 底部胶囊占的高度。列表铺到屏幕底，靠它让最后一行停在胶囊上面。只在布局时读取，不引起重组。 */
 internal class DockRoom {
     var px by mutableIntStateOf(0)
+    /** 列表里停住的行要让出的高度，比胶囊那一条多出渐隐的一段。 */
+    var rest by mutableIntStateOf(0)
+        private set
+
+    fun measured(height: Int, gap: Int) { px = height; rest = height + gap }
+    fun gone() { px = 0; rest = 0 }
     /** 铺到胶囊下面的那张列表。 */
     val list = FocusRequester()
 }
@@ -348,7 +371,7 @@ internal fun dockPadding(vertical: Dp, horizontal: Dp = 0.dp, bottom: Dp = verti
             override fun calculateLeftPadding(layoutDirection: LayoutDirection) = horizontal
             override fun calculateRightPadding(layoutDirection: LayoutDirection) = horizontal
             override fun calculateTopPadding() = vertical
-            override fun calculateBottomPadding() = bottom + with(density) { dock.px.toDp() }
+            override fun calculateBottomPadding() = bottom + with(density) { dock.rest.toDp() }
         }
     }
 }
@@ -357,8 +380,12 @@ internal fun dockPadding(vertical: Dp, horizontal: Dp = 0.dp, bottom: Dp = verti
  * 胶囊所在的那一条：报出自己的高度。列表和它重叠，系统按位置找焦点时会漏掉列表、直接跳到顶栏，
  * 所以从这里往上先回列表里刚才那一行；没有列表或列表是空的，照系统的来。
  */
-internal fun Modifier.dockBar(dock: DockRoom): Modifier = onSizeChanged { dock.px = it.height }
+@Composable
+internal fun Modifier.dockBar(dock: DockRoom): Modifier {
+    val gap = with(LocalDensity.current) { DockRest.roundToPx() }
+    return onSizeChanged { dock.measured(it.height, gap) }
     .focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Up) dock.list.take() } }.focusGroup()
+}
 
 /** 不滚动到底的页面整个让开胶囊。 */
 internal fun Modifier.aboveDock(dock: DockRoom): Modifier = layout { measurable, limits ->
@@ -487,7 +514,7 @@ internal fun TvAnchorScrolling(
                 if (containerSize <= 0f) return 0f
                 if (keepInViewOnly) {
                     val startLimit = paddingPx
-                    val endLimit = containerSize - paddingPx - (dock?.px ?: 0)
+                    val endLimit = containerSize - paddingPx - (dock?.rest ?: 0)
                     val delta = when {
                         offset >= startLimit && offset + size <= endLimit -> 0f
                         offset < startLimit -> offset - startLimit

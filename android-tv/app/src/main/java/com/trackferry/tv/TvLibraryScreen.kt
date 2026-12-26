@@ -295,10 +295,11 @@ internal fun TvLibraryScreen(
                     TvButton("重试") { navFocus.take(); error = ""; refresh++ }
                 }
             }
-            // 列表铺到屏幕底，胶囊浮在上面；首页没有胶囊，不用让
+            // 列表铺到屏幕底，到胶囊上沿淡完；首页没有胶囊，不用让。设置页整个停在胶囊上面，不用淡
+            val settings = selected == null && discover == null && section == TvSection.Mine
             val dock = remember { DockRoom() }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-            CompositionLocalProvider(LocalDock provides dock) { BoxWithConstraints(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalDock provides dock) { BoxWithConstraints(Modifier.fillMaxSize().then(if (settings) Modifier else Modifier.dockClear(dock))) {
                 when {
                     selected != null -> TrackBrowser(nas, player, selected, state, busy, art, gutter) { tracks, index, at -> play(tracks, index, listening = state.listening, position = at) }
                     discover != null -> DiscoverPage(nas, state, discover, busy, starting, gutter, short, player,
@@ -1484,7 +1485,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, dock: Doc
     val position = rememberPosition(player, playback, 500)
     val bitmap = rememberSongArt(nas, playback.cover, playback.title, playback.artist, playback.album, quick = false)
     val active = playback.wantsPlay && playback.state != Player.STATE_ENDED
-    DisposableEffect(dock) { onDispose { dock.px = 0 } }
+    DisposableEffect(dock) { onDispose { dock.gone() } }
     val shape = RoundedCornerShape(30.dp)
     val (focused, light) = rememberFocusLight()
     var modeTip by remember { mutableStateOf("") }
@@ -1496,8 +1497,8 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, dock: Doc
         "order" -> TvGlyph.Order
         else -> TvGlyph.Repeat
     }
-    Box(modifier.fillMaxWidth().dockBar(dock).glassAppear().dockFade(top = 8.dp).padding(horizontal = gutter, vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(if (LocalCarFrame.current?.slim == true) 1f else .76f).glass(shape, Glass.Thin).clip(shape).carPanel()
+    Box(modifier.fillMaxWidth().dockBar(dock).glassAppear().padding(horizontal = gutter, vertical = DockEdge), contentAlignment = Alignment.Center) {
+        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(if (LocalCarFrame.current?.slim == true) 1f else .76f).glass(shape, Glass.Dock).clip(shape).carPanel()
             .drawWithContent {
                 drawContent()
                 val f = if (playback.duration > 0) (position.longValue.toFloat() / playback.duration).coerceIn(0f, 1f) else 0f
