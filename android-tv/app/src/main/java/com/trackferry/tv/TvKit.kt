@@ -142,7 +142,6 @@ internal fun FishSeekBar(
     val anchor = if (brand.preset == "koi") .72f else .5f
     val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null)
     val measurer = rememberTextMeasurer()
-    val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Box(modifier.height(64.dp).onFocusChanged { light(it.isFocused) }
         .onKeyEvent {
             if (it.type != KeyEventType.KeyDown || !seekable) return@onKeyEvent false
@@ -160,6 +159,7 @@ internal fun FishSeekBar(
         }
         .semantics {
             contentDescription = "播放进度"
+            val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
             progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
             if (seekable) setProgress { seek((it * duration).toLong()); true }
         }
@@ -277,7 +277,7 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
         }
         var rest = 0
         while (true) {
-            withFrameNanos { tick.longValue = it }
+            val nowNs = withFrameNanos { it }
             val heard = playing && Spectrum.now(frame)
             var moving = false
             for (i in 0 until points) {
@@ -295,7 +295,8 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
                 if (kotlin.math.abs(next - now) > .001f) moving = true
                 shown[i] = next
             }
-            if (!playing && !moving && ++rest > 3) break
+            if (heard || moving || rest == 0) tick.longValue = nowNs
+            if (moving || heard) rest = 0 else if (++rest > 3 && !playing) break
         }
     }
     val low = lerp(FishLow, tone, .25f)

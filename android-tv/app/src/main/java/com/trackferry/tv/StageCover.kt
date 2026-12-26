@@ -89,7 +89,7 @@ internal fun PlayerCover(
             StageCover.Print -> Box(art.graphicsLayer { rotationZ = -4f }.clip(RoundedCornerShape(2)).background(Color(0xFFECE7DE))) {
                 FerryCover(seed, bitmap, Modifier.align(Alignment.TopCenter).fillMaxSize().layoutPrint(), 0)
             }
-            StageCover.Glass -> FerryCover(seed, bitmap, art.clip(RoundedCornerShape(8)).crystal(motion), 0)
+            StageCover.Glass -> FerryCover(seed, bitmap, art.clip(RoundedCornerShape(8)).crystal(motion).graphicsLayer(), 0)
             else -> FerryCover(seed, bitmap, art.graphicsLayer {
                 motion.observe()
                 if (style == StageCover.Vinyl) rotationZ = motion.angle else {

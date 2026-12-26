@@ -220,6 +220,10 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     val lyricsSourceFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
     val soundFocus = remember { FocusRequester() }
+    val stageFocus = remember { FocusRequester() }
+    var stageOpen by remember { mutableStateOf(false) }
+    val preferences = remember(context) { StagePreferences(context) }
+    var style by remember(preferences) { mutableStateOf(preferences.load()) }
     val versionFocus = remember { FocusRequester() }
     val talkFocus = remember { FocusRequester() }
     val dismiss = remember { FocusRequester() }
@@ -544,14 +548,13 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val gutter = gutterOf(maxWidth, .075f, car)
         val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         val index by remember(lyrics, position, offset) { derivedStateOf { lineIndex(lyrics, position.longValue + offset) } }
-        val style = remember { StageStyle() }
         val animate = stageMotionEnabled(mvShown)
-        val visible = panel == PlayerPanel.Main || panel == PlayerPanel.Lyrics || (panel == PlayerPanel.Queue && !tall)
-        val hasCover = visible && !(panel == PlayerPanel.Lyrics && tall)
+        val hasCover = panel == PlayerPanel.Main || (!tall && (panel == PlayerPanel.Lyrics || panel == PlayerPanel.Queue))
         val hasWave = hasCover && !low && panel != PlayerPanel.Queue
-        val motion = rememberStageMotion(animate && ((hasCover && style.cover != StageCover.Original) ||
-            (hasWave && style.wave.usesBands)), playback.playing)
-        PlayerScene(style.scene, bitmap, tone, playback.playing && animate)
+        val reactive = (hasCover && style.cover != StageCover.Original) || (hasWave && style.wave.usesBands)
+        val motion = rememberStageMotion(animate && reactive, playback.playing, style.cover == StageCover.Vinyl)
+        val moving = style.scene != StageScene.Paper || hasCover
+        PlayerScene(style.scene, bitmap, tone, playback.playing && animate && moving)
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -588,6 +591,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         tech?.let { t -> if (t.label.isNotBlank()) TopTool("版本", TvGlyph.Queue, Modifier.focusRequester(versionFocus)) { panel = PlayerPanel.Versions } }
                         TopTool(if (preset == "off") "音效" else eqPreset(preset).label, TvGlyph.Volume, Modifier.focusRequester(soundFocus)) { panel = PlayerPanel.Sound }
                         if (talk.items.isNotEmpty()) TopTool("热评", TvGlyph.Talk, Modifier.focusRequester(talkFocus)) { panel = PlayerPanel.Comments }
+                        TopTool("舞台", TvGlyph.Screen, Modifier.focusRequester(stageFocus)) { stageOpen = true }
                         TopTool("全屏", TvGlyph.Lyrics, Modifier.focusRequester(lyricsFocus)) { panel = PlayerPanel.Lyrics }
                     } else if (panel == PlayerPanel.Lyrics) {
                         if (lyrics.isNotEmpty()) {
@@ -749,7 +753,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                     val modeBtnSize = if (short) 34.dp else 38.dp
                     val stepBtnSize = if (short) 38.dp else 44.dp
                     val playBtnSize = if (short) 48.dp else 58.dp
-                    Text(clock(position.longValue), Modifier.align(Alignment.CenterStart).width(56.dp), color = Ink.copy(alpha = .66f), fontSize = 13.sp)
+                    ElapsedTime(position, Modifier.align(Alignment.CenterStart).width(56.dp))
                     Row(
                         Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(if (car != null && car.width < 560.dp) 8.dp else if (short) 16.dp else 26.dp),
@@ -771,6 +775,13 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                     Text(clock(playback.duration), Modifier.align(Alignment.CenterEnd).width(56.dp), color = Ink.copy(alpha = .66f), fontSize = 13.sp, textAlign = TextAlign.End)
                 }
             }
+        }
+        if (stageOpen) StageDialog(style, animate, select = {
+            style = it
+            preferences.save(it)
+        }) {
+            stageOpen = false
+            stageFocus.take()
         }
         GlassTip(if (notice.isNotBlank() || playback.failed || waiting) notice.ifBlank { status } else "", Modifier.align(Alignment.TopCenter).padding(top = 14.dp))
     }
@@ -909,12 +920,13 @@ internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Lon
     Row(modifier.padding(top = if (short) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 44.dp)) {
         // 竖屏整块都给歌词
         if (car?.tall != true) Column(Modifier.width(side).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
-            PlayerCover(seed, bitmap, coverTone(bitmap, seed), Modifier.fillMaxWidth().aspectRatio(1f), 16, 26.dp, style.cover, motion)
+            val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
+            PlayerCover(seed, bitmap, tone, Modifier.fillMaxWidth().aspectRatio(1f), 16, 26.dp, style.cover, motion)
             FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
             if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), playing = playback.playing, fish = 20.dp)
             if (car?.low != true) PlayerWave(Modifier.fillMaxWidth().height(34.dp), style.wave, playback.playing, animate,
-                coverTone(bitmap, seed), motion, Accent, points = 16)
+                tone, motion, Accent, points = 16)
         }
         LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f, style = style.lyrics)
     }
@@ -1036,6 +1048,13 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
     }
 }
 
+
+// 逐字歌词需要 33ms 一次的位置，时间读数只在秒数变化时更新，避免整页跟着重组。
+@Composable
+private fun ElapsedTime(position: LongState, modifier: Modifier) {
+    val seconds by remember(position) { derivedStateOf { position.longValue / 1000 } }
+    Text(clock(seconds * 1000), modifier, color = Ink.copy(alpha = .66f), fontSize = 13.sp)
+}
 
 internal fun clock(ms: Long): String {
     val sec = ms / 1000

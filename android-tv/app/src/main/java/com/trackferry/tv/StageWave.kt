@@ -77,7 +77,7 @@ private fun columns(style: StageWave, w: Float, h: Float, dp: Float, tone: Color
             when (style) {
                 StageWave.Bars -> {
                     val level = sqrt(s.band(t))
-                    val y = h * level
+                    val y = if (s.energy == 0f) minOf(2 * bar, h) else h * level
                     if (y >= 1f) drawRoundRect(color, Offset(x - bar, h - y), Size(2 * bar, y), CornerRadius(bar), alpha = .38f + .6f * level)
                 }
                 StageWave.Blocks -> {
@@ -88,6 +88,7 @@ private fun columns(style: StageWave, w: Float, h: Float, dp: Float, tone: Color
                         val fill = when {
                             on > .05f -> blocks[k].copy(.35f + .65f * on)
                             k == peak && k > 0 -> Color.White.copy(.75f)
+                            k == 0 && s.energy == 0f -> blocks[0].copy(.24f)
                             else -> continue
                         }
                         drawRoundRect(fill, Offset(x - bw / 2, h - h / 9 * (k + .5f) - bh / 2), Size(bw, bh), corner)
@@ -159,8 +160,9 @@ private fun ribbons(w: Float, h: Float, dp: Float, tone: Color, s: StageMotion):
             i = j
         }
     }
-    return {
+    return draw@{
         drawLine(brush, Offset(0f, mid), Offset(w, mid), dp, alpha = .32f + s.beat * .28f)
+        if (s.energy == 0f) return@draw
         val bass = sqrt(s.bass)
         val low = sqrt(s.mean(6, 18))
         val high = sqrt(s.mean(18, 36))

@@ -15,7 +15,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
-internal interface StageChoice {
+internal sealed interface StageChoice {
     val id: String
     val label: String
 }
@@ -74,8 +74,10 @@ internal class StageMotion {
     }
 
     // StageVisualizer.cs 的起落速度、低频门限和惯性。直通或静音时不合成假节拍。
-    fun advance(raw: FloatArray?, playing: Boolean, dt: Float) {
+    fun advance(raw: FloatArray?, playing: Boolean, dt: Float, vinyl: Boolean = true) {
         val signal = playing && raw != null && raw.any { it > .012f }
+        // 无频谱时保留唱片惯性。最后一圈水纹散尽后，其他样式无需反复重画静帧。
+        val refresh = signal || vinyl || energy > 0f || time - lastRipple < 2.65f
         val attack = 1 - exp(-dt * 26)
         val release = 1 - exp(-dt * 7)
         for (i in bands.indices) {
@@ -100,26 +102,28 @@ internal class StageMotion {
             ripples[next] = time
             next = (next + 1) % ripples.size
         }
-        speed += ((if (playing) 28f else 0f) - speed) * (1 - exp(-dt * if (playing) 1.6f else 2.4f))
+        speed += ((if (vinyl && playing) 28f else 0f) - speed) * (1 - exp(-dt * if (playing) 1.6f else 2.4f))
         angle = (angle + speed * dt) % 360f
-        arm += ((if (playing) 1f else 0f) - arm) * (1 - exp(-dt * 3.2f))
-        redraw.intValue++
+        arm += ((if (vinyl && playing) 1f else 0f) - arm) * (1 - exp(-dt * 3.2f))
+        if (refresh) redraw.intValue++
     }
 }
 
 @Composable
-internal fun rememberStageMotion(enabled: Boolean, playing: Boolean): StageMotion {
+internal fun rememberStageMotion(enabled: Boolean, playing: Boolean, vinyl: Boolean): StageMotion {
     val motion = remember(enabled) { StageMotion() }
-    LaunchedEffect(enabled, playing, motion) {
+    LaunchedEffect(enabled, playing, vinyl, motion) {
         if (!enabled || (!playing && motion.time == 0f)) return@LaunchedEffect
         val raw = FloatArray(Spectrum.BANDS)
         var last = withFrameNanos { it }
         val start = last
         // 暂停后让最长的涟漪走完，随后不再申请帧。
         while (playing || last - start < 2_650_000_000L) withFrameNanos { now ->
+            // 和帧同步，普通 60Hz 电视隔帧更新一次，节拍和唱片的速度仍按时间计算。
+            if (now - last < 31_000_000L) return@withFrameNanos
             val dt = minOf(now - last, 80_000_000L) / 1e9f
             last = now
-            motion.advance(if (playing && Spectrum.now(raw)) raw else null, playing, dt)
+            motion.advance(if (playing && Spectrum.now(raw)) raw else null, playing, dt, vinyl)
         }
     }
     return motion
