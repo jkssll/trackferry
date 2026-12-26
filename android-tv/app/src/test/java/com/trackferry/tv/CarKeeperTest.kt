@@ -39,6 +39,9 @@ class CarKeeperTest {
     @Volatile private var large = false
     private val counts = ConcurrentHashMap<Long, Int>()
     private val order = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+    private val queries = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    @Volatile private var queues = emptyMap<String, List<Long>>()
+    @Volatile private var failedQueue = ""
     private var oversized = emptySet<Long>()
     private val together = java.util.concurrent.CountDownLatch(3)
     private val waiting = AtomicInteger()
@@ -83,7 +86,11 @@ class CarKeeperTest {
                 }
                 val bytes = when {
                     uri.path.endsWith("/queue") -> {
-                        val songs = (1..count).joinToString(",") { n -> """{"id":$n,"title":"歌$n","duration_ms":180000}""" }
+                        val source = uri.query.substringAfter("source=").substringBefore('&')
+                        queries.add(source)
+                        if (source == failedQueue) { it.sendResponseHeaders(503, -1); return@use }
+                        val ids = queues[source] ?: (1L..count.toLong()).toList()
+                        val songs = ids.joinToString(",") { n -> """{"id":$n,"title":"歌$n","duration_ms":180000}""" }
                         """{"tracks":[$songs,{"id":0,"title":"在线","online":"x"}]}""".toByteArray()
                     }
                     audio -> ByteArray(if (large) 4 shl 20 else if (id in oversized) 4096 else 512) { id.toByte() }
@@ -547,6 +554,7 @@ class CarKeeperTest {
     @Test fun selectionAndPlaylistOrderAreKeptAcrossRestarts() = runBlocking {
         CarKeeper.allowMetered(app, true)
         val songs = listOf(80L, 40L, 20L, 7L, 3L).map { NasTrack(it, "歌", "", "", "", 1000) }
+        queues = mapOf("playlist" to songs.drop(1).map { it.id })
         CarKeeper.select(app, songs.first())
         CarLibrary.select(CarLibrary.owner(nas.link), KeepKey.of(list), list.title, "", ListeningQueue(songs.drop(1)), 320)
         CarStore.release()
@@ -556,6 +564,80 @@ class CarKeeperTest {
             await { it.status == KeepStatus.Complete }
             assertEquals(songs.map { it.id }, order.toList())
         } finally { monitor.cancelAndJoin() }
+    }
+
+    private suspend fun cycleConnection() {
+        CarNet.lost()
+        repeat(4) { ShadowSystemClock.advanceBy(Duration.ofSeconds(1)); CarKeeper.wake(); delay(25) }
+        CarNet.back()
+    }
+
+    @Test fun reconnectOnlyAppendsNewPlaylistAndFavoriteSongsInSelectionOrder() = runBlocking {
+        count = 1
+        CarStore.open(app, force = true)
+        val owner = CarLibrary.owner(nas.link)
+        val first = NasTrack(9, "原歌", "", "", "", 1000)
+        val queue = ListeningQueue(listOf(first, first.copy(id = 8)), "p", ordered = true, resumeIndex = 1, resumePosition = 345)
+        val playlist = KeepKey.of(list)
+        val favorites = KeepKey("favorites", "")
+        val keys = listOf(playlist, favorites, KeepKey("album", "a"), KeepKey("artist", "r"))
+        for (key in keys) CarLibrary.select(owner, key, key.type, "", queue, 320)
+        CarKeeper.select(app, first.copy(id = 7))
+        val before = CarLibrary.lists(owner)
+        queues = mapOf("playlist" to listOf(8, 4, 4, 3), "favorites" to listOf(3, 2))
+        CarNet.lost()
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.status == KeepStatus.Offline }
+            CarNet.back()
+            await { it.status == KeepStatus.Metered }
+            assertTrue(queries.isEmpty())
+            CarKeeper.confirmHotspot(app)
+            val state = await { it.status == KeepStatus.Complete }
+            assertEquals(listOf("playlist", "favorites"), queries.toList())
+            assertEquals(listOf(9L, 8L, 7L, 4L, 3L, 2L), order.toList())
+            assertEquals(6, state.stored)
+            val expected = before.map { old -> when (old.key) {
+                playlist -> old.copy(ids = old.ids + listOf(4L, 3L))
+                favorites -> old.copy(ids = old.ids + listOf(3L, 2L))
+                else -> old
+            } }
+            assertEquals(expected, state.lists.map { it.list })
+            assertEquals(expected, CarLibrary.lists(owner))
+            CarKeeper.allowMetered(app, true)
+            cycleConnection()
+            repeat(3) { ShadowSystemClock.advanceBy(Duration.ofMinutes(5)); CarKeeper.wake(); delay(30) }
+            assertEquals(2, queries.size)
+            queues = mapOf("playlist" to listOf(1), "favorites" to listOf(6))
+            failedQueue = "playlist"
+            cycleConnection()
+            val refreshed = withTimeout(5000) { await { it.stored == 7 && it.status == KeepStatus.Complete } }
+            assertEquals(listOf(9L, 8L, 4L, 3L), refreshed.byKey.getValue(playlist).list.ids)
+            assertEquals(listOf(9L, 8L, 3L, 2L, 6L), refreshed.byKey.getValue(favorites).list.ids)
+            assertEquals(4, queries.size)
+            assertEquals(1, counts[9])
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun unchangedListsDoNotRewriteSelectionsOrRestartAnActiveDownload() = runBlocking {
+        count = 1
+        large = true
+        CarKeeper.select(app, list)
+        val before = CarLibrary.lists(CarLibrary.owner(nas.link))
+        execute("CREATE TRIGGER unchanged BEFORE INSERT ON keep_item BEGIN SELECT RAISE(ABORT,'rewrite'); END")
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            assertTrue(fragmentWritten.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            await { it.bytes >= 3L shl 20 }
+            assertEquals(listOf("playlist", "playlist"), queries.toList())
+            continueFile.countDown()
+            await { it.status == KeepStatus.Complete }
+            assertEquals(1, counts[1])
+            assertEquals(before, CarLibrary.lists(CarLibrary.owner(nas.link)))
+        } finally { continueFile.countDown(); monitor.cancelAndJoin() }
     }
 
     @Test fun shortageSkipsLargeSongAndContinuesWithSmallerOnes() = runBlocking {

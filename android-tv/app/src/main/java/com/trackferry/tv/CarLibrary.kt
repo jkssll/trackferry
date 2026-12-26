@@ -198,7 +198,7 @@ internal object CarLibrary {
         db.rawQuery("SELECT type,id,track FROM keep_item WHERE owner=? ORDER BY type,id,pos", arrayOf(owner)).use { c ->
             while (c.moveToNext()) items.getOrPut(KeepKey(c.getString(0), c.getString(1))) { ArrayList() }.add(c.getLong(2))
         }
-        return db.rawQuery("SELECT * FROM keep_list WHERE owner=? ORDER BY synced DESC", arrayOf(owner)).use { c ->
+        return db.rawQuery("SELECT * FROM keep_list WHERE owner=? ORDER BY synced DESC,rowid DESC", arrayOf(owner)).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val key = KeepKey(c.getString(1), c.getString(2))
@@ -242,6 +242,25 @@ internal object CarLibrary {
         }
         index()
         return skipped
+    }
+
+    /** 联网补歌只在末尾加成员，旧的顺序、续播位置、音质和勾选时间都不动。 */
+    @Synchronized fun append(owner: String, list: KeptList, additions: List<NasTrack>, kbps: Int): Boolean {
+        val key = list.key
+        val args = arrayOf(owner, key.type, key.id, list.synced.toString())
+        // 网络请求期间可能已取消或重新勾选。绝不替已取消的列表建立孤立任务。
+        if (!db.rawQuery("SELECT 1 FROM keep_list WHERE owner=? AND type=? AND id=? AND synced=?", args)
+                .use { it.moveToFirst() }) return false
+        val existing = kept(owner)
+        transaction {
+            additions.forEachIndexed { index, song ->
+                db.execSQL("INSERT INTO keep_item VALUES(?,?,?,?,?)",
+                    arrayOf<Any>(owner, key.type, key.id, list.ids.size + index, song.id))
+                if (song.id !in existing) insertSong(owner, song, kbps)
+            }
+        }
+        if (additions.any { it.id !in existing }) index()
+        return true
     }
 
     private fun insertSong(owner: String, song: NasTrack, kbps: Int, exact: Boolean = false) {
