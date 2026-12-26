@@ -1226,13 +1226,13 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
                           <div className="folder-card-play">
                             <button
                               type="button"
-                              className="play-btn"
+                              className="play-hit"
                               disabled={cardPlayer.busy}
                               aria-label={`播放 ${child.name}，${cardPlayer.output}`}
                               title={`播放到${cardPlayer.output}`}
                               onClick={() => void cardPlayer.go({ collection: { source: 'folder', id: child.id, only: child.direct_tracks === 0 ? 'recursive' : 'direct' } })}
                             >
-                              {playGlyph}
+                              <span className="play-btn">{playGlyph}</span>
                             </button>
                           </div>
                         )}

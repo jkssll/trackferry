@@ -118,3 +118,44 @@ test('长歌手名不撑开歌曲菜单，收藏错误留在可操作的弹窗�
   await dialog.getByRole('alert').waitFor();
   assert.equal(await page.getByRole('alert').count(), 1);
 });
+
+test('窄屏切换文件夹视图时排序仍在同一行，播放键边缘不打开文件夹', async (t) => {
+  const page = await phone(t);
+  await page.setViewportSize({ width: 360, height: 844 });
+  const root = { id: 'r', name: '音乐', direct_tracks: 0, total_tracks: 1, child_count: 1 };
+  const child = { ...root, id: 'c', parent_id: root.id, name: '清晨', child_count: 0, direct_tracks: 1 };
+  await page.route('**/api/library/folders/*', (route) => route.fulfill({ json:
+    route.request().url().endsWith('/tree') ? { enabled: true, available: true, root_id: root.id, nodes: [root, child] }
+      : { folder: root, breadcrumbs: [root], children: [child], tracks: [], listening: { ordered: false, remember: false, by_title: false } },
+  }));
+  await page.goto('http://localhost/#/library/folders');
+  const views = page.locator('.folder-layout-seg button');
+  await views.first().waitFor();
+  await assertTarget(page.locator('.folders-mobile-tree-btn'));
+  await assertTarget(views.first());
+  await assertTarget(views.last());
+  const header = page.locator('.folder-section-head').first();
+  const title = await header.locator('h2').boundingBox();
+  const layout = await views.first().boundingBox();
+  assert.ok(title.y < layout.y + layout.height && layout.y < title.y + title.height);
+  const play = page.locator('.folder-card-play button');
+  await assertTarget(play);
+  await views.last().tap();
+  await assertTarget(play);
+});
+
+test('榜单切换和筛选的上下边缘可点，更多不会点到整行', async (t) => {
+  const page = await phone(t);
+  const charts = [{ key: 'first', title: '新歌', platform: 'demo' }];
+  await page.route('**/api/charts', (route) => route.fulfill({ json: { platforms: [{ key: 'demo', name: '示例', charts }] } }));
+  await page.route('**/api/charts/*', (route) => route.fulfill({ json: { charts: [] } }));
+  await page.route('**/api/lists/chart*', (route) => route.fulfill({ json: {
+    list: { name: '新歌', guid: 'chart:demo:first' }, summary: { library: 1, total: 1, online: 0, missing: 0 },
+    entries: [{ ref: 'lib:1', state: 'library', track: song, ...song }], tracks: [song],
+  } }));
+  await page.goto('http://localhost/#/charts');
+  await page.locator('.bd-row').waitFor();
+  for (const selector of ['.bd-plats button', '.bd-charts button', '.bd-filter button', '.bd-row .track-more']) {
+    await assertTarget(page.locator(selector).first());
+  }
+});

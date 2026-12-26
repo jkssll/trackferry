@@ -2108,6 +2108,16 @@ button.bd-name { padding: 0; border: 0; background: none; color: inherit; font: 
   .bd-title { font-size: 16px; } .bd-top1 .bd-title { font-size: 19px; } .bd-top2 .bd-title, .bd-top3 .bd-title { font-size: 17px; }
   .bd-row .track-more { opacity: .8; margin-right: -8px; }
 }
+@media (pointer: coarse) {
+  /* 榜名仍按一行自适应。横滚会裁掉外伸的热区，直接留足行高。 */
+  .bd-charts button { min-height: 44px; }
+  .bd-plats button { position: relative; }
+  .bd-plats button::before, .bd-filter button::before {
+    content: '';
+    position: absolute;
+    inset: min(0px, 50% - 22px);
+  }
+}
 
 /* 缺歌、换一批 sit in a heading on a phone: they keep their words on one line */
 .pill { flex: none; white-space: nowrap; }
