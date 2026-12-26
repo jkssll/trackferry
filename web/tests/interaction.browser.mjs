@@ -65,3 +65,30 @@ test('收藏失败有可见的提示，重试成功清掉提示', async (t) => {
   await page.locator('.tracks button[aria-pressed=true]').waitFor();
   await page.getByRole('alert').waitFor({ state: 'hidden' });
 });
+
+test('换词后曲库断线，旧结果不再留在新词下，切到在线页不显示曲库错误', async (t) => {
+  const page = await phone(t, 'search');
+  await page.route('**/library/search?*', (route) => new URL(route.request().url()).searchParams.get('q') === song.title
+    ? route.fulfill({ json: { tracks: [song] } }) : route.abort());
+  const input = page.locator('.search-box input');
+  await input.fill(song.title);
+  const hit = page.locator('.hits button.hit');
+  await hit.waitFor();
+  await assertTarget(page.locator('.kind-chips button').first());
+  await input.fill('午后');
+  await page.getByRole('alert').waitFor();
+  assert.equal(await hit.count(), 0);
+  await page.getByRole('tab').last().tap();
+  await page.getByRole('alert').waitFor({ state: 'hidden' });
+});
+
+test('搜不到长词时仍能在屏内点到在线查找', async (t) => {
+  const page = await phone(t, 'search');
+  await page.route('**/library/search?*', (route) => route.fulfill({ json: { tracks: [] } }));
+  await page.locator('.search-box input').fill('MorningWind'.repeat(8));
+  const next = page.locator('.search-none button');
+  await next.waitFor();
+  assert.ok(await next.evaluate((el) => el.getBoundingClientRect().right <= innerWidth));
+  await next.tap();
+  assert.equal(await page.getByRole('tab').last().getAttribute('aria-selected'), 'true');
+});

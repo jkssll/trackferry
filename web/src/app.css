@@ -975,10 +975,18 @@ h1 { font-weight: 480; } h2 { font-weight: 520; } b { font-weight: 540; }
 .search-top header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; } .search h1, .more-page h1 { font-size: 34px; font-weight: 600; line-height: 1.2; }
 .search-box { display: flex; align-items: center; gap: 11px; padding: 0 8px 0 18px; border-radius: 26px; min-height: 52px; } .search-box > svg { flex: none; color: var(--ink2); } .search-box input { flex: 1; min-width: 0; height: 52px; border: 0; outline: 0; background: none; font-size: 17px; -webkit-appearance: none; appearance: none; } .search-box input::-webkit-search-cancel-button { display: none; } .search-box input::placeholder { color: var(--ink3); } .search-box:focus-within { outline: 2px solid rgb(var(--stone-rgb) / .75); } .search-box button { width: 40px; height: 44px; display: grid; place-items: center; border: 0; background: none; color: var(--ink2); }
 .search > section { margin-top: 30px; } .search-head { display: flex; align-items: center; min-height: 44px; } .search-head h2 { font-size: 20px; font-weight: 600; } .search-head .spinner { display: inline-block; margin-left: 10px; }
-.search-tip { margin-top: 40px; text-align: center; } .search .ask-online { border-radius: 22px; }
+.search-tip { margin-top: 40px; text-align: center; } .search .ask-online { border-radius: 22px; max-width: 100%; overflow-wrap: anywhere; }
+.search .muted { overflow-wrap: anywhere; }
+.search-none { text-align: center; }
+.search :is(.hit, .groups, .sides) small, .search .search-none .muted { color: var(--ink2); }
+.search-box button:active, .hit-more:active, .singers button:active, .groups a:active { opacity: .6; }
+@media (hover: hover) {
+  .search-box button:hover, .hit-more:hover { color: var(--ink); }
+  .search :is(.hit:enabled, .groups a, .singers button):hover .cover { opacity: .82; }
+}
 .hits li { display: flex; align-items: center; border-bottom: 1px solid rgb(var(--ink-rgb) / .08); } .hits li:last-child { border: 0; } .hits.stale { opacity: .55; } .hits .locked { opacity: .5; }
 .hit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; min-height: 66px; padding: 8px 0; border: 0; background: none; text-align: left; } .hit:disabled { opacity: 1; } .hit:active:not(:disabled) { opacity: .6; } .hit > i { position: relative; flex: none; width: 50px; height: 50px; display: grid; place-items: center; } .hit > i > .cover { width: 50px; border-radius: 8px; } .hit > i > .src-icon { width: 34px; height: 34px; margin: 0; } .hit > i > .spinner, .hit > i > .eq { position: absolute; inset: 0; margin: auto; } .hit > i:has(> .spinner, > .eq) > :is(.cover, .src-icon) { filter: brightness(.45); }
-.hit > span { flex: 1; min-width: 0; } .hit b, .hit small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; } .hit b { font-size: 17px; } .hit-also { color: var(--ink2); font-weight: 400; } .hit small { color: var(--ink3); } .hits .here .hit b { color: var(--stone); } .hit-more { flex: none; width: 46px; height: 52px; margin-right: -12px; display: grid; place-items: center; border: 0; background: none; color: var(--ink2); }
+.hit > span { flex: 1; min-width: 0; } .hit b, .hit small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; } .hit b { font-size: 17px; } .hit-also { color: var(--ink2); font-weight: 400; } .hit small { color: var(--ink3); } .hits .here .hit b { color: var(--stone); } .hit-more { flex: none; width: 46px; height: 52px; margin-right: -7px; display: grid; place-items: center; border: 0; background: none; color: var(--ink2); }
 .groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 4px 28px; margin-top: 18px; } .groups li { display: flex; align-items: center; gap: 12px; } .groups a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 7px 0; text-decoration: none; } .groups .cover { width: 50px; border-radius: 8px; } .groups .cover.round { border-radius: 50%; } .groups span { min-width: 0; } .groups b, .groups small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; } .groups small { color: var(--ink3); } .groups button { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgb(var(--ink-rgb) / .13); }
 /* An artist or an album found online: no page of its own, so the card is plain or switches what the search shows. */
 .groups .pick { flex: 1; min-width: 0; width: auto; height: auto; display: flex; align-items: center; gap: 14px; padding: 7px 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; } .groups button.pick { cursor: pointer; }
@@ -1908,11 +1916,22 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 /* 搜索结果按类别看：全部 / 歌曲 / 歌手 / 专辑 */
 .kind-chips { display: flex; gap: 6px; margin: 12px 0 4px; overflow-x: auto; scrollbar-width: none; }
 .kind-chips::-webkit-scrollbar { display: none; }
-.kind-chips button { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 13px; border: 1px solid rgb(var(--ink-rgb) / .14); border-radius: 16px; background: transparent; color: inherit; font-size: 13.5px; opacity: .78; transition: background .15s, opacity .15s, border-color .15s; }
-.kind-chips button small { font-size: 11.5px; opacity: .6; }
-.kind-chips button[aria-pressed="true"] { background: rgb(var(--ink-rgb) / .16); border-color: transparent; opacity: 1; font-weight: 600; }
-.kind-chips button:disabled { opacity: .32; }
-@media (hover: hover) { .kind-chips button:not(:disabled):hover { opacity: 1; border-color: rgb(var(--ink-rgb) / .3); } }
+.kind-chips button { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 13px; border: 1px solid rgb(var(--ink-rgb) / .14); border-radius: 16px; background: transparent; color: var(--ink2); font-size: 13.5px; transition: background .15s, color .15s, border-color .15s; }
+.kind-chips button small { font-size: 11.5px; min-width: 1ch; color: var(--ink2); }
+.kind-chips button:focus-visible { outline-offset: -3px; }
+.kind-chips button:enabled:active { background: var(--btn-hover); }
+@media (pointer: coarse) {
+  .search-box button { width: 44px; }
+  .sides button::before { content: ''; position: absolute; inset: -3px 0; }
+  /* 横滚容器会裁剪热区，给原本的 32px 胶囊上下各留 6px。 */
+  .kind-chips { margin-block: 6px -2px; padding-block: 6px; }
+  .kind-chips button { position: relative; }
+  .kind-chips button::before { content: ''; position: absolute; inset: -7px 0; }
+  .word-chips button { min-height: 44px; }
+}
+.kind-chips button[aria-pressed="true"] { background: rgb(var(--ink-rgb) / .16); border-color: transparent; color: var(--ink); font-weight: 600; }
+.kind-chips button:disabled { opacity: .45; }
+@media (hover: hover) { .kind-chips button:not(:disabled):hover { color: var(--ink); border-color: rgb(var(--ink-rgb) / .3); } }
 .kind-more { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 6px; }
 .load-more { min-width: 140px; }
 
