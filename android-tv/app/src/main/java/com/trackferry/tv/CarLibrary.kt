@@ -2,6 +2,7 @@ package com.trackferry.tv
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import androidx.annotation.WorkerThread
 import java.io.File
 
@@ -20,6 +21,9 @@ internal data class KeptList(
     val resumeIndex: Int, val resumePosition: Long, val synced: Long, val skipped: Int, val ids: List<Long>,
 )
 
+internal data class KeepServer(val pin: String, val name: String)
+internal data class RecoveredSong(val owner: String, val server: KeepServer, val song: NasTrack, val kbps: Int)
+
 internal enum class KeepPhase { Pending, Saving, Stored, Missing, Failed }
 internal data class KeepTask(
     val song: NasTrack, val kbps: Int, val phase: KeepPhase = KeepPhase.Pending, val attempts: Int = 0,
@@ -34,10 +38,16 @@ internal object CarLibrary {
     private var database: SQLiteDatabase? = null
     private val db get() = checkNotNull(database)
     @Volatile private var owners = emptyMap<String, String>()
-    @Volatile private var protected = emptyMap<String, Set<Long>>()
+    @Volatile private var servers = emptyMap<String, KeepServer>()
+    @Volatile private var protected = emptyMap<String, Map<Long, Int>>()
+    @Volatile var trusted = false
+        private set
+
+    fun server(owner: String) = servers[owner]
+    fun target(owner: String, track: Long) = protected[owner]?.get(track)
 
     fun owner(link: TvLink) = owners[link.server.pin] ?: carOwner(link.server.pin, link.token)
-    fun kept(owner: String) = protected[owner].orEmpty()
+    fun kept(owner: String) = protected[owner].orEmpty().keys
     fun hasSelections() = protected.isNotEmpty()
     fun selectedOwners() = protected.keys
 
@@ -46,43 +56,78 @@ internal object CarLibrary {
         try { work(); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
 
-    @WorkerThread @Synchronized fun open(context: Context, link: TvLink?) {
+    @WorkerThread @Synchronized fun open(context: Context, link: TvLink?, recover: () -> List<RecoveredSong> = { emptyList() }) {
         check(CarMode.on.value)
-        if (database == null) {
-            database = SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "car_library.db"), null)
+        val file = File(context.noBackupFilesDir, "car_library.db")
+        if (database == null || !trusted) {
+            close()
             try {
-                if (db.version == 0) transaction {
-                    db.execSQL("CREATE TABLE owner(pin TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL)")
-                    db.execSQL("""CREATE TABLE keep_list(owner TEXT, type TEXT, id TEXT, name TEXT, cover TEXT,
-                        ordered INTEGER, playlist TEXT, resume_index INTEGER, resume_ms INTEGER, synced INTEGER,
-                        skipped INTEGER, PRIMARY KEY(owner,type,id))""")
-                    db.execSQL("""CREATE TABLE keep_item(owner TEXT, type TEXT, id TEXT, pos INTEGER, track INTEGER,
-                        PRIMARY KEY(owner,type,id,pos))""")
-                    db.execSQL("CREATE INDEX membership ON keep_item(owner,track)")
-                    db.execSQL("""CREATE TABLE song(owner TEXT, track INTEGER, title TEXT, artist TEXT, album TEXT,
-                        album_id TEXT, duration INTEGER, cover TEXT, PRIMARY KEY(owner,track))""")
-                    db.execSQL("""CREATE TABLE task(owner TEXT, track INTEGER, kbps INTEGER, phase TEXT DEFAULT 'Pending',
-                        attempts INTEGER DEFAULT 0, next INTEGER DEFAULT 0, reason TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
-                        total INTEGER DEFAULT 0, dressed INTEGER DEFAULT 0, PRIMARY KEY(owner,track))""")
-                    db.version = 1
+                try { load(file, recover) } catch (e: SQLiteDatabaseCorruptException) {
+                    close()
+                    // 只隔离损坏的名单，打不开、磁盘满等其他错误不动原库。
+                    val backup = File(file.path + ".broken-" + System.currentTimeMillis())
+                    for (suffix in listOf("-journal", "-wal", "-shm", "")) {
+                        val old = File(file.path + suffix)
+                        if (old.exists() && !old.renameTo(File(backup.path + suffix))) throw e
+                    }
+                    load(file, recover)
                 }
-                owners = db.rawQuery("SELECT pin,owner FROM owner", null).use { c ->
-                    buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
-                }
-                index()
+                trusted = true
             } catch (e: Exception) { close(); throw e }
         }
-        if (link != null && link.server.pin !in owners) {
-            // 首次沿用旧版音频键的前缀。以后只按 pin 找，换凭据不改键。
+        if (link != null) {
             val id = owner(link)
-            db.execSQL("INSERT INTO owner VALUES(?,?)", arrayOf(link.server.pin, id))
-            owners = owners + (link.server.pin to id)
+            val server = KeepServer(link.server.pin, link.server.name)
+            if (servers[id] != server) {
+                db.execSQL("INSERT OR REPLACE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
+                owners = owners + (server.pin to id)
+                servers = servers + (id to server)
+            }
         }
+    }
+
+    private fun load(file: File, recover: () -> List<RecoveredSong>) {
+        // 禁用系统默认的删库重建。运行中发现损坏也立即冻结自动清理。
+        database = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.CREATE_IF_NECESSARY) {
+            trusted = false
+            throw SQLiteDatabaseCorruptException()
+        }
+        if (db.version == 0) transaction {
+            db.execSQL("CREATE TABLE owner(pin TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, name TEXT NOT NULL)")
+            db.execSQL("""CREATE TABLE keep_list(owner TEXT, type TEXT, id TEXT, name TEXT, cover TEXT,
+                ordered INTEGER, playlist TEXT, resume_index INTEGER, resume_ms INTEGER, synced INTEGER,
+                skipped INTEGER, PRIMARY KEY(owner,type,id))""")
+            db.execSQL("""CREATE TABLE keep_item(owner TEXT, type TEXT, id TEXT, pos INTEGER, track INTEGER,
+                PRIMARY KEY(owner,type,id,pos))""")
+            db.execSQL("CREATE INDEX membership ON keep_item(owner,track)")
+            db.execSQL("""CREATE TABLE song(owner TEXT, track INTEGER, title TEXT, artist TEXT, album TEXT,
+                album_id TEXT, duration INTEGER, cover TEXT, PRIMARY KEY(owner,track))""")
+            db.execSQL("""CREATE TABLE task(owner TEXT, track INTEGER, kbps INTEGER, phase TEXT DEFAULT 'Pending',
+                attempts INTEGER DEFAULT 0, next INTEGER DEFAULT 0, reason TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
+                total INTEGER DEFAULT 0, dressed INTEGER DEFAULT 0, PRIMARY KEY(owner,track))""")
+            // 名单和版本一起提交。中途断电，下一次仍会从元数据恢复。
+            for ((id, server, song, kbps) in recover().distinctBy { it.owner to it.song.id }) {
+                db.execSQL("INSERT OR IGNORE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
+                insertSong(id, song, kbps)
+                val key = KeepKey.song(song.id)
+                db.execSQL("INSERT INTO keep_list VALUES(?,?,?,?,?,0,'',-1,0,0,0)",
+                    arrayOf(id, key.type, key.id, song.title, song.cover))
+                db.execSQL("INSERT INTO keep_item VALUES(?,?,?,0,?)", arrayOf<Any>(id, key.type, key.id, song.id))
+            }
+            db.version = 1
+        }
+        servers = db.rawQuery("SELECT owner,pin,name FROM owner", null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), KeepServer(c.getString(1), c.getString(2))) }
+        }
+        owners = servers.entries.associate { it.value.pin to it.key }
+        index()
     }
 
     @Synchronized fun isOpen() = database != null
 
     @Synchronized fun close() {
+        trusted = false
+        servers = emptyMap()
         database?.close()
         database = null
         owners = emptyMap()
@@ -90,9 +135,9 @@ internal object CarLibrary {
     }
 
     private fun index() {
-        val byOwner = mutableMapOf<String, MutableSet<Long>>()
-        db.rawQuery("SELECT DISTINCT owner,track FROM keep_item", null).use { c ->
-            while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashSet() }.add(c.getLong(1))
+        val byOwner = mutableMapOf<String, MutableMap<Long, Int>>()
+        db.rawQuery("SELECT owner,track,kbps FROM task", null).use { c ->
+            while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashMap() }[c.getLong(1)] = c.getInt(2)
         }
         protected = byOwner
     }
@@ -142,14 +187,16 @@ internal object CarLibrary {
                     insert.executeInsert()
                 }
             }
-            for (song in songs) {
-                db.execSQL("INSERT OR REPLACE INTO song VALUES(?,?,?,?,?,?,?,?)",
-                    arrayOf<Any>(owner, song.id, song.title, song.artist, song.album, song.albumId, song.duration, song.cover))
-                db.execSQL("INSERT OR IGNORE INTO task(owner,track,kbps) VALUES(?,?,?)", arrayOf<Any>(owner, song.id, kbps))
-            }
+            for (song in songs) insertSong(owner, song, kbps)
         }
         index()
         return skipped
+    }
+
+    private fun insertSong(owner: String, song: NasTrack, kbps: Int) {
+        db.execSQL("INSERT OR REPLACE INTO song VALUES(?,?,?,?,?,?,?,?)",
+            arrayOf<Any>(owner, song.id, song.title, song.artist, song.album, song.albumId, song.duration, song.cover))
+        db.execSQL("INSERT OR IGNORE INTO task(owner,track,kbps) VALUES(?,?,?)", arrayOf<Any>(owner, song.id, kbps))
     }
 
     /** 取消最后一个引用才撤任务。音频由 CarStore 降为自动存，显式删除另走删除入口。 */

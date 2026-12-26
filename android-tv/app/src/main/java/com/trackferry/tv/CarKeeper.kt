@@ -24,7 +24,7 @@ import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 internal enum class KeepStatus { Idle, Saving, Paused, Offline, Metered, NoSpace, Complete, Failed }
-internal data class KeepUsage(val owner: String, val total: Int, val stored: Int, val bytes: Long)
+internal data class KeepUsage(val owner: String, val total: Int, val stored: Int, val bytes: Long, val name: String)
 internal data class KeepListState(val list: KeptList, val stored: Int, val failed: Int, val status: KeepStatus)
 internal data class KeepProgress(
     val owner: String = "", val status: KeepStatus = KeepStatus.Idle,
@@ -116,7 +116,10 @@ internal object CarKeeper {
         val skipped = synchronized(CarStore) {
             check(current() === nas)
             CarStore.open(context, nas.link, force = true)
-            val result = CarLibrary.select(CarLibrary.owner(nas.link), key, name, cover, queue, CarMode.keepKbps.value)
+            check(CarLibrary.trusted)
+            val owner = CarLibrary.owner(nas.link)
+            val result = CarLibrary.select(owner, key, name, cover, queue, CarMode.keepKbps.value)
+            for (song in queue.tracks) if (song.id > 0) CarStore.describe(song, owner)
             CarStore.selectionChanged()
             result
         }

@@ -538,6 +538,44 @@ class CarCacheTest {
         } finally { player.close(); CarStore.freeSpace = free }
     }
 
+    @Test fun corruptionPreservesOriginalAndRebuildsKeptSongsBeforeEviction() = runBlocking {
+        val song = NasTrack(1, "保留", "歌手", "专辑", "abc", 180000)
+        CarStore.writer(1, 192)!!.cache()
+        CarKeeper.select(app, song) // 从自动副本转为特意存，之前连歌名都没有。
+        CarStore.writer(2, 320)!!.cache()
+        CarStore.release()
+        val db = java.io.File(app.noBackupFilesDir, "car_library.db")
+        val broken = ByteArray(4096) { 42 }
+        db.writeBytes(broken)
+        NasPlayback.connection = NasConnection(link.copy(token = "new"), fake)
+        CarStore.open(app)
+        CarStore.clear(null)
+        assertEquals(setOf(1L), CarStore.tracks())
+        assertEquals(song, CarStore.songs.value.single().song)
+        assertTrue(app.noBackupFilesDir.listFiles()!!.any { it.name.startsWith("car_library.db.") && it.readBytes().contentEquals(broken) })
+        val usage = CarKeeper.usage(app).single()
+        assertEquals(1, usage.stored)
+        assertEquals(song, CarLibrary.tasks(usage.owner).getValue(1).song)
+        CarKeeper.select(app, song.copy(id = 3))
+        assertEquals(2, CarKeeper.usage(app).single().total)
+        CarKeeper.deleteKept(app, usage.owner)
+        assertTrue(CarStore.tracks().isEmpty())
+    }
+
+    @Test fun onlyRequestedPartialAndCompleteCopiesAreProtected() = runBlocking(Dispatchers.IO) {
+        part(192)
+        part(320)
+        CarKeeper.select(app, NasTrack(1, "歌", "", "", "", 0))
+        assertEquals(20L, CarStore.used.value)
+        assertEquals(10L, CarKeeper.usage(app).single().bytes)
+        CarStore.clear(null)
+        assertEquals(10L, CarStore.used.value)
+        CarStore.writer(1, 192)!!.cache()
+        CarStore.clear(null)
+        assertEquals(setOf(192), CarStore.stored(1))
+        assertEquals(100L, CarStore.used.value)
+    }
+
     @Test fun rebuildingOwnerTableUsesExistingCacheKeys() = runBlocking(Dispatchers.IO) {
         CarStore.writer(1, 320)!!.cache()
         CarStore.release()
