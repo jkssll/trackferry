@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import android.view.MotionEvent
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
@@ -53,6 +54,13 @@ class MainActivity : ComponentActivity() {
     private var backAt = 0L
     private var backHint: Toast? = null
 
+    /** 车机上分屏、换日夜会让系统重建界面，用它接着原来那一页。电视照旧从头连。 */
+    private class Kept(val page: Page, val following: FollowTarget?, val nas: NasConnection?, val saved: TvLink?, val browse: TvBrowseState)
+
+    @Deprecated("Deprecated in Java")
+    override fun onRetainCustomNonConfigurationInstance(): Any? =
+        if (CarMode.on.value && page != Page.Loading) Kept(page, following, nas, saved, browse) else null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Motion.markLaunch()
@@ -60,6 +68,16 @@ class MainActivity : ComponentActivity() {
         ScreenSettings.load(this)
         CommentSettings.load(this)
         TvBrand.init(this)
+        CarMode.load(this)
+        @Suppress("DEPRECATION")
+        val kept = lastCustomNonConfigurationInstance as? Kept
+        if (kept != null) {
+            saved = kept.saved
+            nas = kept.nas
+            browse = kept.browse
+            following = kept.following
+            page = kept.page
+        }
         setContent {
             val ownStage = page == Page.Library || page == Page.Player || page == Page.Demo || page == Page.Follow
             TrackFerryScreen(backdrop = !ownStage) { CompositionLocalProvider(LocalMvHost provides mv) {
@@ -129,6 +147,7 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(Unit) { NasPlayback.remoteSelection.collect { if (it != null && nas != null && NasPlayback.visible) { page = Page.Player; NasPlayback.remoteSelection.value = null } } }
             LaunchedEffect(Unit) {
+                if (kept != null) return@LaunchedEffect
                 saved = withContext(Dispatchers.IO) { credentials.load() }
                 val previous = saved
                 if (previous != null) {
@@ -155,6 +174,12 @@ class MainActivity : ComponentActivity() {
                 } else page = Page.Setup
             }
         }
+    }
+
+    // 真有手指碰过的，哪怕系统说自己是电视，也把「车机模式」列出来
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) CarMode.offer()
+        return super.dispatchTouchEvent(event)
     }
 
     override fun onStart() {

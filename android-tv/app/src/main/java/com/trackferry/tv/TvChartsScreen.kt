@@ -244,7 +244,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
                     }
                 }
                 if (page != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CarRow(6.dp) {
                         val nextShow = ChartShow.entries[(state.show.ordinal + 1) % ChartShow.entries.size]
                         TvButton(state.show.label, selected = state.show != ChartShow.All, glyph = TvGlyph.Filter) {
                             state.show = nextShow
@@ -293,6 +293,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
             }
             page == null -> Text(if (platforms == null) "正在读榜单…" else "正在读${p?.name.orEmpty()}$title…", color = Muted, fontSize = 16.sp)
             else -> {
+                val more = handText("菜单键或行尾 ⋯ 可收藏/加歌单/转存", "长按或点行尾 ⋯ 可收藏/加歌单/转存")
                 val summary = buildString {
                     append("共 ${page.total} 首 · 曲库有 ${page.library} 首")
                     val named = page.entries.count { it.state == "online" && it.byName }
@@ -302,7 +303,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
                     val extra = listOfNotNull(
                         if (p?.plays == false) "QQ 音乐按歌名找" else null,
                         ago(page.synced),
-                        "菜单键或行尾 ⋯ 可收藏/加歌单/转存",
+                        more,
                     )
                     if (extra.isNotEmpty()) append("  ·  ").append(extra.joinToString(" · "))
                 }

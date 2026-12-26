@@ -59,7 +59,7 @@ internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Mod
         enabled = enabled,
         modifier = modifier
             .tapToClick(enabled = enabled, onClick = onClick)
-            .requiredSize(size)
+            .requiredSize(size.forTouch(LocalCarFrame.current))
             .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = label }
             .lightMark(focused, enabled = enabled, inset = size * .2f),
@@ -507,7 +507,7 @@ internal fun RowActionIcon(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .96f),
     ) {
         Row(
-            Modifier.height(38.dp).widthIn(min = 38.dp).padding(horizontal = 10.dp),
+            Modifier.height(38.dp.forTouch(LocalCarFrame.current)).widthIn(min = 38.dp.forTouch(LocalCarFrame.current)).padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {

@@ -249,16 +249,18 @@ internal fun TvLibraryScreen(
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val gutter = maxWidth * .048f
+        val car = LocalCarFrame.current
+        val gutter = gutterOf(maxWidth, .048f, car)
         val short = maxHeight < 450.dp
         val art = rememberArtwork(nas, selected?.cover.orEmpty(), large = true)
         LibraryAmbientBackdrop(nas, player, state, selected, section, art)
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = if (short) 9.dp else 14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                FerryBrand()
+                if (car?.slim != true) FerryBrand()
                 // 焦点请求器跟着当前页签走；从内容往上进来先落在当前页签，不按位置就近跳到别的页签
                 fun at(tab: TvSection) = if (section == tab) Modifier.focusRequester(navFocus) else Modifier
-                Row(Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) navFocus.requestFocus() } }.focusGroup(),
+                Row(Modifier.then(if (car?.slim == true) Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()) else Modifier)
+                    .focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) navFocus.requestFocus() } }.focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(if (short) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     StageNav("首页", TvGlyph.Home, at(TvSection.Home), selected = section == TvSection.Home) { land(TvSection.Home) }
                     if (state.shelf?.foldersEnabled == true && state.shelf?.foldersAvailable == true) {
@@ -421,8 +423,10 @@ private fun Catalog(
         finally { loadingPage = false }
     }
     DisposableEffect(Unit) { onDispose { state.homeIndex = column.firstVisibleItemIndex; state.homeOffset = column.firstVisibleItemScrollOffset } }
+    val touching = carTouching()
     LaunchedEffect(shelf != null) {
         withFrameNanos {}
+        if (touching) return@LaunchedEffect // 用手指时不放焦点，也就不必为它滚回顶上
         val to = when {
             shelf == null -> navFocus
             target.rail == "list" && lists.isNotEmpty() -> listFocus
@@ -435,7 +439,10 @@ private fun Catalog(
     }
     // 首屏给「主卡 + 发现行」留足呼吸余量，且 top padding >= verticalPadPx，首屏内左右/上下切换垂直滚动严格为 0，绝不抖屏。
     // 「发现」与「我的歌单」严格共用同一卡片净高（shelfCardHeight）与圆角（14.dp），保持品牌视觉秩序。
-    val hero = (height * if (short) .55f else .56f).coerceAtLeast(216.dp)
+    val car = LocalCarFrame.current
+    val slim = car?.slim == true
+    val hero = if (car == null) (height * if (short) .55f else .56f).coerceAtLeast(216.dp)
+        else (height * if (car.tall) .3f else .62f).coerceIn(if (short) 216.dp else 240.dp, 330.dp)
     val shelfCardHeight = if (short) 96.dp else 116.dp
     val heading = if (short) 15.sp else 19.sp
     val sectionGap = if (short) 14.dp else 20.dp
@@ -496,8 +503,8 @@ private fun Catalog(
                         },
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ShelfHeading("发现", "按确认键就放，往右到「更多」看全部", heading)
-                    Row(Modifier.fillMaxWidth().height(shelfCardHeight), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ShelfHeading("发现", handText("按确认键就放，往右到「更多」看全部", "点一下就放，点「更多」看全部"), heading)
+                    Row(Modifier.fillMaxWidth().then(if (slim) Modifier.horizontalScroll(rememberScrollState()) else Modifier).height(shelfCardHeight), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Discover.entries.forEach { kind ->
                             val next = state.nextOf(kind)
                             val covers = when (kind) {
@@ -515,7 +522,7 @@ private fun Catalog(
                             EntryTile(
                                 nas, kind, line, covers,
                                 enabled = shelf != null && (kind == Discover.Picks && picks.isNotEmpty() || next != null),
-                                Modifier.weight(1f).fillMaxHeight(), entryFocus.getValue(kind), short,
+                                (if (slim) Modifier.width(220.dp) else Modifier.weight(1f)).fillMaxHeight(), entryFocus.getValue(kind), short,
                                 onFocus = {
                                     state.focus = CatalogFocus("entry:${kind.name}")
                                     state.spotlight(cover = covers.firstOrNull { it.isNotBlank() }.orEmpty(), seed = next?.title ?: kind.title, color = entryTones[kind])
@@ -583,6 +590,7 @@ private fun Catalog(
                                                 }
                                             }
                                         },
+                                    hold = { actingSong = track },
                                 ) { playPick(i) }
                             }
                         }
@@ -639,7 +647,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
         }
     }
     if (data.pages > 1 || data.items.size > 8) item("all-pager") {
-        Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 12.dp).then(if (LocalCarFrame.current == null) Modifier else Modifier.horizontalScroll(rememberScrollState())),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             if (failed.isNotBlank()) TvButton("读取失败，重试", onClick = retry)
             if (loading) Text("正在翻页…", color = Muted, fontSize = 14.sp)
@@ -868,6 +877,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
     val playing = playback.wantsPlay && playback.state != Player.STATE_ENDED
     BoxWithConstraints(modifier) {
+        val slim = LocalCarFrame.current?.slim == true
         val side = (maxHeight * .92f).coerceAtMost(maxWidth * .30f)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 38.dp), verticalAlignment = Alignment.CenterVertically) {
             var focused by remember { mutableStateOf(false) }
@@ -996,7 +1006,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 BassDot(Modifier.size(10.dp), playback.playing)
-                                Text(
+                                if (!slim) Text(
                                     when {
                                         playback.failed -> "播放出错"
                                         playback.state == Player.STATE_BUFFERING -> "缓冲中"
@@ -1042,7 +1052,8 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                                 ) { TvOrder.next(player) }
                             }
                             Box(Modifier.align(Alignment.CenterEnd)) {
-                                TvButton("进入播放页", glyph = TvGlyph.Lyrics, trailing = "›", onClick = open)
+                                if (slim) GlyphButton("进入播放页", TvGlyph.Lyrics, onClick = open)
+                                else TvButton("进入播放页", glyph = TvGlyph.Lyrics, trailing = "›", onClick = open)
                             }
                         }
                     }
@@ -1061,7 +1072,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                         letterSpacing = (-.5).sp,
                     )
                     FitText(
-                        "按一下封面，随手挑十二首；或直接搜索想听的歌",
+                        handText("按一下封面，随手挑十二首；或直接搜索想听的歌", "点一下封面，随手挑十二首；或直接搜索想听的歌"),
                         Modifier.padding(top = 6.dp).widthIn(max = 580.dp),
                         color = Ink.copy(alpha = .68f),
                         fontSize = if (short) 13.5.sp else 16.sp,
@@ -1094,12 +1105,13 @@ private fun PickMosaic(nas: NasConnection, picks: List<NasTrack>, modifier: Modi
 
 /** One of today's picks: its cover, and the song below it. */
 @Composable
-private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Modifier, play: () -> Unit) {
+private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Modifier, hold: () -> Unit, play: () -> Unit) {
+    val press = hold.takeIf { LocalCarFrame.current != null } // 遥控器用菜单键，手指长按
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.width(side), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(onClick = play, modifier = modifier.tapToClick(onClick = play).size(side).coverFocus(focused, shape).onFocusChanged { focused = it.isFocused },
+        Surface(onClick = play, modifier = modifier.tapToClick(onLongClick = press, onClick = play).size(side).coverFocus(focused, shape).onFocusChanged { focused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape),
             colors = clearSurfaceColors(),
             border = clearSurfaceBorder(),
@@ -1242,7 +1254,8 @@ private fun PlaylistShelf(nas: NasConnection, lists: List<Collection>, loading: 
             val at = restore?.coerceIn(lists.indices) ?: 0
             val innerWidth = maxWidth - gutter * 2
             val half = innerWidth * .5f
-            if (lists.size <= 4) {
+            val car = LocalCarFrame.current
+            if (lists.size <= 4 && car?.slim != true) {
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = gutter, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(gap),
@@ -1266,7 +1279,7 @@ private fun PlaylistShelf(nas: NasConnection, lists: List<Collection>, loading: 
                 val row = rememberLazyListState(initialFirstVisibleItemIndex = at)
                 val rowScope = rememberCoroutineScope()
                 var listsHasFocus by remember { mutableStateOf(false) }
-                val width = (innerWidth - gap * 5) / 5.4f
+                val width = ((innerWidth - gap * 5) / 5.4f).let { if (car == null) it else it.coerceIn(cardHeight, cardHeight * 1.5f) }
                 TvAnchorScrolling(keepInViewOnly = true, paddingPx = 8f) {
                     LazyRow(
                         Modifier.fillMaxSize().onFocusChanged { st ->
@@ -1386,6 +1399,7 @@ private fun DiscoverPage(
                 Text(kind.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 26.sp else 34.sp, fontWeight = FontWeight.SemiBold)
                 Text(if (busy && shelf == null) "正在换…" else kind.note, color = Muted, fontSize = 14.sp)
             }
+            CarTools(12.dp) {
             TvButton(
                 when (kind) { Discover.Picks -> "全部播放"; Discover.Albums -> if (starting == kind.name) "正在取歌…" else "随机放一张"; Discover.Artists -> if (starting == kind.name) "正在取歌…" else "随机放一位" },
                 Modifier.focusRequester(playFocus),
@@ -1395,27 +1409,29 @@ private fun DiscoverPage(
             )
             TvButton(if (busy) "正在换…" else "换一批", enabled = !busy, glyph = TvGlyph.Shuffle) { shuffled = true; shuffle() }
             TvButton("返回首页", glyph = TvGlyph.Back, onClick = back)
+            }
         }
         val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
+        val car = LocalCarFrame.current
         TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
         if (kind == Discover.Picks) {
-            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
+            LazyVerticalGrid(GridCells.Fixed(if (car?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 keyedItemsIndexed(picks, key = { i, t -> "${t.id}/$i" }, contentType = { _, _ -> "pick_row" }) { i, track ->
                     val here = mediaRef(current.mediaId) == track.identity
                     TvTrackRow(nas, track, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
                         .onFocusChanged { if (it.isFocused) state.discoverFocus = i },
-                        index = i + 1, current = here, playing = here && current.playing, onMore = { actingPick = track }) { play(picks, i) }
+                        index = i + 1, current = here, playing = here && current.playing, onMore = { actingPick = track }) { if (car != null) state.discoverFocus = i; play(picks, i) }
                 }
             }
         } else {
-            LazyVerticalGrid(GridCells.Fixed(6), Modifier.fillMaxSize().focusRestorer(), state = grid,
+            LazyVerticalGrid(GridCells.Fixed(if (car == null) 6 else ((car.width - gutter * 2) / 140.dp).toInt().coerceIn(3, 9)), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 keyedItemsIndexed(items, key = { i, c -> "${c.id}/${c.name}/$i" }, contentType = { _, _ -> "cover_card" }) { i, item ->
                     CoverCard(nas, item, round = kind == Discover.Artists, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
-                        .onFocusChanged { if (it.isFocused) state.discoverFocus = i }) { open(item) }
+                        .onFocusChanged { if (it.isFocused) state.discoverFocus = i }) { if (car != null) state.discoverFocus = i; open(item) }
                 }
             }
         }
@@ -1466,7 +1482,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
         else -> TvGlyph.Repeat
     }
     Box(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(.76f).clip(shape)
+        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(if (LocalCarFrame.current?.slim == true) 1f else .76f).clip(shape)
             .background(Brush.horizontalGradient(listOf(lerp(Backdrop, tone, .45f).copy(alpha = .94f), Color(0xEE0D151B))))
             .drawWithContent {
                 drawContent()
@@ -1642,7 +1658,7 @@ private fun TrackBrowser(
             FerryCover(selected.title, art, Modifier.size(86.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FitText(selected.title, color = Ink, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                FitText(listOf(selected.artist, tracks?.let { "${it.size} 首" }.orEmpty(), if (!tracks.isNullOrEmpty()) "菜单键或行尾 ⋯ 可收藏/加歌单/转存" else "")
+                FitText(listOf(selected.artist, tracks?.let { "${it.size} 首" }.orEmpty(), if (!tracks.isNullOrEmpty()) handText("菜单键或行尾 ⋯ 可收藏/加歌单/转存", "长按或点行尾 ⋯ 可收藏/加歌单/转存") else "")
                     .filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 15.sp)
                 about?.let { Text(it.summary, color = Muted, fontSize = 14.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }

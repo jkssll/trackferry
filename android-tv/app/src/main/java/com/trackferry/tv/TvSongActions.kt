@@ -47,7 +47,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun TvSongActions(nas: NasConnection, song: NasTrack, onDismiss: () -> Unit, look: ((String) -> Unit)? = null, changed: () -> Unit = {}) {
     val mv = LocalMvHost.current
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) { CarScaled {
         val track = song
         val online = track.id <= 0
         val key = if (online) track.online.takeIf { it.isNotBlank() } else track.id.toString()
@@ -91,12 +91,13 @@ internal fun TvSongActions(nas: NasConnection, song: NasTrack, onDismiss: () -> 
                 finally { busy = false }
             }
         }
-    Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(DialogScrim).carLayer { if (picking) picking = false else onDismiss() }, contentAlignment = Alignment.Center) {
         val shape = RoundedCornerShape(24.dp)
-        Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(.54f).heightIn(max = 620.dp)
-            .glass(shape, GlassStyle.Dense)
-            .padding(horizontal = 26.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(panelPart(.54f)).heightIn(max = 620.dp)
+            .glass(shape, GlassStyle.Dense).carPanel()
+            .padding(horizontal = 26.dp, vertical = 22.dp).then(if (picking) Modifier else Modifier.carScroll()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (picking) {
+                CarBack { picking = false }
                 TvPlaylistPicker(nas, PlaylistSong(track)) { message -> said = message; picking = false; changed() }
                 return@Column
             }
@@ -160,7 +161,7 @@ internal fun TvSongActions(nas: NasConnection, song: NasTrack, onDismiss: () -> 
             if (said.isNotBlank() || busy) Text(if (busy) "正在处理…" else said, color = if (busy) Muted else Ink, fontSize = 14.sp)
         }
         }
-    }
+    } }
 }
 
 @Composable

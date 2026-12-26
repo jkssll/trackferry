@@ -276,7 +276,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                 }
             }
             val typed = state.query.trim()
-            if (typed.isNotEmpty() && typed != request?.text) FitText("选一个，按确认搜「$typed」", color = Muted, fontSize = 14.sp)
+            if (typed.isNotEmpty() && typed != request?.text) FitText(handText("选一个，按确认搜「$typed」", "点一个，搜「$typed」"), color = Muted, fontSize = 14.sp)
         }
         // 在线歌行尾的下载键：能下时才出现，按下后键上写这首到了哪一步
         var acquire by remember { mutableStateOf<TvAcquire?>(null) }
@@ -352,7 +352,8 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
             // 从最上面一排往上，不管在左列还是右列都回到音源那一行
             else -> Box(Modifier.focusRequester(listFocus).focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Up) scopeFocus.requestFocus() } }.focusGroup()) {
             TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
-            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
+            val hint = handText("点开看歌曲与下载 · 菜单键快捷播放或全部转存", "点开看歌曲与下载 · 长按快捷播放或全部转存")
+            LazyVerticalGrid(GridCells.Fixed(if (LocalCarFrame.current?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (shelves in listOf(state.artistsOnline, state.albumsOnline)) {
@@ -363,7 +364,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                             if (shelves.kind == "artist") "歌手" else "专辑",
                             listOfNotNull(
                                 if (shelves.total > 0) "共 ${shelves.total} ${if (shelves.kind == "artist") "位" else "张"}" else null,
-                                "点开看歌曲与下载 · 菜单键快捷播放或全部转存",
+                                hint,
                             ).joinToString(" · "),
                         )
                     }
@@ -578,20 +579,20 @@ private fun TvOnlineShelfActions(
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    ) { CarScaled {
         val first = remember { FocusRequester() }
         val scope = rememberCoroutineScope()
         var busy by remember { mutableStateOf(false) }
         var said by remember { mutableStateOf("") }
         LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
-        Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(DialogScrim).carLayer(onDismiss), contentAlignment = Alignment.Center) {
             val shape = RoundedCornerShape(24.dp)
             Column(
                 Modifier
                     .widthIn(max = 560.dp)
-                    .fillMaxWidth(.50f)
-                    .glass(shape, GlassStyle.Dense)
-                    .padding(horizontal = 26.dp, vertical = 22.dp),
+                    .fillMaxWidth(panelPart(.50f))
+                    .glass(shape, GlassStyle.Dense).carPanel()
+                    .padding(horizontal = 26.dp, vertical = 22.dp).carScroll(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -663,7 +664,7 @@ private fun TvOnlineShelfActions(
                 if (said.isNotBlank() || busy) Text(if (busy) "正在处理…" else said, color = if (busy) Muted else Ink, fontSize = 14.sp)
             }
         }
-    }
+    } }
 }
 
 /** 一排最后的「加载更多」：按下接着要下一页，和网页的加载更多一样。 */

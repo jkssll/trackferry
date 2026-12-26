@@ -1,5 +1,9 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -123,11 +127,15 @@ internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, 
 internal fun FishSeekBar(
     position: LongState, duration: Long, seekable: Boolean, modifier: Modifier,
     currentPosition: () -> Long, seek: (Long) -> Unit, playing: Boolean, buffering: Boolean = false, lit: Boolean = false,
+    drag: ((Long) -> Unit)? = seek.takeIf { seekable },
 ) {
     var focused by remember { mutableStateOf(false) }
     var aim by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(aim) { if (aim != null) { delay(900); aim = null } }
-    val grow by animateFloatAsState(if (focused || lit) 1f else 0f, tween(220), label = "fish focus")
+    // 手指按在条上（只有车机模式会），松手才真的跳
+    var pressed by remember { mutableStateOf(false) }
+    LaunchedEffect(aim, pressed) { if (aim != null && !pressed) { delay(900); aim = null } }
+    val hand = Modifier.dragToSeek(duration, drag, { pressed = it }) { aim = it }
+    val grow by animateFloatAsState(if (focused || lit || pressed) 1f else 0f, tween(220), label = "fish focus")
     val shimmerClock = rememberClock(buffering)
     val calm by Motion.calm.collectAsState()
     val brand by TvBrand.state.collectAsState()
@@ -155,7 +163,7 @@ internal fun FishSeekBar(
             progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
             if (seekable) setProgress { seek((it * duration).toLong()); true }
         }
-        .focusable(seekable)) {
+        .focusable(seekable).then(hand)) {
         Canvas(Modifier.matchParentSize()) {
             val at = aim ?: position.longValue
             val f = if (duration > 0) (at.toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -186,6 +194,35 @@ internal fun FishSeekBar(
         }
     }
 }
+
+/** 车机上点或拖进度条；电视上什么都不加。 */
+private fun Modifier.dragToSeek(duration: Long, seek: ((Long) -> Unit)?, hold: (Boolean) -> Unit, aim: (Long?) -> Unit): Modifier = composed {
+    val land by rememberUpdatedState(seek)
+    if (LocalCarFrame.current == null || seek == null || duration <= 0) return@composed this
+    pointerInput(duration) {
+        awaitEachGesture {
+            fun at(x: Float) = seekTarget(x, size.width, duration)
+            val down = awaitFirstDown()
+            down.consume()
+            var to = at(down.position.x)
+            hold(true); aim(to)
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                    if (change == null || change.isConsumed) { aim(null); break }
+                    if (!change.pressed) { change.consume(); land?.invoke(to); break }
+                    to = at(change.position.x)
+                    aim(to)
+                    change.consume()
+                }
+            } finally { hold(false) }
+        }
+    }
+}
+
+/** 手指在条上的位置对应第几毫秒，最后留半秒，不会一拖到底就切歌。 */
+internal fun seekTarget(x: Float, width: Int, duration: Long): Long =
+    (duration * (x / width.coerceAtLeast(1)).coerceIn(0f, 1f).toDouble()).toLong().coerceIn(0, max(0, duration - 500))
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.bubble(measurer: TextMeasurer, text: String, x: Float, bottom: Float, alpha: Float) {
     val layout = measurer.measure(text, TextStyle(color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium))
@@ -322,10 +359,21 @@ internal fun androidx.compose.ui.Modifier.tapToClick(enabled: Boolean = true, on
     composed {
         val click by androidx.compose.runtime.rememberUpdatedState(onClick)
         val long by androidx.compose.runtime.rememberUpdatedState(onLongClick)
-        if (!enabled) this else pointerInput(Unit) {
+        if (!enabled) this
+        else if (LocalCarFrame.current == null) pointerInput(Unit) {
             detectTapGestures(
                 onTap = { click() },
                 onLongPress = { long?.invoke() ?: click() },
             )
+        } else {
+            // 车机上没有焦点的光，按下时变淡一点，让人知道点到了
+            var held by remember { mutableStateOf(false) }
+            graphicsLayer { alpha = if (held) .6f else 1f }.pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = { held = true; tryAwaitRelease(); held = false },
+                    onTap = { click() },
+                    onLongPress = { long?.invoke() ?: click() },
+                )
+            }
         }
     }

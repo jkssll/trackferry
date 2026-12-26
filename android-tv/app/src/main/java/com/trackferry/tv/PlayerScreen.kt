@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import android.content.Context
 import android.view.View
 import androidx.activity.compose.BackHandler
@@ -169,14 +170,20 @@ internal fun Player.snapshot(items: List<MediaItem> = List(mediaItemCount, ::get
 @Composable
 internal fun TrackFerryScreen(backdrop: Boolean = true, content: @Composable () -> Unit) {
     val calm by Motion.calm.collectAsState()
+    val car by CarMode.on.collectAsState()
     val context = LocalContext.current
     val lowRam = remember(context) { (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice }
     CompositionLocalProvider(LocalGlassEffects provides (!calm && !lowRam)) {
         SmoothScrolling {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Backdrop, surface = Backdrop, onSurface = Ink)) {
                 Box(Modifier.fillMaxSize().background(StageVoid), contentAlignment = Alignment.Center) {
-                    if (backdrop) TideBackdrop(Teal)
-                    content()
+                    if (car) CarScreen {
+                        if (backdrop) TideBackdrop(Teal)
+                        content()
+                    } else {
+                        if (backdrop) TideBackdrop(Teal)
+                        content()
+                    }
                 }
             }
         }
@@ -501,8 +508,10 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val compact = maxHeight < 580.dp
         val short = maxHeight < 450.dp
         val wideTitle = maxWidth >= 800.dp
-        val gutter = maxWidth * .075f
-        val coverSide = minOf(maxWidth * .33f, maxHeight * .50f)
+        val car = LocalCarFrame.current
+        val tall = car?.tall == true
+        val gutter = gutterOf(maxWidth, .075f, car)
+        val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         val index by remember(lyrics, position, offset) { derivedStateOf { lineIndex(lyrics, position.longValue + offset) } }
         AmbientStage(bitmap, tone, playback.playing, focus = Offset(.25f, .46f))
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
@@ -599,11 +608,9 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         )
                     }
                 }
-                else -> Row(
-                    Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                else -> {
+                    // 封面和右边的字；车机竖屏改成上下排，别的都是左右排
+                    val art: @Composable () -> Unit = {
                     val breath = rememberBreath(playback.playing)
                     Box(contentAlignment = Alignment.Center) {
                         GlowCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
@@ -612,7 +619,9 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         // 气泡从封面下沿浮起，到封面上方淡掉；看排队时不冒，免得压住列表
                         if (panel == PlayerPanel.Main && !short && afloat) CommentBubbles(talk.items, Modifier.matchParentSize())
                     }
-                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Top) {
+                    }
+                    val words: @Composable (Modifier) -> Unit = { room ->
+                    Column(room, verticalArrangement = Arrangement.Top) {
                         if (panel == PlayerPanel.Queue) {
                             Text("播放队列", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                             Text("${playback.items.size} 首", Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
@@ -654,6 +663,19 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                                 size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f)
                         }
                     }
+                    }
+                    val stage = Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp)
+                    if (tall) Column(stage, verticalArrangement = Arrangement.spacedBy(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (panel != PlayerPanel.Queue) art() // 看排队时整块让给列表
+                        words(Modifier.weight(1f).fillMaxWidth())
+                    } else Row(
+                        stage,
+                        horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        art()
+                        words(Modifier.weight(1f).fillMaxHeight())
+                    }
                 }
             }
             if (panel == PlayerPanel.Main) {
@@ -689,7 +711,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                     Text(clock(position.longValue), Modifier.align(Alignment.CenterStart).width(56.dp), color = Ink.copy(alpha = .66f), fontSize = 13.sp)
                     Row(
                         Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(if (short) 16.dp else 26.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (car != null && car.width < 560.dp) 8.dp else if (short) 16.dp else 26.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         GlyphButton(playModeLabel(mode), modeGlyph, size = modeBtnSize) {
@@ -857,15 +879,18 @@ internal fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
 internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long, playback: Playback, bitmap: android.graphics.Bitmap?,
                        seed: String, loading: Boolean, short: Boolean, modifier: Modifier) {
     val index by remember(lines, position, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
+    val car = LocalCarFrame.current
+    val side = (if (short) 170.dp else 230.dp).let { if (car == null) it else minOf(it, car.height * .36f) }
     Row(modifier.padding(top = if (short) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 44.dp)) {
-        Column(Modifier.width(if (short) 170.dp else 230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
+        // 竖屏整块都给歌词
+        if (car?.tall != true) Column(Modifier.width(side).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
             GlowCover(seed, bitmap, coverTone(bitmap, seed), Modifier.fillMaxWidth().aspectRatio(1f), radius = 16, glow = 26.dp)
             FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
             if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), playing = playback.playing, fish = 20.dp)
             SpectrumWave(Modifier.fillMaxWidth().height(34.dp), playback.playing, tone = Accent, points = 16)
         }
-        LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f)
+        LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f)
     }
 }
 
@@ -889,7 +914,16 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
         // During an interlude the coming line takes the lit place, with its dots.
         val focus = rest?.next ?: index
         var jump by remember(lines) { mutableStateOf(LyricJump(0, 0f, 0, 0L)) }
-        LaunchedEffect(focus, lines) {
+        // 车机上手指能翻歌词，松手几秒后回到正在唱的那句；电视上一直是 false
+        val hands = LocalCarFrame.current != null
+        val dragged by list.interactionSource.collectIsDraggedAsState()
+        var browsing by remember(lines) { mutableStateOf(false) }
+        LaunchedEffect(dragged) {
+            if (!hands) return@LaunchedEffect
+            if (dragged) browsing = true else if (browsing) { delay(4_000); browsing = false }
+        }
+        LaunchedEffect(focus, lines, browsing) {
+            if (browsing) return@LaunchedEffect
             val to = focus.coerceAtLeast(0)
             val first = list.firstVisibleItemIndex
             val seen = list.layoutInfo.visibleItemsInfo
@@ -912,17 +946,17 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
                 drawContent()
                 drawRect(Brush.verticalGradient(0f to Color.Transparent, .30f to Color.Black, .70f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             },
-            state = list, userScrollEnabled = false,
+            state = list, userScrollEnabled = hands,
             contentPadding = PaddingValues(top = top, bottom = tail),
             verticalArrangement = Arrangement.spacedBy(gap)) {
             keyedItemsIndexed(lines, key = { i, _ -> i }) { i, line ->
                 val distance = kotlin.math.abs(i - focus.coerceAtLeast(0))
                 val lit = i == index && rest == null
                 val coming = rest?.next == i
-                val alpha by animateFloatAsState(when { lit -> 1f; coming -> .9f; distance == 1 -> .62f; distance == 2 -> .48f; distance == 3 -> .36f; else -> .26f }, tween(360), label = "lyric alpha")
+                val alpha by animateFloatAsState(when { lit -> 1f; browsing -> .74f; coming -> .9f; distance == 1 -> .62f; distance == 2 -> .48f; distance == 3 -> .36f; else -> .26f }, tween(360), label = "lyric alpha")
                 val scale by animateFloatAsState(if (lit) 1f else .80f, tween(420), label = "lyric scale")
                 // Further lines go soft; a layer effect, so only on Android 12 and later.
-                val blur by animateFloatAsState(if (lit || coming) 0f else minOf(distance, 3) * 1.1f, tween(480), label = "lyric blur")
+                val blur by animateFloatAsState(if (lit || coming || browsing) 0f else minOf(distance, 3) * 1.1f, tween(480), label = "lyric blur")
                 val carry = remember(jump.seq) { Animatable(if (System.currentTimeMillis() - jump.at < 400) 1f else 0f) }
                 LaunchedEffect(jump.seq) {
                     if (carry.value == 0f) return@LaunchedEffect
@@ -1010,15 +1044,15 @@ private fun TvLyricsSourcePanel(
 
     Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
+            Column(if (LocalCarFrame.current == null) Modifier else Modifier.weight(1f)) {
                 Text("选择歌词来源", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (selectedId != "auto" && trackId != null) "当前为手动指定 · 按遥控器确认键可随时切换" else "自动匹配模式 · 同时展示内置与在线多条候选",
+                    text = if (selectedId != "auto" && trackId != null) handText("当前为手动指定 · 按遥控器确认键可随时切换", "当前为手动指定 · 点一下可随时切换") else "自动匹配模式 · 同时展示内置与在线多条候选",
                     color = Muted,
                     fontSize = 13.sp,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CarRow(8.dp) {
                 TvButton("全部 ${all.size}", selected = filter == "all") { filter = "all" }
                 TvButton("内置 $builtinCount", selected = filter == "builtin") { filter = "builtin" }
                 TvButton("网络 $onlineCount", selected = filter == "online") { filter = "online" }

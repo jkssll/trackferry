@@ -1,5 +1,7 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -168,7 +170,7 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
         }
     }
 
-    Column(Modifier.fillMaxWidth(.9f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    Column(Modifier.carPage().fillMaxWidth(if (LocalCarFrame.current == null) .9f else 1f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             FerryBrand()
             StageNav("返回设置", TvGlyph.Back, onClick = onBack)
@@ -215,14 +217,14 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
                 }
             } else {
                 RouteRow("在外", away?.address?.let(::shown), away != null && away.address == link.server.address, reach[Route.Away],
-                    empty = "还没有，按确认添加", enabled = !busy) {
+                    empty = handText("还没有，按确认添加", "还没有，点一下添加"), enabled = !busy) {
                     if (away == null) { draft = ""; editing = true } else use(away)
                 }
             }
         }
         val message = trouble.ifBlank { note }
         if (message.isNotBlank()) Text(message, color = if (trouble.isNotBlank()) Accent else Teal, fontSize = 16.sp)
-        if (!editing) Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!editing) Row(Modifier.hang().then(if (LocalCarFrame.current?.slim == true) Modifier.horizontalScroll(rememberScrollState()) else Modifier), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvButton("检测线路", enabled = !busy) { note = ""; trouble = ""; round++ }
             if (away != null) TvButton("修改在外地址", enabled = !busy) { draft = away.address.toString().trimEnd('/'); editing = true }
             TvButton("重新配对", enabled = !busy, onClick = repair)

@@ -1,5 +1,9 @@
 package com.trackferry.tv
 
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.runtime.DisposableEffect
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -212,7 +216,7 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
         else { attempt = null; error = "配对码过期了，再选一次服务器" }
     }
 
-    Column(Modifier.fillMaxWidth(.9f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.carPage().fillMaxWidth(if (LocalCarFrame.current == null) .9f else 1f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             FerryBrand()
             onBack?.let { StageNav("返回", TvGlyph.Back, onClick = it) }
@@ -265,10 +269,11 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
                 val servers = scan.servers.distinctBy { it.pin ?: it.address.toString() }
                 // 搜到了就把焦点从「输入地址」移到第一台上，按确认就连
                 LaunchedEffect(servers.isNotEmpty()) { withFrameNanos {}; if (servers.isNotEmpty()) first.take() }
+                val found = "在这个网络里找到 ${servers.size} 台，" + handText("选一台，按确认", "点一台来连")
                 Heading(if (onBack != null) "重新配对" else "连接你的曲库", when {
                     busy -> "正在连接…"
                     scan.failed -> "这台电视暂时没法搜局域网，输入地址也能连。"
-                    servers.isNotEmpty() -> "在这个网络里找到 ${servers.size} 台，选一台，按确认"
+                    servers.isNotEmpty() -> found
                     settled -> "这个网络里没找到。电视和 NAS 不在同一个网络，或者要从外面连，就输入地址。"
                     else -> "正在这个网络里找 TrackFerry…"
                 })
@@ -370,7 +375,7 @@ private fun PairCode(attempt: PairAttempt, trouble: String, focus: Modifier, can
             }
             TvButton("取消配对", focus.hang(), onClick = cancel)
         }
-        Countdown(left, 300)
+        if ((LocalCarFrame.current?.width ?: 960.dp) >= 560.dp) Countdown(left, 300)
     }
 }
 
@@ -411,18 +416,27 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
     val field = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val touching = carTouching()
+    val at = remember { arrayOf<LayoutCoordinates?>(null) }
+    val focusBySelf = remember { booleanArrayOf(false) } // 这个框自己放开了手指的焦点
+    fun release() { if (focusBySelf[0]) { focusBySelf[0] = false; CarTouch.done() } }
+    DisposableEffect(Unit) { onDispose { release() } }
     fun edit() {
+        if (touching) { focusBySelf[0] = true; CarTouch.start { at[0]?.takeIf { it.isAttached }?.boundsInRoot() } }
         // 接着原来的内容改，光标放在末尾
         draft = TextFieldValue(value, TextRange(value.length))
         editing = true
     }
     fun rest() {
         keyboard?.hide()
-        runCatching { box.requestFocus() }
+        if (focusBySelf[0]) { release(); focusManager.clearFocus(force = true) }
+        else runCatching { box.requestFocus() }
         editing = false
     }
+    // 用手指点「输入地址」进来的，没有焦点来触发，直接开始输入
+    LaunchedEffect(Unit) { if (touching && !opened) { opened = true; edit() } }
     LaunchedEffect(editing) {
-        if (!editing) return@LaunchedEffect
+        if (!editing) { release(); return@LaunchedEffect }
         withFrameNanos {}
         runCatching { field.requestFocus() }
         keyboard?.show()
@@ -465,6 +479,7 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
                 focusManager.moveFocus(go)
                 true
             }
+            .onGloballyPositioned { at[0] = it }
             .clickable(remember { MutableInteractionSource() }, indication = null) { if (!editing) edit() }
             .inputLine(focus)
             .padding(horizontal = 4.dp, vertical = 9.dp).semantics { contentDescription = hint },

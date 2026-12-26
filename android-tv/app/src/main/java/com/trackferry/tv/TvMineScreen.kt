@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -78,7 +79,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class SettingItem { Server, Sound, HomeQuality, AwayQuality, Screen, Update, About }
+internal enum class SettingItem { Server, Sound, HomeQuality, AwayQuality, Screen, Car, Update, About }
+
+/** 左栏列哪些。电视上没有「车机模式」。 */
+internal fun settingItems(both: Boolean, car: Boolean): List<SettingItem> = buildList {
+    add(SettingItem.Server)
+    add(SettingItem.Sound)
+    add(SettingItem.HomeQuality)
+    if (both) add(SettingItem.AwayQuality)
+    add(SettingItem.Screen)
+    if (car) add(SettingItem.Car)
+    add(SettingItem.Update)
+    add(SettingItem.About)
+}
 
 private val OnlineGreen = Color(0xFF6FE0B8)
 
@@ -110,7 +123,13 @@ internal fun TvMineScreen(
     val sound by SoundSettings.preset.collectAsState()
     val awake by ScreenSettings.awake.collectAsState()
     val step by TvUpdate.step.collectAsState()
-    var shown by remember { mutableStateOf(SettingItem.Server) }
+    val offered by CarMode.offered.collectAsState()
+    val carOn by CarMode.on.collectAsState()
+    val carSize by CarMode.size.collectAsState()
+    val car = LocalCarFrame.current
+    val touching = carTouching()
+    var aboutPresses by remember { mutableIntStateOf(0) }
+    var shown by remember { mutableStateOf(if (CarMode.takeReturn()) SettingItem.Car else SettingItem.Server) }
     var inRightPane by remember { mutableStateOf(false) }
     val railRequesters = remember { SettingItem.entries.associateWith { FocusRequester() } }
     val rightTarget = remember { FocusRequester() }
@@ -139,17 +158,7 @@ internal fun TvMineScreen(
     }
 
     val both = link.hasBothRoutes
-    val items = remember(both) {
-        buildList {
-            add(SettingItem.Server)
-            add(SettingItem.Sound)
-            add(SettingItem.HomeQuality)
-            if (both) add(SettingItem.AwayQuality)
-            add(SettingItem.Screen)
-            add(SettingItem.Update)
-            add(SettingItem.About)
-        }
-    }
+    val items = remember(both, offered) { settingItems(both, offered) }
 
     fun titleOf(item: SettingItem): String = when (item) {
         SettingItem.Server -> "曲库连接"
@@ -157,6 +166,7 @@ internal fun TvMineScreen(
         SettingItem.HomeQuality -> if (both) "在家音质" else "音质"
         SettingItem.AwayQuality -> "在外音质"
         SettingItem.Screen -> "屏保"
+        SettingItem.Car -> "车机模式"
         SettingItem.Update -> "应用更新"
         SettingItem.About -> "关于"
     }
@@ -167,6 +177,7 @@ internal fun TvMineScreen(
         SettingItem.HomeQuality -> qualityName(if (both) link.homeKbps else link.activeKbps)
         SettingItem.AwayQuality -> qualityName(link.awayKbps)
         SettingItem.Screen -> if (awake) "播放常亮" else "跟随系统"
+        SettingItem.Car -> if (carOn) "已打开" else "已关闭"
         SettingItem.Update -> when (val s = step) {
             is TvUpdate.Step.Available -> "新版 ${s.version}"
             is TvUpdate.Step.Current -> "已是最新"
@@ -181,7 +192,7 @@ internal fun TvMineScreen(
         SettingItem.Server -> TvGlyph.Home
         SettingItem.Sound -> TvGlyph.Volume
         SettingItem.HomeQuality, SettingItem.AwayQuality -> TvGlyph.Discover
-        SettingItem.Screen -> TvGlyph.Screen
+        SettingItem.Screen, SettingItem.Car -> TvGlyph.Screen
         SettingItem.Update -> TvGlyph.Download
         SettingItem.About -> TvGlyph.About
     }
@@ -216,7 +227,7 @@ internal fun TvMineScreen(
                 SettingNavRow(
                     title = titleOf(item),
                     // 右边正开着的这一项，值就写在右边的标题下面，左边不再重复
-                    value = if (shown == item) "" else valueOf(item),
+                    value = if (shown == item || car?.slim == true) "" else valueOf(item),
                     glyph = glyphOf(item),
                     selected = shown == item,
                     alertDot = item == SettingItem.Update && hasUpdate,
@@ -240,14 +251,19 @@ internal fun TvMineScreen(
                         inRightPane = false
                     },
                     onClick = {
-                        if (item == SettingItem.Server) settings()
+                        // 没有焦点时点左边只是换右边那一页，要做什么在右边点
+                        if (touching || car == null && item != shown) shown = item
+                        else if (item == SettingItem.Server) settings()
                         else enterRight()
+                        // 谎称自己是电视、又没有触屏的车机，从这里找出「车机模式」
+                        aboutPresses = if (item == SettingItem.About) aboutPresses + 1 else 0
+                        if (aboutPresses >= 5) CarMode.offer()
                     },
                 )
             }
         }
 
-        Box(Modifier.padding(horizontal = if (short) 22.dp else 36.dp).fillMaxHeight().padding(bottom = 18.dp).width(1.dp)
+        Box(Modifier.padding(horizontal = if (car?.slim == true) 14.dp else if (short) 22.dp else 36.dp).fillMaxHeight().padding(bottom = 18.dp).width(1.dp)
             .background(Brush.verticalGradient(0f to Color.Transparent, .2f to Color.White.copy(alpha = .16f), .75f to Color.White.copy(alpha = .10f), 1f to Color.Transparent)))
 
         Box(
@@ -290,6 +306,7 @@ internal fun TvMineScreen(
                             }
                         }
                         SettingItem.Screen -> ScreenPane(awake, short, rightTarget) { ScreenSettings.choose(context, it) }
+                        SettingItem.Car -> CarPane(carOn, carSize, short, rightTarget)
                         SettingItem.Update -> UpdatePane(nas, version, short, rightTarget)
                         SettingItem.About -> AboutPane(link.server.name, version, short)
                     }
@@ -339,7 +356,7 @@ private fun SettingNavRow(
         modifier = modifier
             .tapToClick(onClick = onClick)
             .fillMaxWidth()
-            .height(if (short) 40.dp else 46.dp)
+            .height((if (short) 40.dp else 46.dp).forTouch(LocalCarFrame.current))
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -582,6 +599,24 @@ private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, on
     }
 }
 
+/* ==================== 车机模式 ==================== */
+
+@Composable
+private fun CarPane(on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester) {
+    val context = LocalContext.current
+    PaneTitle("车机模式", short, if (on) "已打开，手指和旋钮都能用" else "装在车上用时打开")
+    Column {
+        listOf(Triple(true, "打开", "按钮放大，能点能滑，适应各种形状的屏幕"), Triple(false, "关闭", "和电视上一样，用遥控器操作")).forEach { (want, label, desc) ->
+            OptionRow(label, desc, on == want, short, if (on == want) Modifier.focusRequester(focus) else Modifier) { if (on != want) CarMode.choose(context, want) }
+        }
+    }
+    if (on) Column {
+        Text("界面大小", Modifier.padding(start = 16.dp, top = 6.dp, bottom = 4.dp), color = Muted, fontSize = if (short) 13.sp else 15.sp)
+        CarSize.entries.forEach { s -> OptionRow(s.label, s.note, s == size, short) { CarMode.choose(context, s) } }
+        Text("屏幕放不下时会自动收小一些。", Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
+    }
+}
+
 /* ==================== 5. 应用更新 ==================== */
 
 @Composable
@@ -675,7 +710,7 @@ private fun UpdatePane(nas: NasConnection, version: String, short: Boolean, focu
             }
         }
         if (inProgress) {
-            Text("更新会在后台继续，按左键可先逛别的设置", color = Muted, fontSize = 12.5.sp, maxLines = 1)
+            Text(handText("更新会在后台继续，按左键可先逛别的设置", "更新会在后台继续，可以先去别处"), color = Muted, fontSize = 12.5.sp, maxLines = 1)
         }
     }
 }

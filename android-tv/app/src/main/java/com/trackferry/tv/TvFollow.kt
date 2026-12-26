@@ -1,5 +1,7 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.withFrameNanos
@@ -89,7 +91,7 @@ private fun stateLabel(state: String) = when (state) {
  */
 @Composable
 internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) { CarScaled {
         var list by remember { mutableStateOf<List<FollowDevice>?>(null) }
         var error by remember { mutableStateOf("") }
         val first = remember { FocusRequester() }
@@ -110,10 +112,10 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
             withFrameNanos {}
             runCatching { if (filled) first.requestFocus() else if (loaded != null) close.requestFocus() }
         }
-    Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(DialogScrim).carLayer(onDismiss), contentAlignment = Alignment.Center) {
         val shape = RoundedCornerShape(24.dp)
-        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(.62f)
-            .glass(shape, GlassStyle.Dense)
+        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(panelPart(.62f))
+            .glass(shape, GlassStyle.Dense).carPanel()
             .padding(horizontal = 28.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 StageIcon(TvGlyph.Speaker, Modifier.size(30.dp), Ink)
@@ -131,7 +133,7 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
                 }
                 else -> {
                     if (error.isNotBlank()) Text("$error，显示的是刚才的状态", color = Accent, fontSize = 14.sp)
-                    LazyColumn(Modifier.heightIn(max = 328.dp), contentPadding = PaddingValues(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    LazyColumn((if (LocalCarFrame.current == null) Modifier else Modifier.weight(1f, fill = false)).heightIn(max = 328.dp), contentPadding = PaddingValues(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         keyedItemsIndexed(loaded, key = { _, d -> d.kind + ":" + d.id }) { i, d ->
                             FollowRow(d, if (i == 0) Modifier.focusRequester(first) else Modifier) { onPick(FollowTarget(d.id, d.name, d.kind)) }
                         }
@@ -139,12 +141,13 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("声音留在你选的设备上 · 按返回键取消", Modifier.weight(1f), color = Muted.copy(alpha = .72f), fontSize = 13.sp)
+                Text(handText("声音留在你选的设备上 · 按返回键取消", "声音留在你选的设备上"), Modifier.weight(1f), color = Muted.copy(alpha = .72f), fontSize = 13.sp)
+                if (LocalCarFrame.current != null && loaded?.isEmpty() != true) TvButton("取消", onClick = onDismiss)
                 if (loaded != null && loaded.isEmpty()) TvButton("知道了", Modifier.focusRequester(close), onClick = onDismiss)
             }
         }
         }
-    }
+    } }
 }
 
 @Composable
@@ -293,15 +296,18 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 580.dp
         val short = maxHeight < 450.dp
-        val gutter = maxWidth * .075f
-        val coverSide = minOf(maxWidth * .33f, maxHeight * .50f)
+        val car = LocalCarFrame.current
+        val slim = car?.slim == true
+        val tall = car?.tall == true
+        val gutter = gutterOf(maxWidth, .075f, car)
+        val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         AmbientStage(art, tone, d?.playing == true, focus = Offset(.25f, .46f))
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 GlyphButton(if (panel == FollowPanel.Main) "结束跟随" else "返回此刻", TvGlyph.Back, Modifier.focusRequester(exit),
                     onClick = if (panel == FollowPanel.Main) onExit else ::close)
                 Spacer(Modifier.width(4.dp))
-                FerryBrand()
+                if (!slim) FerryBrand()
                 Spacer(Modifier.width(14.dp))
                 FollowChip(target, when {
                     gone -> "已移除"
@@ -309,14 +315,15 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                     d == null -> "连接中"
                     else -> stateLabel(d.state)
                 }, d?.playing == true && !lost)
-                Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!slim) Spacer(Modifier.weight(1f))
+                Row(if (slim) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, if (slim) Alignment.End else Alignment.Start), verticalAlignment = Alignment.CenterVertically) {
                     if (panel == FollowPanel.Main) {
                         if (song != null && talk.items.isNotEmpty()) StageNav("热评", TvGlyph.Talk, Modifier.focusRequester(talkFocus)) { panel = FollowPanel.Comments }
                         if (song != null) StageNav("全屏歌词", TvGlyph.Lyrics, Modifier.focusRequester(lyricsFocus)) { panel = FollowPanel.Lyrics }
                         TvButton("换一台", look = ButtonLook.Nav, onClick = onSwitch)
                     }
-                    StageClock()
+                    if (!slim) StageClock()
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -337,8 +344,7 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                     }
                     else -> {
                         val index by remember(lines, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
-                        Row(Modifier.fillMaxSize().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val cover: @Composable () -> Unit = {
                             val breath = rememberBreath(d.playing)
                             Box(contentAlignment = Alignment.Center) {
                                 GlowCover(seed, art, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
@@ -346,7 +352,9 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                                 }, radius = 20, glow = if (short) 22.dp else 40.dp)
                                 if (!short) CommentBubbles(talk.items, Modifier.matchParentSize())
                             }
-                            Column(Modifier.weight(1f).fillMaxHeight()) {
+                        }
+                        val words: @Composable (Modifier) -> Unit = { room ->
+                            Column(room) {
                                 FitText(song.title, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink,
                                     fontSize = when { short -> 24.sp; compact -> 30.sp; else -> 44.sp }, lineHeight = when { short -> 29.sp; compact -> 36.sp; else -> 52.sp },
                                     fontWeight = FontWeight.SemiBold, letterSpacing = (-.5).sp)
@@ -360,6 +368,14 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                                 LyricFlow(lines, index, position, offset, reading, tone, Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp),
                                     size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f)
                             }
+                        }
+                        val stage = Modifier.fillMaxSize().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp)
+                        if (tall) Column(stage, verticalArrangement = Arrangement.spacedBy(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            cover()
+                            words(Modifier.weight(1f).fillMaxWidth())
+                        } else Row(stage, horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                            cover()
+                            words(Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                 }
@@ -379,8 +395,9 @@ private fun FollowChip(target: FollowTarget, state: String, lit: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (lit) Accent else Muted.copy(alpha = .5f)))
         StageIcon(glyphOf(target.kind), Modifier.size(15.dp), Ink)
-        FitText("跟随 ${target.name}", color = Ink, fontSize = 14.sp, modifier = Modifier.widthIn(max = 220.dp))
-        Text("· $state · 电视静音", color = Muted, fontSize = 13.sp, maxLines = 1)
+        val slim = LocalCarFrame.current?.slim == true
+        FitText("跟随 ${target.name}", color = Ink, fontSize = 14.sp, modifier = Modifier.widthIn(max = if (slim) 130.dp else 220.dp))
+        if (!slim) Text("· $state · 电视静音", color = Muted, fontSize = 13.sp, maxLines = 1)
     }
 }
 

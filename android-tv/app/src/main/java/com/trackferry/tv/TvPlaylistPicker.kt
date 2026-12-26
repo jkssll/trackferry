@@ -165,11 +165,12 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
     }
     Dialog(onDismissRequest = { if (!saving) { if (picking) picking = false else open = false } },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxSize(.86f).glass(RoundedCornerShape(20.dp), GlassStyle.Dense).padding(18.dp),
+        CarScaled { Box(Modifier.fillMaxSize().background(DialogScrim).carLayer { if (!saving) { if (picking) picking = false else open = false } }, contentAlignment = Alignment.Center) {
+            Column(Modifier.fillMaxSize(if (LocalCarFrame.current == null) .86f else .94f).glass(RoundedCornerShape(20.dp), GlassStyle.Dense).carPanel().padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val rows = choices.orEmpty()
                 if (picking) {
+                    CarBack { if (!saving) picking = false }
                     val ids = remember(selected) { rows.map { it.id }.filter { it in selected } }
                     TvPlaylistPicker(nas, PlaylistSong(SongRef(ids.first()), "已选 ${ids.size} 首曲库歌曲"), ids, { saving = it }) {
                         note = it
@@ -213,6 +214,6 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
                     }
                 }
             }
-        }
+        } }
     }
 }

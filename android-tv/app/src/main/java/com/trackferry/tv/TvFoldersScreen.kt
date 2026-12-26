@@ -378,6 +378,7 @@ internal fun TvFoldersScreen(
         }
     }
 
+    val touching = carTouching()
     LaunchedEffect(detail?.folder?.id, error) {
         val d = detail
         withFrameNanos {}
@@ -392,7 +393,7 @@ internal fun TvFoldersScreen(
             val rows = if (d.children.isEmpty()) 0 else 1 + (d.children.size + cols - 1) / cols
             listState.scrollToItem(2 + rows + songIdx)
             withFrameNanos {}
-            if (returnTrackFocus.take()) return@LaunchedEffect
+            if (touching || returnTrackFocus.take()) return@LaunchedEffect // 用手指时放不上焦点，滚到就行
         }
         val backIdx = state.child[d.folder.id]?.let { id -> d.children.indexOfFirst { it.id == id } } ?: -1
         if (backIdx >= 0) {
@@ -400,7 +401,7 @@ internal fun TvFoldersScreen(
             val targetItem = 2 + backIdx / cols
             listState.scrollToItem(targetItem)
             withFrameNanos {}
-            if (returnChildFocus.take()) return@LaunchedEffect
+            if (touching || returnChildFocus.take()) return@LaunchedEffect
         }
         listState.scrollToItem(0)
         withFrameNanos {}
@@ -479,7 +480,9 @@ internal fun TvFoldersScreen(
                         }
                     }
                 }
-                Text("按返回键回到上一级", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp))
+                if (LocalCarFrame.current != null) {
+                    if (parentId.isNotBlank()) TvButton("上一级", glyph = TvGlyph.Back) { detail?.folder?.id?.let { state.track -= it }; state.activeId = parentId }
+                } else Text("按返回键回到上一级", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp))
             }
         }
 
@@ -514,7 +517,9 @@ internal fun TvFoldersScreen(
         val isMixed = folder.directTracks > 0 && folder.childCount > 0
 
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val car = LocalCarFrame.current
             val cols = when {
+                car != null -> (maxWidth / 165.dp).toInt().coerceIn(3, 8)
                 short -> if (maxWidth >= 700.dp) 5 else 4
                 maxWidth >= 820.dp -> 5
                 else -> 4
@@ -808,6 +813,7 @@ private fun TvFolderCard(
         Surface(
             onClick = onClick,
             modifier = modifier
+                .tapToClick(enabled = LocalCarFrame.current != null, onClick = onClick)
                 .width(side)
                 .onFocusChanged { focused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(OpenShape),
