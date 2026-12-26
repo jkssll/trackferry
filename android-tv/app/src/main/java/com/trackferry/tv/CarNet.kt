@@ -112,8 +112,13 @@ internal object CarNet {
     private val bell = Channel<Unit>(Channel.CONFLATED)
     private fun now() = SystemClock.elapsedRealtime()
 
-    fun lost() { out.value = true }
-    fun back() { out.value = false; waiting.value = false }
+    fun lost() { out.value = true; CarKeeper.wake() }
+    fun back() {
+        val wasOffline = out.value
+        out.value = false
+        waiting.value = false
+        if (wasOffline) CarKeeper.wake()
+    }
     fun stuck(on: Boolean) { waiting.value = on }
     /** 系统说网络来了，或回到应用：不等了，马上再试。 */
     fun knock() { bell.trySend(Unit) }
@@ -128,7 +133,7 @@ internal object CarNet {
     }
     fun settle() { signal.settle(now()); poor.value = signal.weak }
     fun steady() { signal.reset(); poor.value = false }
-    fun reset() { steady(); back() }
+    fun reset() { bell.tryReceive(); steady(); back() }
 }
 
 /** 接下来的歌按多少取。用户选的是上限，只有车机在外面、信号差时低一档。 */
@@ -212,11 +217,21 @@ internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope
     val driver = CarDriver(player, this)
     val stopAhead = driver::clearing
     val net = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    val watch = object : ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) = CarNet.knock() }
+    val watch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { CarNet.knock(); CarKeeper.wake() }
+        override fun onLost(network: Network) { CarNet.knock(); CarKeeper.wake() }
+        override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) = CarKeeper.wake()
+    }
     val watched = net != null && android.os.Build.VERSION.SDK_INT >= 24 && runCatching { net.registerDefaultNetworkCallback(watch) }.isSuccess
     try {
         CarStore.stopAhead = stopAhead
         withContext(Dispatchers.IO) { CarStore.open(context) }
+        val playerContext = coroutineContext.minusKey(Job)
+        launch {
+            CarKeeper.monitor(context) { needed, active ->
+                withContext(playerContext) { CarKeepService.update(context, needed, active) }
+            }
+        }
         player.addListener(driver)
         launch { CarNet.weak.drop(1).collect { player.refreshRates() } }
         launch { CarNet.offline.drop(1).collect { if (!it) driver.online() } }
@@ -233,6 +248,7 @@ internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope
         val current = CarStore.stopAhead === stopAhead
         driver.stop(current)
         if (current) {
+            CarKeepService.update(context, false, false)
             CarStore.stopAhead = null
             CarNet.reset()
         }

@@ -172,7 +172,10 @@ internal class TvRemote(
                 val nas = NasPlayback.connection
                 if (nas !== link) bind(nas)
                 val probe = CarMode.on.value && player.playWhenReady && player.playerError.carNetworkFailure()
-                if (nas != null && (NasPlayback.visible || probe || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
+                val keeping = CarMode.on.value && CarKeeper.pending && !CarMode.keepPaused.value && !CarKeepService.timedOut
+                if (nas != null && CarMode.on.value && CarKeeper.rejected === nas) {
+                    handleRejection(nas, true)
+                } else if (nas != null && (NasPlayback.visible || keeping || probe || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
                     report(nas)
                 }
                 if (!CarMode.on.value) save(false)
@@ -368,36 +371,44 @@ internal class TvRemote(
         catch (e: Exception) {
             if (NasPlayback.connection?.link?.server?.pin?.let { it != nas.link.server.pin } == true) return
             if (e is TvHttpError && e.status == 401) {
-                if (reportingInCar && !CarMode.on.value) return
-                if (CarMode.on.value) {
-                    if (NasPlayback.connection !== nas) return
-                    nas.link.server.verifyBeforeUse = true
-                    val verified = withContext(Dispatchers.IO) {
-                        try { nas.verifyServer(); true }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { false }
-                    }
-                    // 同一服务器也可能换了线路或重新配对。只处理发出上报的那份连接。
-                    if (!CarMode.on.value || NasPlayback.connection !== nas) return
-                    if (!verified) {
-                        CarNet.lost()
-                        reportFailed(nas)
-                        return
-                    }
-                }
-                NasPlayback.revoked.value = true
-                NasPlayback.connection = null
-                player.stop(); player.clearMediaItems()
-                if (CarMode.on.value) CarStore.stopAhead?.invoke()
-                if (CarMode.on.value) withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    TvCredentials(context).clearNow()
-                    CarStore.open(context)
-                    CarStore.wipe()
-                }
+                handleRejection(nas, reportingInCar)
             } else {
                 reportFailed(nas)
                 if (CarMode.on.value && failures >= 3 && linkState(e) == LinkState.Lost) CarNet.lost()
             }
+        }
+    }
+
+    private suspend fun handleRejection(nas: NasConnection, reportingInCar: Boolean) {
+        try {
+            if (reportingInCar && !CarMode.on.value) return
+            if (CarMode.on.value) {
+                if (NasPlayback.connection !== nas) return
+                nas.link.server.verifyBeforeUse = true
+                val verified = withContext(Dispatchers.IO) {
+                    try { nas.verifyServer(); true }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { false }
+                }
+                // 同一服务器也可能换了线路或重新配对。只处理发出上报的那份连接。
+                if (!CarMode.on.value || NasPlayback.connection !== nas) return
+                if (!verified) {
+                    CarNet.lost()
+                    reportFailed(nas)
+                    return
+                }
+            }
+            NasPlayback.revoked.value = true
+            NasPlayback.connection = null
+            player.stop(); player.clearMediaItems()
+            if (CarMode.on.value) CarStore.stopAhead?.invoke()
+            if (CarMode.on.value) withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                TvCredentials(context).clearNow()
+                CarStore.open(context)
+                CarStore.wipe()
+            }
+        } finally {
+            if (reportingInCar) CarKeeper.checked(nas)
         }
     }
 

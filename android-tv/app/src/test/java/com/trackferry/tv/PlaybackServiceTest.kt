@@ -47,6 +47,58 @@ class PlaybackServiceTest {
         }
     }
 
+    @Test fun ordinaryTvCreatesNoCarStorageOrKeeperAndSendsNoTraffic() {
+        val app = RuntimeEnvironment.getApplication()
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor {
+            requests.incrementAndGet()
+            throw java.io.IOException("不应请求")
+        }.build()
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+        try {
+            start(touch = true, on = false) {
+                shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                assertTrue(app.noBackupFilesDir.list().orEmpty().none { it.startsWith("car_") })
+                assertNull(shadowOf(app).nextStartedService)
+                assertEquals(0, requests.get())
+            }
+        } finally { NasPlayback.connection = null }
+    }
+
+    @Test fun dataSyncStartsOnlyWhenVisibleAndTimeoutReleasesWakeLock() {
+        val app = RuntimeEnvironment.getApplication()
+        CarMode.choose(app, CarKeep.Off)
+        CarMode.choose(app, true)
+        val controller = Robolectric.buildService(CarKeepService::class.java).create()
+        try {
+            CarKeepService.update(app, true, true)
+            assertNull(shadowOf(app).nextStartedService)
+            NasPlayback.visible = true
+            CarKeepService.update(app, true, true)
+            val intent = shadowOf(app).nextStartedService
+            assertEquals(CarKeepService::class.java.name, intent.component?.className)
+            val service = controller.get()
+            service.onStartCommand(intent, 0, 1)
+            assertEquals(PlaybackService::class.java.name, shadowOf(app).nextStartedService.component?.className)
+            val lock = org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock()
+            assertTrue(lock.isHeld)
+            service.onTimeout(1, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            assertFalse(lock.isHeld)
+            CarKeepService.update(app, true, true)
+            assertNull(shadowOf(app).nextStartedService)
+            CarKeepService.opened()
+            CarKeepService.update(app, true, true)
+            assertNotNull(shadowOf(app).nextStartedService)
+        } finally {
+            CarKeepService.update(app, false, false)
+            CarKeepService.opened()
+            NasPlayback.visible = false
+            CarMode.choose(app, false)
+            controller.destroy()
+        }
+    }
+
     @Test fun hiddenEntryCanBeUnlockedWhileRunning() = start(touch = false, on = false) { session ->
         val original = session.player
         original.setMediaItem(MediaItem.fromUri("asset:///song"), 1234)

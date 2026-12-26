@@ -155,8 +155,8 @@ internal object CarKeeper {
         val owner = CarLibrary.owner(nas.link)
         val lists = CarLibrary.lists(owner)
         val tasks = CarLibrary.tasks(owner).toMutableMap()
-        private val waiting = PriorityQueue(compareBy<KeepTask> { it.next }.thenBy { it.song.id })
-        private val extras = PriorityQueue(compareBy<KeepTask> { it.next }.thenBy { it.song.id })
+        private val waiting = PriorityQueue(16, compareBy<KeepTask> { it.next }.thenBy { it.song.id })
+        private val extras = PriorityQueue(16, compareBy<KeepTask> { it.next }.thenBy { it.song.id })
         private val running = mutableMapOf<Long, Transfer>()
         private val results = Channel<Pair<Transfer, Throwable?>>(Channel.UNLIMITED)
         private val samples = ArrayDeque<Pair<Long, Long>>()
@@ -301,7 +301,7 @@ internal object CarKeeper {
             if (!allowed()) {
                 if (running.isNotEmpty()) stop()
                 return when {
-                    CarMode.keepPaused.value -> KeepStatus.Paused
+                    CarMode.keepPaused.value || CarKeepService.timedOut -> KeepStatus.Paused
                     shortage > 0 -> KeepStatus.NoSpace
                     offline -> KeepStatus.Offline
                     metered -> KeepStatus.Metered

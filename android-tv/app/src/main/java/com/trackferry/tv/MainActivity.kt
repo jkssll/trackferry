@@ -200,7 +200,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         mv.show?.wake()
         NasPlayback.visible = true
-        if (CarMode.on.value) CarNet.knock()
+        if (CarMode.on.value) { CarKeepService.opened(); CarNet.knock() }
         nas?.let { current -> lifecycleScope.launch(Dispatchers.IO) { TvBrand.sync(current, applicationContext) } }
         if (nas != null && NasPlayback.remoteSelection.value != null) { page = Page.Player; NasPlayback.remoteSelection.value = null }
         connect()
