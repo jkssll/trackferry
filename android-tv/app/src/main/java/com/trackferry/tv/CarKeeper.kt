@@ -163,9 +163,7 @@ internal object CarKeeper {
 
     suspend fun available(context: Context): Long = withContext(Dispatchers.IO) {
         check(CarMode.on.value)
-        CarStore.open(context)
-        check(CarLibrary.trusted)
-        CarStore.available().coerceAtLeast(0)
+        CarStore.available(context).coerceAtLeast(0)
     }
 
     /** 估算整批音频的大小。按编号去重，未知原文件不套用猜测的码率。 */

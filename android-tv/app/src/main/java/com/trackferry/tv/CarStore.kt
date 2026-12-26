@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -486,7 +487,11 @@ internal object CarStore {
     /** 盘上的空闲已经扣了写出的片段。另留出所有写入者的剩余部分，包括还没提交的缓冲。 */
     internal var freeSpace: (File) -> Long = { it.usableSpace }
     private fun available(dir: File) = freeSpace(dir) - spareSpace(dir.totalSpace) - writing.sumOf { it.remaining() }
-    @Synchronized fun available() = root?.let { if (it.exists()) it else it.parentFile }?.let(::available) ?: 0L
+    @Synchronized fun available(context: Context? = null): Long {
+        // 只查空间不打开 SimpleCache。即使开着自动存歌，首次查询也不创建目录。
+        val dir = root ?: context?.let(::home) ?: return 0L
+        return available(if (dir.exists()) dir else dir.parentFile ?: return 0L)
+    }
     @Synchronized fun busy(track: Long) = writing.any { it.track == track }
     @Synchronized fun originalBytes(track: Long, mine: String) = version(carKey(mine, track, 0))?.total
     @Synchronized fun progress(track: Long, kbps: Int, mine: String): Pair<Long, Long> {
@@ -511,7 +516,7 @@ internal object CarStore {
         val locked = writing.mapTo(HashSet()) { it.track }
         locked.addAll(keep)
         // 下载可能在下一次播放器轮询前就开始腾空间，已固定的旧音质也要保留。
-        for (uri in pins.keys) Uri.parse(uri).getQueryParameter("track")?.toLongOrNull()?.let(locked::add)
+        for (uri in pins.keys) uri.toUri().getQueryParameter("track")?.toLongOrNull()?.let(locked::add)
         key.substringAfter('/').substringBefore('/').toLongOrNull()?.let(locked::add)
         val room = makeRoom(copies.values.filterNot { kept(it.key) }, need,
             automatic + writing.filterNot { kept(it.key) }.sumOf { it.reserved }, limit, available(dir), 0, locked)

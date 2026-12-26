@@ -229,6 +229,18 @@ class CarKeeperTest {
         } finally { CarStore.freeSpace = free }
     }
 
+    @Test fun checkingFreeSpaceDoesNotInitializeAutomaticStorage() = runBlocking {
+        CarMode.choose(app, CarKeep.Half)
+        val folder = java.io.File(app.noBackupFilesDir, "car_songs")
+        assertFalse(folder.exists())
+        val free = CarStore.freeSpace
+        try {
+            CarStore.freeSpace = { spareSpace(it.totalSpace) + 64 }
+            assertEquals(64L, CarKeeper.available(app))
+            assertFalse(folder.exists())
+        } finally { CarStore.freeSpace = free }
+    }
+
     @Test fun shortageStopsNewRequestsAndReportsBytesUntilRetry() = runBlocking {
         count = 1
         CarKeeper.allowMetered(app, true)
