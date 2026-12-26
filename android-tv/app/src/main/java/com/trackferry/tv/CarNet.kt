@@ -403,7 +403,12 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
 
     /** 当前歌只由播放器写，切歌后也不追着补。提前存的歌写完再查，播放器可能占着同一段。 */
     private fun store(nas: NasConnection) {
-        if (CarKeeper.pending || CarMode.keep.value == CarKeep.Off || last == cleared) { rest(); return }
+        if (CarKeeper.pending) {
+            CarStore.keep = setOfNotNull(track)
+            rest()
+            return
+        }
+        if (CarMode.keep.value == CarKeep.Off || last == cleared) { rest(); return }
         val items = near().map(player::getMediaItemAt).filter { it.libraryTrack != null }.distinctBy { it.libraryTrack }
         CarStore.keep = items.mapNotNullTo(HashSet()) { it.libraryTrack }
         busy = if (player.isLoading) busy + 1 else 0

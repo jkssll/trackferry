@@ -1,7 +1,6 @@
 package com.trackferry.tv
 
 import android.net.ConnectivityManager
-import android.os.SystemClock
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -31,6 +30,9 @@ class CarKeeperTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val pool = Executors.newFixedThreadPool(6)
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val fragmentWritten = java.util.concurrent.CountDownLatch(1)
+    private val continueFile = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var large = false
     private val counts = ConcurrentHashMap<Long, Int>()
     private val playing = AtomicInteger()
     private val peak = AtomicInteger()
@@ -59,12 +61,18 @@ class CarKeeperTest {
                         val songs = (1..count).joinToString(",") { n -> """{"id":$n,"title":"歌$n","duration_ms":180000}""" }
                         """{"tracks":[$songs,{"id":0,"title":"在线","online":"x"}]}""".toByteArray()
                     }
-                    audio -> ByteArray(512) { id.toByte() }
+                    audio -> ByteArray(if (large) 4 shl 20 else 512) { id.toByte() }
                     else -> "{}".toByteArray()
                 }
                 it.responseHeaders.add("Content-Type", if (audio) "audio/mpeg" else "application/json")
                 it.sendResponseHeaders(if (audio) status else 200, bytes.size.toLong())
-                it.responseBody.write(bytes)
+                if (audio && large) {
+                    it.responseBody.write(bytes, 0, 3 shl 20)
+                    it.responseBody.flush()
+                    fragmentWritten.countDown()
+                    continueFile.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    it.responseBody.write(bytes, 3 shl 20, 1 shl 20)
+                } else it.responseBody.write(bytes)
             }
         }
         server.start()
@@ -137,8 +145,61 @@ class CarKeeperTest {
             await { it.status == KeepStatus.Metered }
             assertEquals(1, counts[1])
             CarKeeper.allowMetered(app, true)
-            await { it.status == KeepStatus.Complete }
+            assertEquals(1, await { it.status == KeepStatus.Complete }.stored)
             assertEquals(2, counts[1])
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun firstFragmentIsCommittedWhileServerIsStillSending() = runBlocking {
+        count = 1
+        large = true
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            assertTrue(fragmentWritten.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            await { it.bytes >= 3L shl 20 }
+            val files = java.io.File(app.noBackupFilesDir, "car_songs").walkTopDown().filter { it.extension == "exo" }.toList()
+            assertTrue(files.any { it.length() == 2L shl 20 })
+            assertTrue(files.size >= 2)
+            assertTrue(CarStore.stored(1).isEmpty())
+            continueFile.countDown()
+            assertEquals(4L shl 20, await { it.status == KeepStatus.Complete }.bytes)
+        } finally { continueFile.countDown(); monitor.cancelAndJoin() }
+    }
+
+    @Test fun shortageStopsNewRequestsAndReportsBytesUntilRetry() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val free = CarStore.freeSpace
+        CarStore.freeSpace = { spareSpace(it.totalSpace) + 100 }
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            val result = await { it.status == KeepStatus.NoSpace }
+            assertEquals(1, result.shortSongs)
+            assertEquals(412L, result.shortBytes)
+            CarStore.freeSpace = free
+            CarKeeper.retry()
+            assertEquals(1, await { it.status == KeepStatus.Complete }.stored)
+        } finally { CarStore.freeSpace = free; monitor.cancelAndJoin() }
+    }
+
+    @Test fun rejectedAudioBlocksOtherRequestsUntilTheConnectionIsVerified() = runBlocking {
+        count = 20
+        status = 401
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.status == KeepStatus.Offline }
+            assertTrue(nas.link.server.verifyBeforeUse)
+            assertSame(nas, CarKeeper.rejected)
+            assertTrue(counts.size in 1..3)
+            assertSame(nas, NasPlayback.connection)
         } finally { monitor.cancelAndJoin() }
     }
 }

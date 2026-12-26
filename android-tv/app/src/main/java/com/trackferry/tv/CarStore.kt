@@ -107,7 +107,7 @@ internal fun makeRoom(copies: List<CarCopy>, need: Long, used: Long, limit: Long
 
 /** 曲库里的文件换过了，和手上这份对不上。 */
 internal class SongChanged : IOException("这首歌的文件换过了")
-internal class NoRoom(val shortage: Long = 0) : IOException("车机空间不够")
+internal class NoRoom(val shortage: Long, val total: Long) : IOException("车机空间不够")
 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal object CarStore {
@@ -127,7 +127,6 @@ internal object CarStore {
     @Volatile private var cache: SimpleCache? = null
     @Volatile private var root: File? = null
     private val copies = ConcurrentHashMap<String, CarCopy>()
-    private val cacheKeysWithLength = hashSetOf<String>()
     private val byTrack = ConcurrentHashMap<String, Set<String>>()
     private val extraSizes = mutableMapOf<String, Long>()
     private val keptExtras = mutableSetOf<String>()
@@ -188,7 +187,6 @@ internal object CarStore {
         database = null
         CarLibrary.close()
         root = null
-        cacheKeysWithLength.clear()
         byTrack.clear()
         artwork.clear()
         extraSizes.clear()
@@ -297,6 +295,7 @@ internal object CarStore {
         val key = carKey(owner(), track, pins.remove(uri.toString()) ?: return false)
         if (copies[key] == null) return false
         drop(key)
+        if (kept(key)) CarKeeper.changed()
         return true
     }
     /** 很短的歌可能已经写完了。由 IO 线程在核对前补齐歌名。 */
@@ -342,7 +341,6 @@ internal object CarStore {
         val discard = HashSet<String>()
         for (key in keys) {
             try { cache?.removeResource(key) } catch (_: Exception) { continue }
-            cacheKeysWithLength.remove(key)
             doomed.remove(key)
             forget(key)?.let { discard.addAll(it.files()) }
         }
@@ -369,7 +367,7 @@ internal object CarStore {
         if (full != null) return full.bytes to full.bytes
         val partial = copies[key]?.bytes ?: 0L
         val active = writing.firstOrNull { it.key == key }
-        if (active == null && partial == 0L && key !in cacheKeysWithLength) return 0L to 0L
+        if (active == null && partial == 0L) return 0L to 0L
         return (active?.done ?: partial) to (version(key)?.total ?: 0L)
     }
 
@@ -550,7 +548,6 @@ internal object CarStore {
                 seen = got
                 synchronized(CarStore) {
                     if (since == generation && version(key) == null) {
-                        cacheKeysWithLength.add(key)
                         edit(key, TOTAL to got.total, STAMP to got.stamp)
                     }
                 }
@@ -589,7 +586,7 @@ internal object CarStore {
             done = store.getCachedBytes(key, 0, C.LENGTH_UNSET.toLong())
             reserved = (total - done).coerceAtLeast(0)
             val shortage = reserve(key, reserved)
-            if (shortage > 0) { if (strict) throw NoRoom(shortage); return }
+            if (shortage > 0) { if (strict) throw NoRoom(shortage, total); return }
             attempt {
                 // Media3 1.9.4 未设标志时即使传了分片大小也会整首只写一片。
                 val fragmented = spec.buildUpon().setFlags(spec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build()
@@ -602,7 +599,11 @@ internal object CarStore {
         }
         override fun close() = synchronized(CarStore) {
             if (!writing.remove(this)) return
-            try { attempt { to?.close() } } finally { to = null; settle(key) }
+            try { attempt { to?.close() } } finally {
+                to = null
+                settle(key)
+                if (!strict && kept(key) && copies[key]?.full == true) CarKeeper.changed()
+            }
         }
         private fun attempt(block: () -> Unit) {
             try { block() } catch (e: Exception) {

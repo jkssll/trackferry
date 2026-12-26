@@ -183,16 +183,16 @@ internal object CarKeeper {
 
     private class Batch(val nas: NasConnection, val version: Long, val context: Context) {
         val owner = CarLibrary.owner(nas.link)
-        val lists = CarLibrary.lists(owner)
-        val tasks = CarLibrary.tasks(owner).toMutableMap()
+        private val lists = CarLibrary.lists(owner)
+        private val tasks = CarLibrary.tasks(owner).toMutableMap()
         private val waiting = PriorityQueue(16, compareBy<KeepTask> { it.next }.thenBy { it.song.id })
         private val extras = PriorityQueue(16, compareBy<KeepTask> { it.next }.thenBy { it.song.id })
         private val running = mutableMapOf<Long, Transfer>()
         private val results = Channel<Pair<Transfer, Throwable?>>(Channel.UNLIMITED)
         private val samples = ArrayDeque<Pair<Long, Long>>()
-        private var shortage = 0L
+        @Volatile private var shortage = 0L
         private var offline = false
-        private var metered = false
+        @Volatile private var metered = false
         private var network: Network? = null
         private val net = context.getSystemService(ConnectivityManager::class.java)
 
@@ -288,7 +288,8 @@ internal object CarKeeper {
                 val t = actual(old)
                 val next = when {
                     status == 401 -> { rejected(nas); t }
-                    space != null -> { shortage = maxOf(shortage, space.shortage); t }
+                    // 一个片段都没写下时 SimpleCache 会回收空键，保留响应头里的真实长度。
+                    space != null -> { shortage = maxOf(shortage, space.shortage); t.copy(total = space.total) }
                     transfer.extra && t.phase == KeepPhase.Stored ->
                         if (error == null || status == 404 || old.attempts >= 4) t.copy(dressed = true, attempts = 0, next = 0)
                         else t.copy(attempts = old.attempts + 1, next = System.currentTimeMillis() + retryTimes[old.attempts])
@@ -396,11 +397,13 @@ internal object CarKeeper {
     suspend fun monitor(context: Context, service: suspend (Boolean, Boolean) -> Unit) = withContext(Dispatchers.IO) {
         var last = -1_000L
         var batch: Batch? = null
+        var published: Batch? = null
         try {
             while (isActive && CarMode.on.value) {
                 val nas = NasPlayback.connection
                 val version = revision.get()
                 if (batch?.nas !== nas || batch?.version != version) {
+                    if (batch != null && batch.nas.link.server.pin != nas?.link?.server?.pin) confirmed = null
                     batch?.stop()
                     batch = if (nas == null) null else {
                         CarStore.open(context, nas.link)
@@ -415,7 +418,10 @@ internal object CarKeeper {
                     service(needsService, status == KeepStatus.Saving && !yielding)
                 }
                 if (now - last >= 1000) {
-                    shown.value = batch?.snapshot(status, now) ?: KeepProgress()
+                    if (batch !== published || status != shown.value.status || status == KeepStatus.Saving) {
+                        shown.value = batch?.snapshot(status, now) ?: KeepProgress()
+                        published = batch
+                    }
                     last = now
                 }
                 withTimeoutOrNull((last + 1000 - now).coerceAtLeast(1)) { bell.receive() }
