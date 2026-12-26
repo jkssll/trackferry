@@ -21,7 +21,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -259,30 +261,10 @@ class MainActivity : ComponentActivity() {
      * 两个地址同时试，在家的先等一秒半；一共最多等六秒，免得在地库里一直转圈。
      */
     private suspend fun startInCar(previous: TvLink) {
-        val ordered = listOfNotNull(previous.server, previous.alternate).sortedBy { if (it.web) 1 else 0 }
-        val tries = ordered.map { cand ->
-            lifecycleScope.async(Dispatchers.IO) { runCatching { TvClient.probe(cand.address, previous.server.pin, cand.web) } }
+        val link = lifecycleScope.carRoute(previous) { cand ->
+            withContext(Dispatchers.IO) { TvClient.probe(cand.address, previous.server.pin, cand.web) }
         }
-        val answers = arrayOfNulls<Result<Server>>(tries.size)
-        val matched = withTimeoutOrNull(6_000) {
-            if (tries.size > 1) withTimeoutOrNull(1_500) { answers[0] = tries[0].await() }
-            for (i in tries.indices.sortedBy { if (answers[0] == null && it == 0) 1 else 0 }) {
-                val got = tries[i].await().also { answers[i] = it }
-                got.getOrNull()?.let { server -> return@withTimeoutOrNull previous.copy(server = server, alternate = ordered.firstOrNull { it.address != ordered[i].address }) }
-            }
-            null
-        }
-        tries.forEach { it.cancel() }
-        when {
-            matched != null -> useLink(matched)
-            answers.any { a -> a?.exceptionOrNull()?.let(::linkState) == LinkState.Rejected } -> page = Page.Setup
-            else -> {
-                val primary = ordered.indexOf(previous.server)
-                if (needsVerification(answers[primary]?.exceptionOrNull())) previous.server.verifyBeforeUse = true
-                CarNet.lost()
-                useLink(previous)
-            }
-        }
+        if (link == null) page = Page.Setup else useLink(link)
     }
 
     private fun paired(new: TvLink) {
@@ -411,4 +393,32 @@ class MainActivity : ComponentActivity() {
         controller = null
         if (previous != null) MediaController.releaseFuture(previous)
     }
+}
+
+/** 探测开在界面的作用域里，超时时不用再等阻塞中的 HTTP 请求退出。null 表示服务器拒绝配对。 */
+internal suspend fun CoroutineScope.carRoute(previous: TvLink, probe: suspend (Server) -> Server): TvLink? {
+    val routes = listOfNotNull(previous.server, previous.alternate).sortedBy { it.web }
+    val tries = routes.map { server -> async { runCatching { probe(server) } } }
+    val pending = tries.indices.toMutableList()
+    val errors = arrayOfNulls<Throwable>(routes.size)
+    val chosen = try {
+        withTimeoutOrNull(6_000) {
+            if (routes.size > 1) withTimeoutOrNull(1_500) { tries.first().join() }
+            while (pending.isNotEmpty()) {
+                val index = select<Int> { for (i in pending) tries[i].onJoin { i } }
+                pending.remove(index)
+                val result = tries[index].await()
+                result.getOrNull()?.let { server ->
+                    return@withTimeoutOrNull previous.copy(server = server, alternate = routes.firstOrNull { it.address != server.address })
+                }
+                errors[index] = result.exceptionOrNull()
+            }
+            null
+        }
+    } finally { tries.forEach { it.cancel() } }
+    if (chosen != null) return chosen
+    if (errors.any { it is TvHttpError && it.status == 401 }) return null
+    if (needsVerification(errors[routes.indexOf(previous.server)])) previous.server.verifyBeforeUse = true
+    CarNet.lost()
+    return previous
 }

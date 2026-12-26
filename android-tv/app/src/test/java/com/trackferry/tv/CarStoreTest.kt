@@ -8,6 +8,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
 import java.io.IOException
 
 class CarStoreTest {
@@ -102,6 +104,30 @@ class CarStoreTest {
         assertEquals(listOf(5), aheadOf(6, 4, Player.REPEAT_MODE_OFF))
         assertEquals(emptyList<Int>(), aheadOf(6, 4, Player.REPEAT_MODE_ONE))
         assertEquals(emptyList<Int>(), aheadOf(1, 0, Player.REPEAT_MODE_ALL))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun homeGetsAHeadStartThenEitherRouteCanWin() = runTest {
+        val home = link(false).server
+        val away = link(true).server.copy(address = "https://music.example.com:4430/".toHttpUrl())
+        val previous = link(false).copy(alternate = away)
+        suspend fun race(local: Long, remote: Long, elapsed: Long): Server? {
+            val start = testScheduler.currentTime
+            val selected = carRoute(previous) { delay(if (it.web) remote else local); it }
+            assertEquals(elapsed, testScheduler.currentTime - start)
+            return selected?.server
+        }
+        assertEquals(home, race(1_400, 100, 1_400))
+        assertEquals(away, race(7_000, 100, 1_500))
+        assertEquals(home, race(1_600, 7_000, 1_600))
+        assertEquals(away, race(3_000, 2_000, 2_000))
+        assertEquals(home, race(7_000, 8_000, 6_000))
+        assertTrue(CarNet.offline.value)
+        val saved = link(true)
+        assertEquals(saved, carRoute(saved) { throw IdentityMismatch() })
+        assertTrue(saved.server.verifyBeforeUse)
+        assertNull(carRoute(previous) { throw TvHttpError(401, "") })
+        CarNet.reset()
     }
 
     @Test fun retriesSpreadOut() {

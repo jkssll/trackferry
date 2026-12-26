@@ -5,7 +5,12 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.media3.exoplayer.analytics.PlayerId
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -43,6 +48,35 @@ class CarServiceTest {
         server.verifyBeforeUse = false
         http.newCall(request).execute().close()
         assertEquals(1, sent)
+    }
+
+    @Test fun wrappedShuffleStartsWithTheFirstPlayableSong() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+        try {
+            TvOrder.keepListOrder(player)
+            player.setMediaItems((1..5).map { MediaItem.Builder().setMediaId(it.toString()).setUri(MEDIA_ORIGIN).build() }, 4, 0)
+            player.startMode("shuffle", arranged = true)
+            player.seekToDefaultPosition(2)
+            TvOrder.roundOver(player, 4, 2)
+            assertEquals("3", player.currentMediaItem?.mediaId)
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals("5", player.getMediaItemAt(0).mediaId)
+            assertEquals((1..5).toSet(), List(5) { player.getMediaItemAt(it).mediaId.toInt() }.toSet())
+        } finally { player.release() }
+    }
+
+    @Test fun repeatedStreamFailuresStopUntilANewLoad() {
+        val context = RuntimeEnvironment.getApplication()
+        CarMode.choose(context, true)
+        val policy = CarRetry()
+        val spec = DataSpec(android.net.Uri.parse(MEDIA_ORIGIN))
+        fun retry(count: Int) = policy.getRetryDelayMsFor(LoadErrorInfo(LoadEventInfo(1, spec, 0),
+            MediaLoadData(C.DATA_TYPE_MEDIA), IOException(), count))
+        assertEquals(listOf(1000L, 2000L, 4000L, C.TIME_UNSET), (1..4).map(::retry))
+        assertEquals(1000L, retry(1))
+        CarMode.choose(context, false)
+        assertEquals(0L, retry(1))
+        CarNet.reset()
     }
 
     @Test fun samePlayerSwitchesBufferAndRetryOnEachPrepare() {

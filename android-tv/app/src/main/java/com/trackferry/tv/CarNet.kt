@@ -133,7 +133,7 @@ internal object CarNet {
 internal fun TvLink.kbpsNow(): Int = kbpsFor(CarMode.on.value, CarNet.weak.value)
 internal fun TvLink.kbpsFor(car: Boolean, weak: Boolean): Int = if (car && weak && server.web) lowerRate(activeKbps) else activeKbps
 
-/** 取流断了一直接着试，从断的地方续；文件不对、服务器明说不行的不硬试。 */
+/** Media3 在取流有进展时会重置 errorCount。连续失败三次后交回服务低频探测。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class CarRetry : DefaultLoadErrorHandlingPolicy() {
     override fun getMinimumLoadableRetryCount(dataType: Int): Int =
@@ -141,13 +141,13 @@ internal class CarRetry : DefaultLoadErrorHandlingPolicy() {
 
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         if (!CarMode.on.value) return super.getRetryDelayMsFor(info)
+        if (info.errorCount > 3) return C.TIME_UNSET
         val e = info.exception
-        val few = { if (info.errorCount > 3) C.TIME_UNSET else super.getRetryDelayMsFor(info) }
         return when {
             e is SongChanged || e is HttpDataSource.InvalidContentTypeException -> C.TIME_UNSET
-            e is HttpDataSource.InvalidResponseCodeException -> if (e.responseCode >= 500 || e.responseCode == 408 || e.responseCode == 429) few() else C.TIME_UNSET
+            e is HttpDataSource.InvalidResponseCodeException -> if (e.responseCode >= 500 || e.responseCode == 408 || e.responseCode == 429) super.getRetryDelayMsFor(info) else C.TIME_UNSET
             e is HttpDataSource.HttpDataSourceException || e.javaClass == IOException::class.java -> { CarNet.broke(); retryDelay(info.errorCount, 15_000) }
-            else -> few()
+            else -> super.getRetryDelayMsFor(info)
         }
     }
 }
@@ -249,10 +249,15 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
 
     override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK) soughtAt = now()
-        direction = if (reason == Player.DISCONTINUITY_REASON_SEEK && new.mediaItemIndex == old.mediaItemIndex - 1) -1 else 1
+        val previous = old.mediaItemIndex - 1
+        direction = if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+            (new.mediaItemIndex == previous || previous < 0 && new.mediaItemIndex == player.mediaItemCount - 1)) -1 else 1
     }
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         fixes = 0
+        restartedAt = 0L
+        stalledAt = 0L
+        CarNet.stuck(false)
         rest()
         CarStore.ended(playing)
         playing = mediaItem?.address
@@ -330,7 +335,7 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         if (stalledAt == 0L) stalledAt = now()
         if (CarStore.playable(item.address)) {
             CarNet.stuck(false)
-            if (now() - stalledAt >= 1_500 && now() - restartedAt > 10_000) restart()
+            if (now() - stalledAt >= 1_500 && (restartedAt == 0L || now() - restartedAt >= 30_000)) restart()
             return
         }
         if (now() - stalledAt < skipAfter(player.currentPosition)) return
@@ -338,11 +343,13 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         searchedAt = now()
         val have = CarStore.tracks()
         fun find(step: Int) = nextStored(player.mediaItemCount, player.currentMediaItemIndex, step, player.repeatMode != Player.REPEAT_MODE_OFF) { player.getMediaItemAt(it).libraryTrack in have }
-        val to = find(direction).takeIf { it >= 0 || direction > 0 } ?: find(1)
+        val to = find(direction).takeIf { it >= 0 } ?: find(-direction)
         CarNet.stuck(to < 0)
         if (to < 0) return
         stalledAt = 0
+        val wrapped = direction > 0 && to < player.currentMediaItemIndex && player.shuffleModeEnabled
         player.seekToDefaultPosition(to)
+        if (wrapped) TvOrder.roundOver(player, player.mediaItemCount - 1, to)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
