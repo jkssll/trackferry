@@ -22,12 +22,14 @@ internal data class KeptList(
 )
 
 internal data class KeepServer(val pin: String, val name: String)
-internal data class RecoveredSong(val owner: String, val server: KeepServer, val song: NasTrack, val kbps: Int)
+internal data class KeepQuality(val kbps: Int, val exact: Boolean)
+internal data class RecoveredSong(val owner: String, val server: KeepServer, val song: NasTrack, val quality: KeepQuality)
 
 internal enum class KeepPhase { Pending, Saving, Stored, Missing, Failed }
 internal data class KeepTask(
     val song: NasTrack, val kbps: Int, val phase: KeepPhase = KeepPhase.Pending, val attempts: Int = 0,
     val next: Long = 0, val reason: String = "", val bytes: Long = 0, val total: Long = 0, val dressed: Boolean = false,
+    val fallback: Boolean = false,
 )
 
 /**
@@ -52,11 +54,19 @@ internal object CarLibrary {
         index()
     }
 
+    @Synchronized fun changeQuality(owner: String, ids: List<Long>, kbps: Int) {
+        transaction {
+            for (id in ids) db.execSQL("""UPDATE task SET kbps=?, exact=1,phase='Pending',attempts=0,reason='',bytes=0,total=0
+                WHERE owner=? AND track=?""", arrayOf<Any>(kbps, owner, id))
+        }
+        index()
+    }
+
     private var database: SQLiteDatabase? = null
     private val db get() = checkNotNull(database)
     @Volatile private var owners = emptyMap<String, String>()
     @Volatile private var servers = emptyMap<String, KeepServer>()
-    @Volatile private var protected = emptyMap<String, Map<Long, Int>>()
+    @Volatile private var protected = emptyMap<String, Map<Long, KeepQuality>>()
     @Volatile var trusted = false
         private set
 
@@ -119,13 +129,13 @@ internal object CarLibrary {
             db.execSQL("CREATE INDEX membership ON keep_item(owner,track)")
             db.execSQL("""CREATE TABLE song(owner TEXT, track INTEGER, title TEXT, artist TEXT, album TEXT,
                 album_id TEXT, duration INTEGER, cover TEXT, PRIMARY KEY(owner,track))""")
-            db.execSQL("""CREATE TABLE task(owner TEXT, track INTEGER, kbps INTEGER, phase TEXT DEFAULT 'Pending',
+            db.execSQL("""CREATE TABLE task(owner TEXT, track INTEGER, kbps INTEGER, exact INTEGER DEFAULT 0, phase TEXT DEFAULT 'Pending',
                 attempts INTEGER DEFAULT 0, reason TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
                 total INTEGER DEFAULT 0, dressed INTEGER DEFAULT 0, PRIMARY KEY(owner,track))""")
             // 名单和版本一起提交。中途断电，下一次仍会从元数据恢复。
-            for ((id, server, song, kbps) in recover().distinctBy { it.owner to it.song.id }) {
+            for ((id, server, song, quality) in recover().distinctBy { it.owner to it.song.id }) {
                 db.execSQL("INSERT OR IGNORE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
-                insertSong(id, song, kbps)
+                insertSong(id, song, quality.kbps, quality.exact)
                 val key = KeepKey.song(song.id)
                 db.execSQL("INSERT INTO keep_list VALUES(?,?,?,?,?,0,'',-1,0,0,0)",
                     arrayOf(id, key.type, key.id, song.title, song.cover))
@@ -153,9 +163,9 @@ internal object CarLibrary {
     }
 
     private fun index() {
-        val byOwner = mutableMapOf<String, MutableMap<Long, Int>>()
-        db.rawQuery("SELECT owner,track,kbps FROM task", null).use { c ->
-            while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashMap() }[c.getLong(1)] = c.getInt(2)
+        val byOwner = mutableMapOf<String, MutableMap<Long, KeepQuality>>()
+        db.rawQuery("SELECT owner,track,kbps,exact FROM task", null).use { c ->
+            while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashMap() }[c.getLong(1)] = KeepQuality(c.getInt(2), c.getInt(3) != 0)
         }
         blocked = db.rawQuery("SELECT owner,track FROM task WHERE reason=?", arrayOf(UNPLAYABLE)).use { c ->
             buildSet { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) }
@@ -214,10 +224,10 @@ internal object CarLibrary {
         return skipped
     }
 
-    private fun insertSong(owner: String, song: NasTrack, kbps: Int) {
+    private fun insertSong(owner: String, song: NasTrack, kbps: Int, exact: Boolean = false) {
         db.execSQL("INSERT OR REPLACE INTO song VALUES(?,?,?,?,?,?,?,?)",
             arrayOf<Any>(owner, song.id, song.title, song.artist, song.album, song.albumId, song.duration, song.cover))
-        db.execSQL("INSERT OR IGNORE INTO task(owner,track,kbps) VALUES(?,?,?)", arrayOf<Any>(owner, song.id, kbps))
+        db.execSQL("INSERT OR IGNORE INTO task(owner,track,kbps,exact) VALUES(?,?,?,?)", arrayOf<Any>(owner, song.id, kbps, if (exact) 1 else 0))
     }
 
     /** 取消最后一个引用才撤任务。音频由 CarStore 降为自动存，显式删除另走删除入口。 */

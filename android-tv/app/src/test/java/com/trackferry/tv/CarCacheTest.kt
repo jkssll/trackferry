@@ -621,6 +621,46 @@ class CarCacheTest {
         assertEquals(2, extras.count { it.endsWith("/cover/album") })
     }
 
+    @Test fun offlineUnselectUsesNamedLocalServerAndEstimatesExcludeOnlineAndDuplicates() = runBlocking {
+        val song = NasTrack(1, "歌", "", "", "", 180_000)
+        val songs = listOf(song, song, song.copy(id = 2), song.copy(id = 0, online = "online"))
+        assertEquals(KeepEstimate(14_400_000, 0), CarKeeper.estimate(app, songs, 320))
+        assertEquals(KeepEstimate(8_640_000, 0), CarKeeper.estimate(app, songs, 192))
+        assertEquals(KeepEstimate(0, 2), CarKeeper.estimate(app, songs, 0))
+        CarStore.writer(1, 0)!!.cache()
+        assertEquals(KeepEstimate(100, 1), CarKeeper.estimate(app, songs, 0))
+        assertEquals(KeepEstimate(300, 0), CarKeeper.estimate(app, songs, 0, mapOf(2L to 200L)))
+        val free = CarStore.freeSpace
+        try {
+            CarStore.freeSpace = {
+                assertNotSame(android.os.Looper.getMainLooper().thread, Thread.currentThread())
+                spareSpace(it.totalSpace) + 1234
+            }
+            assertEquals(1234L, CarKeeper.available(app))
+        } finally { CarStore.freeSpace = free }
+        CarKeeper.select(app, song)
+        val usage = CarKeeper.usage(app).single()
+        assertEquals(link.server.name, usage.name)
+        NasPlayback.connection = null
+        assertTrue(runCatching { CarKeeper.retry() }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { CarKeeper.select(app, song) }.exceptionOrNull() is IllegalStateException)
+        CarKeeper.unselect(KeepKey.song(1), usage.owner)
+        assertTrue(CarKeeper.usage(app).isEmpty())
+    }
+
+    @Test fun qualityChangePrefersTheNewRateOnlyWhenReady() = runBlocking {
+        CarKeeper.select(app, NasTrack(1, "歌", "", "", "", 0))
+        CarStore.writer(1, 320)!!.cache()
+        CarMode.keepQuality(app, 192)
+        CarKeeper.rekeep(1)
+        val first = DataSpec(mediaUri("1", "", ""))
+        assertEquals(320.toByte(), read(first))
+        CarStore.writer(1, 192)!!.cache()
+        assertEquals(320.toByte(), read(first.subrange(50)))
+        assertEquals(192.toByte(), read(DataSpec(mediaUri("1", "", ""))))
+        assertEquals(listOf(320, 192), rates)
+    }
+
     @Test fun rebuildingOwnerTableUsesExistingCacheKeys() = runBlocking(Dispatchers.IO) {
         CarStore.writer(1, 320)!!.cache()
         CarStore.release()

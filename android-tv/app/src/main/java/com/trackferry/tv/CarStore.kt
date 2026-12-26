@@ -178,7 +178,8 @@ internal object CarStore {
             val info = JSONObject(mark)
             val track = key.split('/')[1].toLong()
             val song = JSONObject(meta.get(SONG, "")!!).song(track)
-            RecoveredSong(key.substringBefore('/'), KeepServer(info.getString("pin"), info.getString("name")), song, info.getInt("kbps"))
+            RecoveredSong(key.substringBefore('/'), KeepServer(info.getString("pin"), info.getString("name")), song,
+                KeepQuality(info.getInt("kbps"), info.optBoolean("exact")))
         }
     }
 
@@ -249,7 +250,7 @@ internal object CarStore {
         resetOwner()
     }
 
-    private fun target(key: String): Int? {
+    private fun target(key: String): KeepQuality? {
         val track = key.substringAfter('/').substringBefore('/').toLongOrNull() ?: return null
         return CarLibrary.target(key.substringBefore('/'), track)
     }
@@ -257,7 +258,7 @@ internal object CarStore {
         if (!CarLibrary.trusted) return true
         val rate = target(key) ?: return false
         if (copies[key]?.full == true) return true
-        return key.endsWith("/$rate") && byTrack[key.substringBeforeLast('/')].orEmpty().none { copies[it]?.full == true }
+        return key.endsWith("/${rate.kbps}") && (rate.exact || byTrack[key.substringBeforeLast('/')].orEmpty().none { copies[it]?.full == true })
     }
 
     /** 副本本身也记下归属，损坏时不依赖任务库。已有标记只在勾选改变时改写。 */
@@ -270,7 +271,7 @@ internal object CarStore {
             return
         }
         val server = checkNotNull(CarLibrary.server(key.substringBefore('/')))
-        val info = JSONObject().put("pin", server.pin).put("name", server.name).put("kbps", rate).toString()
+        val info = JSONObject().put("pin", server.pin).put("name", server.name).put("kbps", rate.kbps).put("exact", rate.exact).toString()
         val song = names[key.substringBeforeLast('/')] ?: copies[key]?.song ?: return
         val saved = song.saved().toString()
         if (meta.get(KEPT, "") != info || meta.get(SONG, "") != saved || meta.get(REMOVE, 0L) != 0L) {
@@ -347,6 +348,19 @@ internal object CarStore {
     fun stored(track: Long, mine: String = owner()): Set<Int> {
         return variants(track, mine).mapNotNullTo(HashSet()) { c -> c.kbps.takeIf { c.playable() } }
     }
+    fun satisfied(track: Long, mine: String): Boolean {
+        val target = CarLibrary.target(mine, track)
+        val have = stored(track, mine)
+        return if (target?.exact == true) target.kbps in have else have.isNotEmpty()
+    }
+
+    private fun chooseCopy(track: Long, want: Int, mine: String): Int {
+        val have = stored(track, mine)
+        val target = CarLibrary.target(mine, track)
+        if (target?.exact == true && target.kbps in have) return target.kbps
+        return pickCopy(want, have, CarNet.offline.value || target != null)
+    }
+
     /** 没网时这个条目放不放得出来。放到一半的只认原来那一份。 */
     fun playable(uri: Uri?): Boolean {
         val track = uri?.getQueryParameter("track")?.toLongOrNull() ?: return false
@@ -459,9 +473,11 @@ internal object CarStore {
     private fun available(dir: File) = freeSpace(dir) - spareSpace(dir.totalSpace) - writing.sumOf { it.remaining() }
     @Synchronized fun available() = root?.let(::available) ?: 0L
     @Synchronized fun busy(track: Long) = writing.any { it.track == track }
+    @Synchronized fun originalBytes(track: Long, mine: String) = version(carKey(mine, track, 0))?.total
     @Synchronized fun progress(track: Long, kbps: Int, mine: String): Pair<Long, Long> {
         val key = carKey(mine, track, kbps)
-        val full = variants(track, mine).firstOrNull { it.full && it.key !in doomed }
+        val exact = CarLibrary.target(mine, track)?.exact == true
+        val full = variants(track, mine).firstOrNull { it.full && it.key !in doomed && (!exact || it.key == key) }
         if (full != null) return full.bytes to full.bytes
         val partial = copies[key]?.bytes ?: 0L
         val active = writing.firstOrNull { it.key == key }
@@ -760,7 +776,7 @@ internal object CarStore {
                 on = plain
                 return plain.open(spec)
             }
-            val copy = fixed ?: pins[asked] ?: pickCopy(want, stored(track), CarNet.offline.value || kept(track))
+            val copy = fixed ?: pins[asked] ?: chooseCopy(track, want, mine)
             val key = carKey(mine, track, copy)
             val from = made?.takeIf { it.first == key }?.second
                 ?: (through(key, copy, strict = false) ?: plain).also { s -> if (s !== plain) listeners.forEach(s::addTransferListener); made = key to s }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -275,6 +276,51 @@ class CarKeeperTest {
         val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
         try { assertEquals(1, withTimeout(5000) { await { it.status == KeepStatus.Complete } }.stored) }
         finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun unavailableStorageWaitsForExplicitRetryAndThenReportsEmpty() = runBlocking {
+        assertEquals(KeepStatus.Loading, CarKeeper.state.value.status)
+        val file = java.io.File(app.noBackupFilesDir, "car_library.db")
+        assertTrue(file.mkdir())
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            withTimeout(5000) { await { it.status == KeepStatus.StorageError } }
+            assertTrue(file.delete())
+            repeat(4) { ShadowSystemClock.advanceBy(Duration.ofSeconds(2)); CarKeeper.wake(); delay(30) }
+            assertFalse(file.exists())
+            CarKeeper.retry()
+            withTimeout(5000) { await { it.status == KeepStatus.Idle } }
+            assertTrue(file.isFile)
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun rekeepUsesRequestedQualityWithoutInterruptingTheOldCopy() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.status == KeepStatus.Complete }
+            CarMode.keepQuality(app, 192)
+            assertEquals(setOf(320), CarStore.stored(1))
+            CarKeeper.pause(app)
+            CarKeeper.rekeep()
+            val pending = await { it.status == KeepStatus.Paused }
+            assertEquals(1L, pending.queue(KeepKey.of(list))!!.tracks.single().id)
+            assertEquals(192, CarKeeper.song(1).first()!!.kbps)
+            assertEquals(1, CarKeeper.summary.first().total)
+            assertEquals(0, CarKeeper.list(KeepKey.of(list)).first()!!.stored)
+            assertEquals(setOf(320), CarStore.stored(1))
+        } finally { monitor.cancelAndJoin() }
+        CarStore.release()
+        CarKeeper.resume(app)
+        val restarted = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.status == KeepStatus.Complete }
+            assertEquals(setOf(320, 192), CarStore.stored(1))
+            assertEquals(2, counts[1])
+        } finally { restarted.cancelAndJoin() }
     }
 
     @Test fun cancelledStartStillEntersForegroundBeforeStopping() {
