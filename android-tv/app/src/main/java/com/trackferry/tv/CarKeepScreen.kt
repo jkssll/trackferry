@@ -72,7 +72,7 @@ import kotlinx.coroutines.withContext
 internal fun <T> Flow<T>.collectFrom(first: () -> T): State<T> = collectAsState(remember(this) { first() })
 
 @Composable
-private fun rememberSize(): (Long) -> String {
+internal fun rememberSize(): (Long) -> String {
     val context = LocalContext.current
     return remember(context) { { bytes -> Formatter.formatShortFileSize(context, bytes) } }
 }
@@ -329,7 +329,7 @@ internal fun CarPickHost(modifier: Modifier) {
 }
 
 @Composable
-private fun CarSheet(title: String, close: () -> Unit, scroll: Boolean = true, content: @Composable ColumnScope.(FocusRequester) -> Unit) {
+internal fun CarSheet(title: String, close: () -> Unit, scroll: Boolean = true, content: @Composable ColumnScope.(FocusRequester) -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) { CarScaled {
         val first = remember { FocusRequester() }
         LaunchedEffect(Unit) { withFrameNanos {}; first.take() }

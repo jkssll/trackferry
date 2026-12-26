@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +111,8 @@ internal fun TvMineScreen(
     short: Boolean,
     open: (Collection) -> Unit,
     settings: () -> Unit,
+    clean: Boolean = false,
+    cleaning: () -> Unit = {},
 ) {
     @Suppress("UNUSED_VARIABLE")
     val unusedShelf = shelf
@@ -130,7 +133,7 @@ internal fun TvMineScreen(
     val car = LocalCarFrame.current
     val touching = carTouching()
     var aboutPresses by remember { mutableIntStateOf(0) }
-    var shown by remember { mutableStateOf(if (CarMode.takeReturn()) SettingItem.Car else SettingItem.Server) }
+    var shown by remember { mutableStateOf(if (CarMode.takeReturn() || clean) SettingItem.Car else SettingItem.Server) }
     var inRightPane by remember { mutableStateOf(false) }
     val railRequesters = remember { SettingItem.entries.associateWith { FocusRequester() } }
     val rightTarget = remember { FocusRequester() }
@@ -277,7 +280,7 @@ internal fun TvMineScreen(
                 .fillMaxHeight()
                 .onFocusChanged { inRightPane = it.hasFocus }
                 .focusProperties {
-                    onEnter = { if (canEnterRight) rightTarget.requestFocus() }
+                    onEnter = { if (canEnterRight && !clean) rightTarget.requestFocus() } // 去清理时焦点另有落点
                     onExit = {
                         if (requestedFocusDirection == FocusDirection.Left) {
                             railRequesters[shown]?.requestFocus()
@@ -293,10 +296,11 @@ internal fun TvMineScreen(
                 // 按钮往左挂出去一点才和标题对齐，两头留出它的光的位置，不然会被滚动的边裁掉
                 modifier = Modifier.focusBleed().fillMaxSize(),
             ) { active ->
+                val scroll = rememberScrollState()
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scroll)
                         .padding(horizontal = FocusBleed),
                     verticalArrangement = Arrangement.spacedBy(if (short) 10.dp else 18.dp),
                 ) {
@@ -311,7 +315,7 @@ internal fun TvMineScreen(
                             }
                         }
                         SettingItem.Screen -> ScreenPane(awake, short, rightTarget) { ScreenSettings.choose(context, it) }
-                        SettingItem.Car -> CarPane(carOn, carSize, short, rightTarget)
+                        SettingItem.Car -> CarPane(nas, scroll, carOn, carSize, short, rightTarget, clean, cleaning)
                         SettingItem.Update -> UpdatePane(nas, version, short, rightTarget)
                         SettingItem.About -> AboutPane(link.server.name, version, short)
                     }
@@ -607,7 +611,7 @@ private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, on
 /* ==================== 车机模式 ==================== */
 
 @Composable
-private fun CarPane(on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester) {
+private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester, clean: Boolean, cleaning: () -> Unit) {
     val context = LocalContext.current
     PaneTitle("车机模式", short, if (on) "已打开，手指和旋钮都能用" else "装在车上用时打开")
     Column {
@@ -620,7 +624,7 @@ private fun CarPane(on: Boolean, size: CarSize, short: Boolean, focus: FocusRequ
         CarSize.entries.forEach { s -> OptionRow(s.label, s.note, s == size, short) { CarMode.choose(context, s) } }
         Text("屏幕放不下时会自动收小一些。", Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
     }
-    if (on) Column { CarKeepSettings(short) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) } }
+    if (LocalCarFrame.current != null) CarKeepSettings(nas, scroll, short, clean, cleaning) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) }
 }
 
 /* ==================== 5. 应用更新 ==================== */

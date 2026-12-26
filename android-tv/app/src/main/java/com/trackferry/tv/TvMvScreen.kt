@@ -94,6 +94,7 @@ private const val REST_MS = 3_000L
 
 @Composable
 internal fun hasMv(track: Long): Boolean {
+    if (carOffline()) return false // 路上没网看不了，入口先收起来，连上再出现
     val all by MvIndex.tracks.collectAsState()
     return track > 0 && track in all
 }
@@ -115,6 +116,7 @@ private enum class MvAside { Swap, Talk }
 /** 全屏看 MV。单独一层窗口：底下那页的焦点原样留着，关掉就回到原处。 */
 @Composable
 internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
+    if (LocalCarFrame.current != null) CarMvWatch(show)
     var aside by remember { mutableStateOf<MvAside?>(null) }
     var buttons by remember { mutableStateOf(false) }
     val mode = mvMode(show.phase, show.seen, buttons, aside != null)

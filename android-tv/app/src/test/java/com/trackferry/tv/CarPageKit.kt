@@ -31,9 +31,13 @@ internal object CarPageKit {
     @Suppress("UNCHECKED_CAST")
     private val copies = CarStore::class.java.getDeclaredField("shown").apply { isAccessible = true }.get(CarStore) as MutableStateFlow<List<CarCopy>>
 
+    @Suppress("UNCHECKED_CAST")
+    private val movies = MvIndex::class.java.getDeclaredField("all").apply { isAccessible = true }.get(MvIndex) as MutableStateFlow<Set<Long>>
+    fun movies(vararg tracks: Long) { movies.value = tracks.toSet() }
+
     fun show(progress: KeepProgress) { shown.value = progress }
     fun stored(songs: List<NasTrack>) { copies.value = songs.map { CarCopy("o/${it.id}/320", it.id, 320, 7_200_000, true, 0, it) } }
-    fun reset() { shown.value = KeepProgress(); copies.value = emptyList(); CarPicks.dismiss(); CarPicks.hush() }
+    fun reset() { shown.value = KeepProgress(); copies.value = emptyList(); movies(); CarPicks.dismiss(); CarPicks.hush() }
 
     fun link() = TvLink(Server("http://127.0.0.1:1/".toHttpUrl(), "家", "pin"), "test")
     fun song(id: Long, title: String = "歌 $id") = NasTrack(id, title, "歌手 ${id % 7}", "专辑 ${id % 11}", "", 180_000)

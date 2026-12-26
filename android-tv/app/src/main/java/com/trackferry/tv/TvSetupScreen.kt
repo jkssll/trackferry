@@ -87,8 +87,8 @@ private enum class Step { Pick, Address }
  * 输入地址：一个输入框，在家、在外各给一个例子。
  */
 @Composable
-internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: TvLink? = null, onForget: () -> Unit = {}, onBack: (() -> Unit)? = null,
-                           start: Server? = null) {
+internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: TvLink? = null, onForget: (deleteKept: Boolean) -> Unit = {}, onBack: (() -> Unit)? = null,
+                           start: Server? = null, parted: Server? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scan by remember { mutableStateOf(Scan()) }
@@ -103,6 +103,8 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
     val reach = remember { androidx.compose.runtime.mutableStateMapOf<String, Reach>() }
     val first = remember { FocusRequester() }
     val lost = saved != null
+    val stored = rememberKeptSongs(attempt)
+    val kept = stored.of(saved?.server)
     val routes = listOfNotNull(saved?.server, saved?.alternate).sortedBy { if (it.web) 1 else 0 }
 
     LaunchedEffect(sweep, attempt) {
@@ -149,7 +151,7 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
         finally { busy = false }
     }
     LaunchedEffect(saved == null) { confirmForget = false; step = Step.Pick; error = "" }
-    LaunchedEffect(attempt != null, step, confirmForget, saved == null) { withFrameNanos {}; runCatching { first.requestFocus() } }
+    LaunchedEffect(attempt != null, step, confirmForget, saved == null, confirmForget && kept != null) { withFrameNanos {}; runCatching { first.requestFocus() } }
     fun cancelAttempt() {
         val previous = attempt ?: return
         attempt = null
@@ -223,11 +225,12 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
         }
         val current = attempt
         when {
-            current != null -> PairCode(current, error, Modifier.focusRequester(first), ::cancelAttempt)
+            current != null -> PairCode(current, error, pairWords(stored.of(current.server), stored.orEmpty(), rememberSize()), Modifier.focusRequester(first), ::cancelAttempt)
             confirmForget && saved != null -> {
                 Heading("换一台服务器？", "这台电视会忘掉「${saved.server.name}」，之后要重新配对。")
-                Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvButton("忘掉它，重新找", Modifier.focusRequester(first), onClick = onForget)
+                if (kept != null) CarForgetAsk(kept, first, onForget) { confirmForget = false }
+                else Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("忘掉它，重新找", Modifier.focusRequester(first)) { onForget(false) }
                     TvButton("取消") { confirmForget = false }
                 }
             }
@@ -277,6 +280,7 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
                     settled -> "这个网络里没找到。电视和 NAS 不在同一个网络，或者要从外面连，就输入地址。"
                     else -> "正在这个网络里找 TrackFerry…"
                 })
+                parted?.let { Text(partedWords(it.name, stored.of(it)), color = Accent, fontSize = 17.sp, lineHeight = 24.sp) }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     servers.take(4).forEachIndexed { i, target ->
                         ServerCard(target, !busy, if (i == 0) Modifier.focusRequester(first) else Modifier) { choose(target.address, target.pin, false) }
@@ -350,7 +354,7 @@ private fun ServerCard(target: Discovered, enabled: Boolean, modifier: Modifier,
 
 /** The code to type on the phone, and how long it still holds. */
 @Composable
-private fun PairCode(attempt: PairAttempt, trouble: String, focus: Modifier, cancel: () -> Unit) {
+internal fun PairCode(attempt: PairAttempt, trouble: String, about: String, focus: Modifier, cancel: () -> Unit) {
     val started = remember(attempt) { android.os.SystemClock.elapsedRealtime() }
     var left by remember(attempt) { mutableIntStateOf(300) }
     LaunchedEffect(attempt) {
@@ -373,6 +377,7 @@ private fun PairCode(attempt: PairAttempt, trouble: String, focus: Modifier, can
                 Text(attempt.server.name, color = Teal, fontSize = 15.sp)
                 Text(if (trouble.isNotBlank()) trouble else "等待批准…", color = if (trouble.isNotBlank()) Accent else Muted, fontSize = 14.sp)
             }
+            if (about.isNotEmpty()) Text(about, color = Muted, fontSize = 15.sp, lineHeight = 22.sp)
             TvButton("取消配对", focus.hang(), onClick = cancel)
         }
         if ((LocalCarFrame.current?.width ?: 960.dp) >= 560.dp) Countdown(left, 300)

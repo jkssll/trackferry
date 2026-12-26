@@ -50,6 +50,8 @@ class MainActivity : ComponentActivity() {
     private var saveFailed by mutableStateOf(false)
     /** Pairing through this address, from the connection page. */
     private var pairAt by mutableStateOf<Server?>(null)
+    /** 撤销了配对的那台，车机的配对页拿它说明。 */
+    private var parted by mutableStateOf<Server?>(null)
     private val credentials by lazy { TvCredentials(applicationContext) }
     private var connection: ListenableFuture<MediaController>? = null
     private var controller by mutableStateOf<MediaController?>(null)
@@ -60,11 +62,11 @@ class MainActivity : ComponentActivity() {
     private var backHint: Toast? = null
 
     /** 车机上分屏、换日夜会让系统重建界面，用它接着原来那一页。电视照旧从头连。 */
-    private class Kept(val page: Page, val following: FollowTarget?, val nas: NasConnection?, val saved: TvLink?, val browse: TvBrowseState, val pairAt: Server?)
+    private class Kept(val page: Page, val following: FollowTarget?, val nas: NasConnection?, val saved: TvLink?, val browse: TvBrowseState, val pairAt: Server?, val parted: Server?)
 
     @Deprecated("Deprecated in Java")
     override fun onRetainCustomNonConfigurationInstance(): Any? =
-        if (CarMode.on.value && page != Page.Loading) Kept(page, following, nas, saved, browse, pairAt) else null
+        if (CarMode.on.value && page != Page.Loading) Kept(page, following, nas, saved, browse, pairAt, parted) else null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +84,7 @@ class MainActivity : ComponentActivity() {
             browse = kept.browse
             following = kept.following
             pairAt = kept.pairAt
+            parted = kept.parted
             page = kept.page
         }
         setContent {
@@ -101,7 +104,7 @@ class MainActivity : ComponentActivity() {
                     player == null || page == Page.Loading -> Text("正在连接播放器…", color = Muted, fontSize = 20.sp)
                     // 已连上时这里是重新配对：走完整的配对流程
                     page == Page.Setup -> TvSetupScreen(::paired, { startDemo(player) }, if (nas != null) null else saved, ::forget,
-                        onBack = if (nas != null) ({ pairAt = null; page = Page.Connection }) else null, start = pairAt)
+                        onBack = if (nas != null) ({ pairAt = null; page = Page.Connection }) else null, start = pairAt, parted = parted)
                     page == Page.Connection -> nas?.let { current ->
                         TvConnectionScreen(current, onBack = { page = Page.Library }, repair = { pairAt = null; page = Page.Setup },
                             repairAt = { pairAt = it; page = Page.Setup }, forget = ::forget)
@@ -109,7 +112,7 @@ class MainActivity : ComponentActivity() {
                     page == Page.Library -> nas?.let { current ->
                         TvLibraryScreen(current, browse, ::startNas, player,
                             { page = Page.Player },
-                            { page = Page.Connection }, ::forget, follow = { picking = true })
+                            { page = Page.Connection }, ::revoked, follow = { picking = true })
                     }
                     page == Page.Follow -> {
                         val current = nas
@@ -141,7 +144,7 @@ class MainActivity : ComponentActivity() {
                 val current = nas ?: return@LaunchedEffect
                 repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { MvIndex.refresh(current); delay(5 * 60_000L) } }
             }
-            LaunchedEffect(Unit) { NasPlayback.revoked.collect { if (it) { forget(); NasPlayback.revoked.value = false } } }
+            LaunchedEffect(Unit) { NasPlayback.revoked.collect { if (it) { revoked(); NasPlayback.revoked.value = false } } }
             LaunchedEffect(Unit) {
                 // 重建重新配对页时，StateFlow 的首个值只是上次的线路，不是刚刚连上。
                 var restoringPair = kept?.page == Page.Setup && kept.nas != null
@@ -307,6 +310,7 @@ class MainActivity : ComponentActivity() {
         val old = NasPlayback.connection?.link?.server
         if (old != null && old.pin != link.server.pin) PlaybackService.switchServer?.invoke()
         saved = link
+        parted = null
         val current = NasConnection(link)
         nas = current
         NasPlayback.connection = current
@@ -340,9 +344,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun forget() = forget(deleteKept = false)
+    /** 服务器那边撤销了配对：特意存的歌留着，配对页上说清楚。 */
+    private fun revoked() {
+        val from = saved?.server
+        forget(deleteKept = false)
+        if (from != null && CarMode.on.value) parted = from
+    }
 
-    /** 页面明确选择一起删除才传 true。服务器撤销配对和现有按钮都默认保留。 */
+    /** 用户在断开那一页选了一起删才传 true，别的都保留。 */
     internal fun forget(deleteKept: Boolean) {
         val previous = saved
         mv.show?.close(MvEnd.Away)
