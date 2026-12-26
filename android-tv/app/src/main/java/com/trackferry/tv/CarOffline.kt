@@ -34,6 +34,7 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,7 +100,7 @@ private val partNames = listOf("favorites" to "收藏", "playlist" to "歌单", 
 
 /** 「车里的歌」：接着听、随机放、全部，下面按收藏、歌单、专辑、歌手分组。[back] 是 null 时它就是首页。 */
 @Composable
-internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, gutter: Dp, now: () -> Unit, play: CarPlay, open: (CarPage) -> Unit, back: (() -> Unit)?) {
+internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, gutter: Dp, short: Boolean, now: () -> Unit, play: CarPlay, open: (CarPage) -> Unit, back: (() -> Unit)?) {
     val songs by CarStore.songs.collectAsState()
     val shelf by carSongShelf.collectAsState(null)
     val lists by keptLists.collectAsState(null)
@@ -126,10 +127,10 @@ internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, 
                     summary.status == KeepStatus.StorageError -> "车机的存储打不开，再试一次，还不行就重启车机"
                     offline -> "还没有歌。连上网后点首页的「存歌上车」，勾几张歌单"
                     else -> "还没有歌。去「存歌上车」勾几张歌单，路上没网也能听"
-                }, back) {
+                }, back, short) {
                     var taken = false
                     fun lead(): Modifier = if (taken) Modifier else { taken = true; Modifier.focusRequester(first) }
-                    if (resume) TvButton(if (heard.playing) "正在播放：${heard.title}" else "接着听：${heard.title}", lead().widthIn(max = 420.dp), primary = true, glyph = TvGlyph.Play) {
+                    if (resume) TvButton(if (heard.playing) "正在播放：${heard.title}" else "接着听：${heard.title}", lead().widthIn(max = if (short) 200.dp else 420.dp), primary = true, glyph = TvGlyph.Play) {
                         if (!heard.playing) {
                             if (player.playbackState == Player.STATE_IDLE) player.prepare()
                             if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
@@ -147,23 +148,41 @@ internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, 
             for ((type, name) in partNames) {
                 val part = lists.orEmpty().filter { it.key.type == type }
                 if (part.isEmpty()) continue
-                item("part/$type", whole) { PartTitle(name, "") }
+                if (!short) item("part/$type", whole) { PartTitle(name, "") }
                 keyedItemsIndexed(part, key = { _, it -> it.key.toString() }, contentType = { _, _ -> "group" }) { _, list ->
-                    CarGroupTile(nas, list) { open(CarPage.Of(list.key, list.name)) }
+                    CarGroupTile(nas, list, if (short) name else "") { open(CarPage.Of(list.key, list.name)) }
                 }
             }
             val alone = shelf?.alone.orEmpty()
             val auto = shelf?.heard.orEmpty()
-            if (alone.isNotEmpty() || auto.isNotEmpty()) item("part/other", whole) { PartTitle("其他", "") }
+            if (!short && (alone.isNotEmpty() || auto.isNotEmpty())) item("part/other", whole) { PartTitle("其他", "") }
             if (alone.isNotEmpty()) item("alone") { CarPlainTile(nas, alone.first(), "单独存的歌", "${alone.size} 首") { open(CarPage.Alone) } }
             if (auto.isNotEmpty()) item("heard") { CarPlainTile(nas, auto.first(), "听过的歌", "${auto.size} 首 · 自动存的，空间不够会先清") { open(CarPage.Heard) } }
         }
     }
 }
 
+/** 矮屏的页头只占一行：返回、标题和说明、按钮从左到右，按钮放不下就横着滑。没网的那句也并在说明里。 */
+@Composable
+internal fun CarShortHead(title: String, note: String, back: (() -> Unit)?, leave: Modifier = Modifier, alert: Boolean = false, tools: @Composable () -> Unit) {
+    val stuck by CarNet.stuck.collectAsState()
+    val lost = if (!carOffline()) "" else if (stuck) "没网，这些歌没存，连上就接着放 · " else "现在没网 · "
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) TvButton("返回", Modifier.hang().then(leave), glyph = TvGlyph.Back, onClick = back)
+        Column(Modifier.weight(1f)) {
+            FitText(title, color = if (alert) Accent else Ink, fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+            Text(lost + note, color = Muted, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        val car = LocalCarFrame.current
+        // 窄屏多留点给说明，要用多少流量不能被省掉
+        Row(Modifier.widthIn(max = (car?.width ?: 960.dp) * (if (car?.slim == true) .4f else .5f)).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) { tools() }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CarHead(title: String, note: String, back: (() -> Unit)?, tools: @Composable () -> Unit) {
+private fun CarHead(title: String, note: String, back: (() -> Unit)?, short: Boolean, tools: @Composable () -> Unit) {
+    if (short) { CarShortHead(title, note, back, tools = tools); return }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) TvButton("返回", Modifier.hang(), glyph = TvGlyph.Back, onClick = back)
@@ -175,10 +194,10 @@ private fun CarHead(title: String, note: String, back: (() -> Unit)?, tools: @Co
 }
 
 @Composable
-private fun CarGroupTile(nas: NasConnection, list: KeptList, open: () -> Unit) {
+private fun CarGroupTile(nas: NasConnection, list: KeptList, kind: String, open: () -> Unit) {
     val flow = remember(list.key) { CarKeeper.list(list.key) }
     val state by flow.collectFrom { CarKeeper.state.value.byKey[list.key] }
-    CarTile(list.name, partNote(state?.playable ?: 0, list.ids.size), open) { KeepCover(nas, list.key, list.name, list.cover) }
+    CarTile(list.name, listOf(kind, partNote(state?.playable ?: 0, list.ids.size)).filter { it.isNotEmpty() }.joinToString(" · "), open) { KeepCover(nas, list.key, list.name, list.cover) }
 }
 
 @Composable
@@ -209,7 +228,7 @@ internal fun partNote(stored: Int, all: Int): String = when {
 
 /** 车里的一组歌，点哪首从哪首放。 */
 @Composable
-internal fun CarGroup(nas: NasConnection, player: Player, page: CarPage, gutter: Dp, play: CarPlay, back: () -> Unit) {
+internal fun CarGroup(nas: NasConnection, player: Player, page: CarPage, gutter: Dp, short: Boolean, play: CarPlay, back: () -> Unit) {
     val shelf by carSongShelf.collectAsState(null)
     val key = (page as? CarPage.Of)?.key
     val kept = if (key == null) null else remember(key) { carQueue(key) }.collectAsState(null).value
@@ -228,25 +247,29 @@ internal fun CarGroup(nas: NasConnection, player: Player, page: CarPage, gutter:
     val dock = LocalDock.current
     val pad = with(LocalDensity.current) { 8.dp.toPx() }
     Column(Modifier.fillMaxSize().padding(horizontal = gutter)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        val note = when {
+            whole != null -> partNote(whole.playable, whole.list.ids.size)
+            queue == null -> if (key == null) "正在读取…" else "这里没有存好的歌"
+            page == CarPage.All && auto.isNotEmpty() -> "${tracks.size} 首，标「自动存」的空间不够会先清"
+            page == CarPage.Heard -> "${tracks.size} 首，自动存的，空间不够会先清"
+            else -> "${tracks.size} 首"
+        }
+        val tools: @Composable () -> Unit = {
+            val at = queue?.resumeIndex ?: -1
+            val lead = if (short) Modifier else Modifier.hang()
+            if (at >= 0) TvButton("从第 ${at + 1} 首继续", lead, primary = true, glyph = TvGlyph.Play) { play(tracks, at, queue, queue?.resumePosition ?: 0) }
+            TvButton(if (at < 0) "全部播放" else "从头播放", if (at < 0) lead else Modifier, primary = at < 0, glyph = TvGlyph.Play) { play(tracks, 0, queue, 0) }
+            TvButton("随机放", glyph = TvGlyph.Shuffle) { play.shuffled(tracks, title) }
+        }
+        if (short) CarShortHead(title, note, back, Modifier.focusRequester(leave)) { if (tracks.isNotEmpty()) tools() }
+        else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             TvButton("返回", Modifier.hang().focusRequester(leave), glyph = TvGlyph.Back, onClick = back)
             Column(Modifier.weight(1f)) {
                 FitText(title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                FitText(when {
-                    whole != null -> partNote(whole.playable, whole.list.ids.size)
-                    queue == null -> if (key == null) "正在读取…" else "这里没有存好的歌"
-                    page == CarPage.All && auto.isNotEmpty() -> "${tracks.size} 首，标「自动存」的空间不够会先清"
-                    page == CarPage.Heard -> "${tracks.size} 首，自动存的，空间不够会先清"
-                    else -> "${tracks.size} 首"
-                }, color = Muted, fontSize = 14.sp)
+                FitText(note, color = Muted, fontSize = 14.sp)
             }
         }
-        if (tracks.isNotEmpty()) Row(Modifier.fillMaxWidth().focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val at = queue?.resumeIndex ?: -1
-            if (at >= 0) TvButton("从第 ${at + 1} 首继续", Modifier.hang(), primary = true, glyph = TvGlyph.Play) { play(tracks, at, queue, queue?.resumePosition ?: 0) }
-            TvButton(if (at < 0) "全部播放" else "从头播放", if (at < 0) Modifier.hang() else Modifier, primary = at < 0, glyph = TvGlyph.Play) { play(tracks, 0, queue, 0) }
-            TvButton("随机放", glyph = TvGlyph.Shuffle) { play.shuffled(tracks, title) }
-        }
+        if (!short && tracks.isNotEmpty()) Row(Modifier.fillMaxWidth().focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp)) { tools() }
         TvAnchorScrolling(keepInViewOnly = true, paddingPx = pad, dock = dock) {
             LazyColumn(Modifier.fillMaxSize().focusRequester(dock.list).focusRestorer(), contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp)) {
                 keyedItemsIndexed(tracks, key = { _, it -> it.id }, contentType = { _, _ -> "song" }) { i, song ->

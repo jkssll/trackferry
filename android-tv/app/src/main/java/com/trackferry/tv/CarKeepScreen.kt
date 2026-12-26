@@ -111,7 +111,7 @@ private fun sourceRows(shelf: Shelf?, kept: List<KeptList>): Pair<List<SourceRow
 }
 
 @Composable
-internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutter: Dp, songs: () -> Unit, clean: () -> Unit, back: () -> Unit) {
+internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutter: Dp, short: Boolean, songs: () -> Unit, clean: () -> Unit, back: () -> Unit) {
     val context = LocalContext.current
     val size = rememberSize()
     val (summary, notice) = rememberKeep()
@@ -133,7 +133,7 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
             contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             val whole: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
             item("state", whole) {
-                KeepStatePanel(summary, notice, first, back) { act ->
+                KeepStatePanel(summary, notice, first, short, back) { act ->
                     when (act) {
                         KeepAct.Songs -> songs()
                         KeepAct.Clean -> clean()
@@ -143,7 +143,7 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
                 }
             }
             val (lists, others) = rows ?: return@LazyVerticalGrid
-            item("lists", whole) { PartTitle("歌单", if (lists.isNotEmpty()) "勾上就开始存" + room?.let { "，车机还能放 ${size(it)}" }.orEmpty() else if (busy) "正在读取…" else if (shelf == null) "连上后显示" else "还没有歌单") }
+            if (!short || lists.isEmpty()) item("lists", whole) { PartTitle("歌单", if (lists.isNotEmpty()) "勾上就开始存" + room?.let { "，车机还能放 ${size(it)}" }.orEmpty() else if (busy) "正在读取…" else if (shelf == null) "连上后显示" else "还没有歌单") }
             keyedItemsIndexed(lists, key = { _, it -> it.pick.key.toString() }, contentType = { _, _ -> "source" }) { _, row -> SourceTile(nas, row) }
             if (others.isNotEmpty()) {
                 item("others", whole) { PartTitle("另外存的", "专辑、歌手和单曲，点一下可以取消") }
@@ -163,7 +163,13 @@ internal fun PartTitle(title: String, note: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeepStatePanel(summary: KeepSummary, notice: KeepNotice, first: FocusRequester, back: () -> Unit, act: (KeepAct) -> Unit) {
+private fun KeepStatePanel(summary: KeepSummary, notice: KeepNotice, first: FocusRequester, short: Boolean, back: () -> Unit, act: (KeepAct) -> Unit) {
+    val acts: @Composable () -> Unit = {
+        notice.acts.forEachIndexed { i, it ->
+            TvButton(it.label, if (i == 0) Modifier.focusRequester(first) else Modifier, primary = i == 0) { act(it) }
+        }
+    }
+    if (short) { CarShortHead(notice.title, notice.detail, back, alert = notice.alert, tools = acts); return }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             TvButton("返回", Modifier.hang(), glyph = TvGlyph.Back, onClick = back)
@@ -171,11 +177,7 @@ private fun KeepStatePanel(summary: KeepSummary, notice: KeepNotice, first: Focu
         }
         if (summary.total > 0) KeepBar(summary.stored.toFloat() / summary.total)
         Text(notice.detail, color = Muted, fontSize = 15.sp, lineHeight = 21.sp)
-        FlowRow(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            notice.acts.forEachIndexed { i, it ->
-                TvButton(it.label, if (i == 0) Modifier.focusRequester(first) else Modifier, primary = i == 0) { act(it) }
-            }
-        }
+        FlowRow(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { acts() }
     }
 }
 

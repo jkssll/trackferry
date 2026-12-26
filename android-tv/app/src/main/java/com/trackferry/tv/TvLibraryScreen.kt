@@ -303,7 +303,9 @@ internal fun TvLibraryScreen(
                 StageClock()
             }
             if (car != null && !offline && atHome) CarKeepLine(gutter) { state.carPages = listOf(CarPage.Keep) }
-            if (offline) CarOfflineLine(gutter, if (!atHome || state.shelf == null) "" else "看存下的歌") { openCar(CarPage.Songs) }
+            // 矮屏上车机的几页把这句并进页头，省出一行给列表
+            val merged = short && section == TvSection.Home && selected == null && discover == null && (carPage != null || state.shelf == null)
+            if (offline && !merged) CarOfflineLine(gutter, if (!atHome || state.shelf == null) "" else "看存下的歌") { openCar(CarPage.Songs) }
             if (error.isNotBlank()) {
                 Row(Modifier.padding(horizontal = gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(error, color = Accent, fontSize = 15.sp)
@@ -338,9 +340,9 @@ internal fun TvLibraryScreen(
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
-                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, songs = { openCar(CarPage.Songs) }, clean = { state.cleaning = true; land(TvSection.Mine) }, back = ::closeCar)
-                    carPage == CarPage.Songs || offline && atHome && state.shelf == null -> CarSongs(nas, player, state, gutter, now, ::playInCar, ::openCar, if (carPage == null) null else ::closeCar)
-                    carPage != null -> CarGroup(nas, player, carPage, gutter, ::playInCar, ::closeCar)
+                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, short, songs = { openCar(CarPage.Songs) }, clean = { state.cleaning = true; land(TvSection.Mine) }, back = ::closeCar)
+                    carPage == CarPage.Songs || offline && atHome && state.shelf == null -> CarSongs(nas, player, state, gutter, short, now, ::playInCar, ::openCar, if (carPage == null) null else ::closeCar)
+                    carPage != null -> CarGroup(nas, player, carPage, gutter, short, ::playInCar, ::closeCar)
                     section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect, state.cleaning) { state.cleaning = false } }
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
