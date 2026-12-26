@@ -176,6 +176,65 @@ class PlaybackServiceTest {
         } finally { NasPlayback.connection = null; CarNet.reset() }
     }
 
+    @Test fun pausedPairingOverridesPreviousPlayersIntent() {
+        val app = RuntimeEnvironment.getApplication()
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("断网") }.build()
+        app.getSharedPreferences("tv_playback", 0).edit().putString("a",
+            """{"revision":"saved","car_playing":false,"queue":[{"id":42}]}""").apply()
+        try {
+            start(true, true) { session ->
+                session.player.play()
+                CarNet.lost()
+                NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+                waitForQueue(session.player)
+                assertFalse(session.player.playWhenReady)
+            }
+        } finally { NasPlayback.connection = null; CarNet.reset() }
+    }
+
+    @Test fun stoppingAnEndedQueueDoesNotSaveAPlayingSnapshot() {
+        val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)
+        val fake = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("断网") }.build()
+        NasPlayback.connection = NasConnection(TvLink(server, "test"), fake)
+        try {
+            start(true, true) { session ->
+                val player = session.player
+                val song = NasTrack(42, "路上", "", "", "", 10000)
+                player.setMediaItems(listOf(song.mediaItem(true), song.copy(id = 43).mediaItem(true)), 1, 0)
+                player.play()
+                player.prepare()
+                player.removeMediaItem(1)
+                assertEquals(Player.STATE_ENDED, player.playbackState)
+                player.stop()
+                assertEquals(Player.STATE_IDLE, player.playbackState)
+            }
+            CarNet.lost()
+            start(true, true) { session ->
+                waitForQueue(session.player)
+                assertFalse(session.player.playWhenReady)
+            }
+        } finally { NasPlayback.connection = null; CarNet.reset() }
+    }
+
+    @Test fun appControllerStopsAndClearsWithoutLeavingPlayIntent() = start(true, true) { session ->
+        val future = androidx.media3.session.MediaController.Builder(this, session.token).buildAsync()
+        val main = shadowOf(Looper.getMainLooper())
+        try {
+            for (i in 1..100) { main.idle(); if (future.isDone) break; Thread.sleep(5) }
+            val controller = future.get(1, java.util.concurrent.TimeUnit.SECONDS)
+            val player = session.player
+            player.setMediaItem(MediaItem.fromUri("asset:///song"))
+            player.play()
+            main.idle()
+            controller.stop()
+            controller.clearMediaItems()
+            main.idle()
+            assertEquals(0, player.mediaItemCount)
+            assertFalse(player.playWhenReady)
+        } finally { androidx.media3.session.MediaController.releaseFuture(future) }
+    }
+
     @Test fun pauseWhileQueueIsStillResolvingOverridesSavedPlaybackIntent() {
         val app = RuntimeEnvironment.getApplication()
         val server = Server(checkNotNull(serverAddress("music.example.com")), "家", "a", true)

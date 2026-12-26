@@ -201,6 +201,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     internal inner class Controls : MediaSession.Callback {
+        // 应用解除配对时发 stop 和清队列。先清播放意愿，不影响断网时播放器内部的 stop。
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+        override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+            if (CarMode.on.value && playerCommand == Player.COMMAND_STOP && controller.packageName == packageName) player.pause()
+            return super.onPlayerCommandRequest(session, controller, playerCommand)
+        }
+
         override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
             // 通知按 playWhenReady 切换。旧式媒体键却把 IDLE 一律当成播放。
             if (!CarMode.on.value || player.playbackState != Player.STATE_IDLE || !player.playWhenReady ||

@@ -340,6 +340,7 @@ class CarCacheTest {
             assertEquals(listOf("sync", "info"), requests)
             assertFalse(credentials.contains("link"))
             assertNull(NasPlayback.connection)
+            assertFalse(player.playWhenReady)
             assertEquals(0L, CarStore.used.value)
             assertEquals(0, player.mediaItemCount)
         } finally { player.release() }
