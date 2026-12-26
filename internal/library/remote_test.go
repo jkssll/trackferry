@@ -113,6 +113,38 @@ func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
 	}
 }
 
+func TestFailedLoadWithUnchangedSecondServer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	l, _ := newLib(t, nil)
+	f := &fakeRemote{linked: true, songs: makeSongs(1), total: 1}
+	l.Servers = []Server{Feiniu{f}, &fakeServer{linked: true, titles: []string{"另一首"}}}
+	if err := l.Linked(ctx, KindNavidrome); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 2)
+
+	// A bad folder mapping lets the new song reach SQLite but prevents Load.
+	const key = "library.folder_roots"
+	roots, err := l.st.Setting(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.st.SetSetting(ctx, key, "{"); err != nil {
+		t.Fatal(err)
+	}
+	f.songs, f.total = makeSongs(2), 3
+	scan(t, l, 2)
+	if parts := l.Status().Last.Parts; parts[0].Error == "" || parts[1].Error != "" {
+		t.Fatalf("expected only the first server to fail: %+v", parts)
+	}
+	if err := l.st.SetSetting(ctx, key, roots); err != nil {
+		t.Fatal(err)
+	}
+	f.total = 2
+	scan(t, l, 3) // neither server needs to write anything now
+}
+
 // A 飞牛 song left out says why; one without a title comes in under its file's name.
 func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 	t.Parallel()
@@ -204,6 +236,8 @@ type pagedFeiniuRemote struct {
 	enableDesc  bool
 	ascSizes    []int
 	descCalls   int
+	beforePage  func(desc bool, page, size int) error
+	reportTotal func(page, total int) int
 }
 
 func (f *pagedFeiniuRemote) Linked() bool { return true }
@@ -211,6 +245,11 @@ func (f *pagedFeiniuRemote) Ready() bool  { return true }
 
 func (f *pagedFeiniuRemote) Songs(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
 	f.ascSizes = append(f.ascSizes, size)
+	if f.beforePage != nil {
+		if err := f.beforePage(false, page, size); err != nil {
+			return nil, 0, err
+		}
+	}
 	if f.rejectAbove > 0 && size > f.rejectAbove {
 		if f.rejectErr != nil {
 			return nil, 0, f.rejectErr
@@ -246,7 +285,11 @@ func (f *pagedFeiniuRemote) Songs(_ context.Context, page, size int) ([]feiniu.S
 		// song of page 1, so raw rows across all pages still equal len(f.songs) == total.
 		out[0] = f.songs[start-1]
 	}
-	return out, len(f.songs), nil
+	total := len(f.songs)
+	if f.reportTotal != nil {
+		total = f.reportTotal(page, total)
+	}
+	return out, total, nil
 }
 
 func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
@@ -254,6 +297,11 @@ func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]fein
 		return nil, 0, errors.New("desc disabled")
 	}
 	f.descCalls++
+	if f.beforePage != nil {
+		if err := f.beforePage(true, page, size); err != nil {
+			return nil, 0, err
+		}
+	}
 	if f.rejectAbove > 0 && size > f.rejectAbove {
 		if f.rejectErr != nil {
 			return nil, 0, f.rejectErr
@@ -296,6 +344,163 @@ func makeSongs(n int) []feiniu.Song {
 		out[i] = s
 	}
 	return out
+}
+
+func TestFeiniuChangingTotal(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"shrink", "grow"} {
+		t.Run(change, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			songs := makeSongs(8)
+			f := &pagedFeiniuRemote{songs: songs[:7], enableDesc: true}
+			if change == "grow" {
+				f.songs = songs[:6] // Without updating total, the first reverse page would seem enough.
+			}
+			l.Servers = []Server{Feiniu{f}}
+			scan(t, l, len(f.songs))
+			f.maxPage, f.maxSize = 2, 2
+			f.beforePage = func(desc bool, page, size int) error {
+				if desc && page == 1 {
+					if change == "shrink" {
+						f.songs = songs[1:7] // g0 was already read, g4 is on the second reverse page.
+					} else {
+						f.songs = songs
+					}
+				}
+				return nil
+			}
+			want := 7
+			if change == "grow" {
+				want = 8
+			}
+			scan(t, l, want)
+			if _, ok := l.ByPath("fn:g4"); !ok || f.descCalls != 2 {
+				t.Fatalf("did not reach the middle song, reverse pages %d", f.descCalls)
+			}
+			f.beforePage = nil
+			if change == "shrink" {
+				// Four forward and two reverse results no longer overlap.
+				scan(t, l, 7) // g0 was still seen in the changing scan
+			}
+			scan(t, l, len(f.songs))
+			if _, ok := l.ByPath("fn:g0"); ok != (change == "grow") {
+				t.Fatal("stable scan did not reconcile the deleted song")
+			}
+		})
+	}
+	t.Run("first total on a repeated page", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		songs := makeSongs(4)
+		f := &pagedFeiniuRemote{songs: songs, maxSize: 2, enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		scan(t, l, 4)
+		f.reportTotal = func(page, total int) int {
+			if page == 1 {
+				return 0
+			}
+			return total
+		}
+		f.beforePage = func(desc bool, page, size int) error {
+			if !desc && page == 2 {
+				f.songs = slices.Repeat(songs[:2], 2)
+			} else {
+				f.songs = songs
+			}
+			return nil
+		}
+		scan(t, l, 4)
+		if f.descCalls != 1 || l.Status().Last.Total != 4 {
+			t.Fatal("missing tail after a repeated page")
+		}
+	})
+	t.Run("deletion shifts forward pages", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		f := &pagedFeiniuRemote{songs: makeSongs(7), maxSize: 2}
+		l.Servers = []Server{Feiniu{f}}
+		scan(t, l, 7)
+		f.beforePage = func(desc bool, page, size int) error {
+			if !desc && page == 2 {
+				f.songs = f.songs[1:]
+			}
+			return nil
+		}
+		if err := l.Scan(t.Context()); err == nil || l.Size() != 7 {
+			t.Fatalf("shifted page must be incomplete and keep g2: %v, size %d", err, l.Size())
+		}
+	})
+	for _, zero := range []int{1, 2} {
+		t.Run(fmt.Sprintf("zero on page %d", zero), func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(7), maxSize: 2, maxPage: 2, enableDesc: true}
+			f.reportTotal = func(page, total int) int {
+				if page == zero {
+					return 0
+				}
+				return total
+			}
+			l.Servers = []Server{Feiniu{f}}
+			scan(t, l, 7)
+		})
+	}
+}
+
+func TestFeiniuMidPageTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                   string
+		count, cap, firstSmall int
+		desc                   bool
+		err                    error
+	}{
+		{"forward", 1301, 0, 6, false, fakeTimeoutError{}},
+		{"clamped", 701, 300, 2, false, fmt.Errorf("read: %w", context.DeadlineExceeded)},
+		{"reverse", 3201, 0, 6, true, fakeTimeoutError{}},
+		{"gateway", 1301, 0, 6, false, &feiniu.HTTPError{Status: http.StatusGatewayTimeout}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(tc.count), maxSize: tc.cap, enableDesc: true}
+			l.Servers = []Server{Feiniu{f}}
+			firstSmall := 0
+			f.beforePage = func(desc bool, page, size int) error {
+				if tc.desc && !desc && page == 3 {
+					return &feiniu.APIError{Code: 400, Msg: "page limit"}
+				}
+				if desc == tc.desc && page == 2 && size > pageSize {
+					return tc.err
+				}
+				if size == pageSize && firstSmall == 0 {
+					firstSmall = page
+				}
+				return nil
+			}
+			scan(t, l, tc.count)
+			if firstSmall != tc.firstSmall || l.Status().Last.Added != tc.count {
+				t.Fatalf("resumed on page %d, added %d", firstSmall, l.Status().Last.Added)
+			}
+		})
+	}
+	for _, fail := range []error{feiniu.ErrAuth, context.Canceled, &feiniu.HTTPError{Status: http.StatusInternalServerError}, fakeTimeoutError{}} {
+		t.Run(fail.Error(), func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(1001)}
+			l.Servers = []Server{Feiniu{f}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.beforePage = func(desc bool, page, size int) error {
+				if page == 1 {
+					return nil
+				}
+				if _, timeout := fail.(fakeTimeoutError); timeout {
+					cancel()
+				}
+				return fail
+			}
+			if err := l.Scan(ctx); err == nil || len(f.ascSizes) != 2 {
+				t.Fatalf("unexpected retry or success: %v %v", err, f.ascSizes)
+			}
+		})
+	}
 }
 
 func TestFeiniuAdaptivePaging(t *testing.T) {
@@ -380,17 +585,18 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 	t.Run("cross-page duplicate still completes when raw reaches total", func(t *testing.T) {
 		l, _ := newLib(t, nil)
 		songs := makeSongs(450)
-		// Seed with the 449 unique tracks that will appear plus one deleted track that must be cleaned up.
-		seed := append(append(slices.Clone(songs[:200]), songs[201:]...), song(9999, "已删", "甲", "/vol1/1000/音乐/gone.flac"))
+		// The displaced song and a genuinely deleted song are both in the old index.
+		seed := append(slices.Clone(songs), song(9999, "已删", "甲", "/vol1/1000/音乐/gone.flac"))
 		f := &pagedFeiniuRemote{songs: seed, enableDesc: false}
 		l.Servers = []Server{Feiniu{f}}
-		if err := l.Scan(ctx); err != nil || l.Size() != 450 {
+		if err := l.Scan(ctx); err != nil || l.Size() != 451 {
 			t.Fatalf("seed: err=%v size=%d", err, l.Size())
 		}
+		before, _ := l.ByPath("fn:g200")
 
 		// Server clamps to 200 and repeats one boundary song on page 2: raw rows = 450 == total,
 		// unique songs = 449. No page limit was hit, so sync must succeed without tail backfill
-		// and clean up the deleted track.
+		// and keep both missing tracks until the next scan.
 		f.songs = songs
 		f.maxSize = 200
 		f.dupOnPage2 = true
@@ -402,13 +608,114 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 		if f.descCalls != 0 {
 			t.Fatalf("should not enter tail backfill when raw reached total, got descCalls=%d", f.descCalls)
 		}
+		if st := l.Status().Last; st.Removed != 0 || l.Size() != 451 {
+			t.Fatalf("one ambiguous scan removed %d tracks", st.Removed)
+		}
+		// The next tie displaces a different song. Only the actual deletion is still missing.
+		songs[200], songs[201] = songs[201], songs[200]
+		scan(t, l, 450)
 		if st := l.Status().Last; st.Removed != 1 {
 			t.Fatalf("expected removed track to be cleaned up, got removed=%d", st.Removed)
 		}
-		if l.Size() != 449 {
-			t.Fatalf("expected 449 unique tracks, got %d", l.Size())
+		if _, ok := l.ByPath("fn:g9999"); ok {
+			t.Fatal("deleted song still present")
+		}
+		if after, ok := l.ByPath("fn:g200"); !ok || after.ID != before.ID {
+			t.Fatal("displaced song lost its original ID")
+		}
+		songs[200], songs[201] = songs[201], songs[200]
+		scan(t, l, 450) // seeing g200 again reset its absence
+		f.dupOnPage2 = false
+		f.songs = songs[:449]
+		scan(t, l, 449) // an unambiguous deletion is immediate
+		if _, ok := l.ByPath("fn:g449"); ok || f.descCalls != 0 {
+			t.Fatal("clean scan did not remove the right song or used reverse pages")
 		}
 	})
+}
+
+// Navidrome omits the total. Jellyfin and Emby provide it. All three request 200 rows.
+type fixedPages struct {
+	fakeServer
+	kind, prefix string
+	pages        *pagedFeiniuRemote
+}
+
+func (s *fixedPages) Kind() string   { return s.kind }
+func (s *fixedPages) Prefix() string { return s.prefix }
+func (s *fixedPages) Rows(ctx context.Context, page, size int) ([]Row, int, error) {
+	if size != pageSize {
+		return nil, 0, fmt.Errorf("unexpected size %d", size)
+	}
+	songs, total, err := s.pages.Songs(ctx, page, size)
+	rows := feiniuRows(songs)
+	for i := range rows {
+		rows[i].Track.Path = s.prefix + rows[i].GUID
+	}
+	if s.kind == KindNavidrome {
+		total = -1
+	}
+	return rows, total, err
+}
+
+func TestFixedPagesDisplacedSongs(t *testing.T) {
+	t.Parallel()
+	for kind, prefix := range map[string]string{KindNavidrome: "nd:", KindJellyfin: "jf:", KindEmby: "em:"} {
+		t.Run(kind, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(203)}
+			l.Servers = []Server{&fixedPages{fakeServer: fakeServer{linked: true}, kind: kind, prefix: prefix, pages: f}}
+			if err := l.Linked(t.Context(), kind); err != nil {
+				t.Fatal(err)
+			}
+			scan(t, l, 203)
+			f.songs, f.dupOnPage2 = f.songs[:202], true
+			scan(t, l, 203)
+			f.songs[200], f.songs[201] = f.songs[201], f.songs[200]
+			scan(t, l, 202)
+			if _, ok := l.ByPath(prefix + "g202"); ok {
+				t.Fatal("deleted song still present")
+			}
+		})
+	}
+}
+
+func TestRestartResetsMissing(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"between scans", "during scan"} {
+		t.Run(when, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(1)}
+			l.Servers = []Server{Feiniu{f}}
+			scan(t, l, 1)
+			f.songs = nil
+			if when == "during scan" {
+				f.beforePage = func(bool, int, int) error { l.Restart(); return nil }
+			}
+			scan(t, l, 1)
+			f.beforePage = nil
+			if when == "between scans" {
+				l.Restart()
+			}
+			scan(t, l, 1) // first empty result under the new account
+			scan(t, l, 0)
+		})
+	}
+}
+
+func TestFeiniuEmptyPageNeedsConfirmation(t *testing.T) {
+	t.Parallel()
+	l, _ := newLib(t, nil)
+	f := &pagedFeiniuRemote{songs: makeSongs(3)}
+	l.Servers = []Server{Feiniu{f}}
+	scan(t, l, 3)
+	f.songs = nil
+	scan(t, l, 3)
+	f.songs = makeSongs(3)
+	scan(t, l, 3)
+	f.songs = nil
+	scan(t, l, 3)
+	scan(t, l, 0)
 }
 
 func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {
@@ -446,6 +753,28 @@ func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {
 			if st.Removed != 1 || st.Skipped != 1 || f.descCalls == 0 {
 				t.Fatalf("pageErr=%v: removed=%d skipped=%d desc=%d", pageErr, st.Removed, st.Skipped, f.descCalls)
 			}
+		}
+	})
+
+	t.Run("equal additions and deletions between passes", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		songs := makeSongs(7)
+		f := &pagedFeiniuRemote{songs: songs[:6], enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		scan(t, l, 6)
+		middle, _ := l.ByPath("fn:g4")
+		f.maxSize, f.maxPage = 2, 2
+		f.beforePage = func(desc bool, page, size int) error {
+			if desc {
+				f.songs = songs[1:] // forward g0–g3, reverse g6 and g5, total still six
+			}
+			return nil
+		}
+		scan(t, l, 7)
+		scan(t, l, 7) // first absence of g0
+		scan(t, l, 6)
+		if current, ok := l.ByPath("fn:g4"); !ok || current.ID != middle.ID {
+			t.Fatal("middle song lost its original ID")
 		}
 	})
 

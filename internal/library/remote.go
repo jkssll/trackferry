@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,9 +60,22 @@ func (f Feiniu) Rows(ctx context.Context, page, size int) ([]Row, int, error) {
 	return feiniuRows(songs), total, err
 }
 
-func (Feiniu) initialPageSize() int               { return feiniuPageSize }
-func (Feiniu) canFallbackPageSize(err error) bool { return feiniu.CanFallbackPageSize(err) }
-func (Feiniu) isPageLimitError(err error) bool    { return feiniu.IsParamError(err) }
+func (Feiniu) initialPageSize() int            { return feiniuPageSize }
+func (Feiniu) isPageLimitError(err error) bool { return feiniu.IsParamError(err) }
+
+func (Feiniu) canFallbackPageSize(page int, err error) bool {
+	if !feiniu.CanFallbackPageSize(err) {
+		return false
+	}
+	if page == 1 {
+		return true // probe for servers that reject large pages
+	}
+	// Later pages may have hit a page limit. Only retry timeouts with smaller pages.
+	var timeout interface{ Timeout() bool }
+	var status *feiniu.HTTPError
+	return errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.As(err, &status) && (status.Status == http.StatusRequestTimeout || status.Status == http.StatusGatewayTimeout)
+}
 
 func (f Feiniu) rowsDesc(ctx context.Context, page, size int) ([]Row, int, bool, error) {
 	dc, ok := f.FeiniuAPI.(interface {
@@ -166,7 +180,7 @@ func feiniuSongs(songs []feiniu.Song) []RemoteSong {
 // continue reading when a middle page is shorter than requested.
 type adaptivePager interface {
 	initialPageSize() int
-	canFallbackPageSize(err error) bool
+	canFallbackPageSize(page int, err error) bool
 	isPageLimitError(err error) bool
 }
 
@@ -194,11 +208,14 @@ func skippedKey(s Row) string {
 
 // sync mirrors a server's index. Nothing is removed unless every page was read. Songs of the
 // other servers stay in the database, hidden, so switching back needs no full read.
-func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) error {
+func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, pending missingByServer) error {
 	l.mu.Lock()
 	rep.Source = srv.Kind()
 	l.mu.Unlock()
-	known, err := l.st.ServerTracks(ctx, srv.Prefix())
+	prefix := srv.Prefix()
+	previous := pending[prefix]
+	delete(pending, prefix) // an interrupted scan breaks the sequence
+	known, err := l.st.ServerTracks(ctx, prefix)
 	if err != nil {
 		return err
 	}
@@ -213,6 +230,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 
 	roots := map[string]int{}
 	raw, got, total, unknown := 0, 0, 0, false
+	totalChanged := false
 	seen := make(map[string]bool, len(known))
 	var seenSkipped map[string]bool
 	var boundaryAdded int64
@@ -228,27 +246,45 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		return syncErr
 	}
 
-	applyPage := func(songs []Row, n int, desc bool) (pageNew int, maxAddedMS int64, err error) {
+	// Even a repeated page can supply the first reliable total. A song removed
+	// mid-scan can still be in got, so never lower the target on either pass.
+	noteTotal := func(n, count int) {
+		if n > 0 {
+			if total > 0 && n != total {
+				totalChanged = true
+			}
+			total = max(total, n)
+			unknown = false
+		} else if total == 0 {
+			unknown = unknown || n < 0 || count > 0
+		}
+		l.mu.Lock()
+		rep.Total = total
+		if unknown {
+			rep.Total = raw + count
+			if count >= reqSize {
+				rep.Total++
+			}
+		}
+		l.mu.Unlock()
+	}
+
+	// Remember which pass first saw each key. Repeats within the reverse
+	// pass alone don't prove it reached the forward pages.
+	passesMet := false
+	duplicate := func(keys map[string]bool, key string, desc bool) bool {
+		forward, found := keys[key]
+		if !found {
+			keys[key] = !desc
+		} else if desc && forward {
+			passesMet = true
+		}
+		return found
+	}
+
+	applyPage := func(songs []Row, desc bool) (pageNew int, maxAddedMS int64, err error) {
 		var changed []store.TrackRow
 		l.mu.Lock()
-		if !desc {
-			if n < 0 {
-				unknown = true
-			}
-			if unknown { // the server does not say: as many as read so far, and a page more while pages are full
-				n = raw + len(songs)
-				if len(songs) >= reqSize {
-					n++
-				}
-				total, rep.Total = n, n
-			} else if len(songs) > 0 || raw == 0 || n > 0 {
-				// Past a server's page cap an empty reply may report total=0; never wipe a known total.
-				total, rep.Total = n, n
-			}
-			raw += len(songs)
-		} else if n > 0 {
-			total, rep.Total = n, n
-		}
 		for _, s := range songs {
 			t, why := s.Track, s.Skip
 			if t.AddedMS > maxAddedMS {
@@ -258,15 +294,12 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 				t.FilePath = strings.TrimSpace(s.FilePath)
 			}
 			if why != "" {
-				if adaptive {
-					if key := skippedKey(s); key != "" {
-						if seenSkipped[key] {
-							continue
-						}
-						if seenSkipped == nil {
-							seenSkipped = map[string]bool{}
-						}
-						seenSkipped[key] = true
+				if key := skippedKey(s); key != "" {
+					if seenSkipped == nil {
+						seenSkipped = map[string]bool{}
+					}
+					if duplicate(seenSkipped, key, desc) {
+						continue
 					}
 				}
 				got++
@@ -282,7 +315,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 				}
 				continue
 			}
-			if adaptive && seen[t.Path] {
+			if duplicate(seen, t.Path, desc) {
 				continue
 			}
 			got++
@@ -303,7 +336,6 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 			if t.Cover == "" && strings.HasPrefix(old.Cover, NetCover) {
 				t.Cover = old.Cover // found online; the server has none
 			}
-			seen[t.Path] = true
 			if old.ID == 0 || old != t {
 				changed = append(changed, t)
 				rep.Added++
@@ -324,9 +356,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 	for page := 1; ; page++ {
 		songs, n, err := srv.Rows(ctx, page, reqSize)
 		if err != nil {
-			if adaptive && page == 1 && reqSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(err) {
+			if adaptive && reqSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(page, err) {
+				// Resume at the last full small page. If the server clamped to e.g. 300,
+				// re-read the overlap without counting those rows twice toward total.
+				page = raw / pageSize
+				raw = page * pageSize
 				reqSize = pageSize
-				page = 0
+				prev = ""
 				continue
 			}
 			if adaptive && page > 1 && !unknown && raw > 0 && raw < total && pager.isPageLimitError(err) {
@@ -335,32 +371,25 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 			}
 			return abort(err)
 		}
-		if len(songs) > 0 {
-			if n < 0 {
-				// Paged to the end only when a server says nothing of its size: one that ignores the
-				// offset gives the same page again, and then nothing may be taken for gone.
-				sig := pageSig(songs)
-				if sig == prev {
+		noteTotal(n, len(songs))
+		if len(songs) > 0 && (unknown || adaptive) {
+			sig := pageSig(songs)
+			if sig == prev {
+				if unknown {
 					return abort(fmt.Errorf("%s翻页时给的总是同一页，这次没有删任何歌", srv.Name()))
 				}
-				prev = sig
-			} else if adaptive {
-				sig := pageSig(songs)
-				if sig != "" && sig == prev {
-					if raw < total {
-						hitLimit = true
-					}
-					break
-				}
-				prev = sig
+				hitLimit = raw < total
+				break
 			}
+			prev = sig
 		}
-		if _, _, err := applyPage(songs, n, false); err != nil {
+		raw += len(songs)
+		if _, _, err := applyPage(songs, false); err != nil {
 			return abort(err)
 		}
 		// When an adaptive server silently clamps page 1 below reqSize while more songs remain,
 		// adopt its actual page size so page 2 starts right after page 1 without skipping or repeating.
-		if adaptive && !unknown && page == 1 && len(songs) > 0 && len(songs) < reqSize && raw < total {
+		if adaptive && page == 1 && len(songs) > 0 && len(songs) < reqSize && (unknown || raw < total) {
 			reqSize = len(songs)
 		}
 		if len(songs) == 0 {
@@ -388,16 +417,17 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		if tp, ok := srv.(tailPager); ok {
 			descSize := reqSize
 			descPrev := ""
-			descZero := 0
+			descZero, descRaw := 0, 0
 			for page := 1; got < total; page++ {
 				songs, n, supported, err := tp.rowsDesc(ctx, page, descSize)
 				if !supported {
 					break
 				}
 				if err != nil {
-					if page == 1 && descSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(err) {
+					if descSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(page, err) {
+						page = descRaw / pageSize
 						descSize = pageSize
-						page = 0
+						descPrev = ""
 						continue
 					}
 					if pager.isPageLimitError(err) {
@@ -408,6 +438,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 					}
 					return abort(err)
 				}
+				noteTotal(n, len(songs))
 				if len(songs) == 0 {
 					break
 				}
@@ -417,7 +448,8 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 					}
 					descPrev = sig
 				}
-				pageNew, pageMaxAdded, err := applyPage(songs, n, true)
+				descRaw += len(songs)
+				pageNew, pageMaxAdded, err := applyPage(songs, true)
 				if err != nil {
 					return abort(err)
 				}
@@ -462,14 +494,24 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		l.log.Info("曲库　"+srv.Name()+"里这些歌没收进来", "原因", skipReasons[why], "首数", n, "例如", strings.Join(rep.SkippedSome[why], "；"))
 	}
 	l.mu.Unlock()
-	var n int64
+	// A completed scan may have displaced a song at a page boundary. Wait for a
+	// second absence if the two passes never met, even with a stable total.
+	uncertain := totalChanged || got == 0 || (!unknown && got != total) ||
+		(!hitLimit && got != raw) || (hitLimit && !passesMet)
+	missing := make(map[int64]bool)
 	var gone []int64
 	for p, t := range known {
-		if !seen[p] {
-			gone = append(gone, t.ID)
+		if _, ok := seen[p]; ok {
+			continue
 		}
+		if uncertain && !previous[t.ID] {
+			missing[t.ID] = true
+			continue
+		}
+		gone = append(gone, t.ID)
 	}
 	known, seen, seenSkipped = nil, nil, nil
+	var n int64
 	for part := range slices.Chunk(gone, 500) {
 		if err := l.st.DropTracks(ctx, part); err != nil {
 			return err
@@ -477,6 +519,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		n += int64(len(part))
 	}
 	gone = nil
+	pending[prefix] = missing
 	l.mu.Lock()
 	rep.Removed = n
 	same := rep.Added == 0 && n == 0
