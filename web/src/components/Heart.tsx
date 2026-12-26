@@ -21,7 +21,7 @@ export function useListsChanged(f: () => void) {
 }
 
 /** Puts a song into the favourites: one of the library (trackID), or an online one (online, its key). */
-export function Heart({ trackID, online, title, on }: { trackID?: number; online?: string; title: string; on?: boolean }) {
+export function Heart({ trackID, online, title, on, inline }: { trackID?: number; online?: string; title: string; on?: boolean; inline?: boolean }) {
   const [now, setNow] = useState(!!on);
   const [busy, setBusy] = useState(false);
   const [bad, setError] = useState('');
@@ -44,7 +44,7 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
   // 多处移除和重试的错误留在当前弹窗。直接点红心时，触屏上看不到 title。
   const setBad = (message: string) => {
     setError(message);
-    say(message && !removing && !result ? { tone: 'bad', text: message } : null);
+    say(message && !inline && !removing && !result ? { tone: 'bad', text: message } : null);
   };
   const write = async (desired: boolean, targets?: string[]) => {
     const mine = who;
@@ -93,6 +93,7 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
       <svg viewBox="0 0 20 18" width="18" height="16" aria-hidden="true"><path d="M10 16.6S1.4 11.6 1.4 5.9C1.4 3.3 3.4 1.4 5.8 1.4c1.8 0 3.3 1 4.2 2.6.9-1.6 2.4-2.6 4.2-2.6 2.4 0 4.4 1.9 4.4 4.5 0 5.7-8.6 10.7-8.6 10.7z" fill={now ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
     </button>
     {toast}
+    {inline && bad && !removing && !result && <span className="field-error" role="alert">{bad}</span>}
     {removing && <Sheet title="从哪里移除收藏" onClose={() => setRemoving(null)}>
       <p className="sheet-by">《{title}》</p>
       <div className="picks">

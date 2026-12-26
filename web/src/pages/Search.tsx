@@ -354,7 +354,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
       {more && (
         <Sheet title={more.title} className="track-menu-sheet" onClose={() => setMore(null)}>
           <p className="sheet-by">
-            {joinParts([
+            <span>{joinParts([
               more.artist,
               more.track
                 ? length(more.track.duration_ms)
@@ -365,8 +365,8 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
                   </span>
                 ),
               more.online && length(more.online.duration_ms),
-            ])}
-            {(more.track || more.online && !more.online.restricted && !more.online.dead) && <Heart trackID={more.track?.id} online={more.online?.key} title={more.title} />}
+            ])}</span>
+            {(more.track || more.online && !more.online.restricted && !more.online.dead) && <Heart inline trackID={more.track?.id} online={more.online?.key} title={more.title} />}
           </p>
           {(connected(devices).length > 0 || tvs.some((item) => item.online)) && <div className="track-menu-output"><SpeakerChip devices={devices} value={target} onChange={setTarget} title="播放到" showTitle televisions inline /></div>}
           <div className="send">

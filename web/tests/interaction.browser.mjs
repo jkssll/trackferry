@@ -92,3 +92,29 @@ test('搜不到长词时仍能在屏内点到在线查找', async (t) => {
   await next.tap();
   assert.equal(await page.getByRole('tab').last().getAttribute('aria-selected'), 'true');
 });
+
+test('歌曲菜单关闭后焦点回到原来的更多按钮', async (t) => {
+  const page = await phone(t);
+  const more = page.locator('.tracks button[aria-haspopup]').first();
+  await more.press('Enter');
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.ok(await more.evaluate((el) => el === document.activeElement));
+});
+
+test('长歌手名不撑开歌曲菜单，收藏错误留在可操作的弹窗内', async (t) => {
+  const page = await phone(t, 'search');
+  const track = { ...song, artist: 'LakeSide'.repeat(12) };
+  await page.route('**/library/search?*', (route) => route.fulfill({ json: { tracks: [track] } }));
+  await page.route('**/favorite', (route) => route.abort());
+  await page.locator('.search-box input').fill(song.title);
+  await page.locator('.hit-more').tap();
+  const dialog = page.getByRole('dialog');
+  const heart = dialog.locator('button[aria-pressed]').first();
+  await heart.waitFor();
+  assert.ok(await dialog.locator('.sheet-body').evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await heart.tap();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 1);
+});
