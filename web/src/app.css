@@ -1927,7 +1927,7 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 .kind-chips button:enabled:active { background: var(--btn-hover); }
 @media (pointer: coarse) {
   .search-box button { width: 44px; }
-  .sides button::before { content: ''; position: absolute; inset: -3px 0; }
+  .search .sides button::before { content: ''; position: absolute; inset: -3px 0; }
   /* 横滚容器会裁剪热区，给原本的 32px 胶囊上下各留 6px。 */
   .kind-chips { margin-block: 6px -2px; padding-block: 6px; }
   .kind-chips button { position: relative; }

@@ -1677,8 +1677,8 @@
 
 @media (pointer: coarse) {
   /* 视图切换中间没有缝，给每个按钮单独留足宽度。整组与排序框等高。 */
-  .folder-section-tools .choose { min-width: 124px; }
-  .folder-section-tools .pick-btn { padding-inline: 12px; }
+  .folder-section-tools:has(.folder-layout-seg) .choose { min-width: 124px; }
+  .folder-section-tools:has(.folder-layout-seg) .pick-btn { padding-inline: 12px; }
   .folder-layout-seg button { width: 44px; height: 38px; }
   .folder-layout-seg button,
   .folders-toggle-btn,

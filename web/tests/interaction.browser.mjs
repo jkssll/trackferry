@@ -74,6 +74,7 @@ test('换词后曲库断线，旧结果不再留在新词下，切到在线页�
   await input.fill(song.title);
   const hit = page.locator('.hits button.hit');
   await hit.waitFor();
+  await assertTarget(page.getByRole('tab').last());
   await assertTarget(page.locator('.kind-chips button').first());
   await input.fill('午后');
   await page.getByRole('alert').waitFor();
@@ -135,6 +136,8 @@ test('窄屏切换文件夹视图时排序仍在同一行，播放键边缘不�
   await assertTarget(views.first());
   await assertTarget(views.last());
   const header = page.locator('.folder-section-head').first();
+  await header.getByRole('combobox').tap();
+  await header.getByRole('option').last().tap();
   const title = await header.locator('h2').boundingBox();
   const layout = await views.first().boundingBox();
   assert.ok(title.y < layout.y + layout.height && layout.y < title.y + title.height);
