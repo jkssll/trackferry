@@ -158,6 +158,26 @@ class TvGlassTest {
     }
 
     @Test
+    fun stagePanelStaysReadableWithAlmostNoScrim() {
+        assertTrue("舞台面板应几乎不压暗页面：$STAGE_SCRIM", STAGE_SCRIM <= .1f)
+        assertTrue("其他弹窗压暗不应被改小", scrimOpacity(false) == .45f && scrimOpacity(true) == .58f)
+        val stageTints = everyColor.map(::enrichStageTone).flatMap {
+            listOf(glassTint(shiftHue(it, 12f), TINT_LIGHT), glassTint(it, TINT_LIGHT))
+        }.distinct()
+        val buttonGlow = Color.White.copy(alpha = .2f)
+        for (car in listOf(false, true)) for (page in listOf(Color.White, Color.Yellow, Color.Black)) {
+            val behind = Color.Black.copy(alpha = STAGE_SCRIM).compositeOver(page)
+            for (tint in stageTints) {
+                val base = tint.copy(alpha = Glass.Sheet.opacity(car)).compositeOver(behind)
+                check("舞台面板", base, Ink, Ink.copy(alpha = .74f))
+                check("舞台面板焦点按钮", base, Ink, Ink.copy(alpha = .72f), buttonGlow, null)
+                check("舞台面板已选焦点", base, Accent, Ink.copy(alpha = .74f), buttonGlow, null)
+            }
+        }
+        report("舞台面板，几乎不压暗页面")
+    }
+
+    @Test
     fun glassFollowsThePageInsteadOfAFixedTint() {
         val warm = frost(Color(0xFF6A3A1C))
         val cold = frost(Color(0xFF1C3A6A))

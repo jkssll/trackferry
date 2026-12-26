@@ -261,21 +261,22 @@ internal fun frosted(shot: Bitmap): Bitmap {
  * 出现和消失的淡入淡出交给系统的窗口动画，应用自己不用逐帧画；关掉动效时直接到位，也不拍页面。
  */
 @Composable
-internal fun GlassScrim(outside: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+internal fun GlassScrim(outside: () -> Unit, dim: Float? = null, shoot: Boolean = true, content: @Composable BoxScope.() -> Unit) {
     val full = LocalGlassEffects.current
     val car = LocalCarFrame.current != null
+    val amount = dim ?: scrimOpacity(car)
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     val page = LocalActivity.current?.window
-    DisposableEffect(window, full, car) {
+    DisposableEffect(window, full, amount) {
         // 压暗交给系统：连状态栏一起，边上没有接缝，应用也少画一层全屏。不设的话默认压六成
-        window?.setDimAmount(scrimOpacity(car))
+        window?.setDimAmount(amount)
         window?.setWindowAnimations(if (full) R.style.GlassWindow else 0)
         onDispose { }
     }
     val frost = remember { Frost() }
-    LaunchedEffect(page) {
+    LaunchedEffect(page, shoot) {
         val decor = page?.peekDecorView()
-        if (!full || decor == null || decor.width == 0 || Build.VERSION.SDK_INT < 26) return@LaunchedEffect
+        if (!shoot || !full || decor == null || decor.width == 0 || Build.VERSION.SDK_INT < 26) return@LaunchedEffect
         val at = IntArray(2).also(decor::getLocationOnScreen)
         frost.page = Rect(Offset(at[0].toFloat(), at[1].toFloat()), Size(decor.width.toFloat(), decor.height.toFloat()))
         frost.image = shoot(page) ?: return@LaunchedEffect
@@ -287,15 +288,19 @@ internal fun GlassScrim(outside: () -> Unit, content: @Composable BoxScope.() ->
 }
 
 @Composable
-internal fun Modifier.glass(shape: Shape, kind: Glass = Glass.Sheet): Modifier {
+internal fun Modifier.glass(shape: Shape, kind: Glass = Glass.Sheet, bright: Boolean = true): Modifier {
     val frost = if (kind == Glass.Sheet) LocalFrost.current else null
     val opacity = kind.opacity(LocalCarFrame.current != null)
     var at by remember { mutableStateOf(Offset.Zero) }
     return (if (frost == null) this else onGloballyPositioned { at = it.positionOnScreen() }).drawWithCache {
         val edge = shape.createOutline(size, layoutDirection, this)
-        // 和页面背景一样，主色的光在右边，邻近色在左边
+        // 和页面背景一样，主色的光在右边，邻近色在左边；整排都有焦点的浮层两侧统一收暗
         val wash = PageLight.wash.value
-        val tint = Brush.horizontalGradient(TINT_REST to glassTint(shiftHue(wash, 12f)), 1f to glassTint(wash, TINT_BRIGHT), endX = size.width)
+        val tint = Brush.horizontalGradient(
+            TINT_REST to glassTint(shiftHue(wash, 12f)),
+            1f to glassTint(wash, if (bright) TINT_BRIGHT else TINT_LIGHT),
+            endX = size.width,
+        )
         val pane = frost?.image?.let { frost.brush(it, at) }
         onDrawBehind {
             val k = if (pane == null) 0f else frost.shown.value

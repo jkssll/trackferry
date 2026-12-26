@@ -63,14 +63,18 @@ internal class StagePreferences(context: Context) {
     }
 }
 
+/** 选舞台样式时几乎不压暗页面，让背后的背景、封面、歌词和音波实时看清。 */
+internal const val STAGE_SCRIM = .06f
+
 @Composable
 internal fun StageDialog(style: StageStyle, animate: Boolean, select: (StageStyle) -> Unit, close: () -> Unit) {
     val effects = LocalGlassEffects.current && animate
+    val end = if (LocalCarFrame.current == null) 36.dp else 12.dp
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CarScaled {
             CompositionLocalProvider(LocalGlassEffects provides effects) {
-                GlassScrim(close) {
-                    StagePanel(style, select, close, Modifier.align(Alignment.TopCenter).padding(12.dp))
+                GlassScrim(close, dim = STAGE_SCRIM, shoot = false) {
+                    StagePanel(style, select, close, Modifier.align(Alignment.TopEnd).padding(top = 12.dp, start = 12.dp, end = end))
                 }
             }
         }
@@ -89,7 +93,7 @@ internal fun StagePanel(style: StageStyle, select: (StageStyle) -> Unit, close: 
     LaunchedEffect(Unit) {
         options.getValue(selected).take()
     }
-    Column(modifier.widthIn(max = 540.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp)).carPanel()
+    Column(modifier.widthIn(max = 460.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp), bright = false).carPanel()
         .verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

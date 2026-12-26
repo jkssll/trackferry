@@ -4,12 +4,9 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import android.view.ViewGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +16,11 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -26,6 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -96,6 +99,46 @@ class StagePanelTest {
             assertTrue(!closed)
             tap("关闭舞台")
             assertTrue(closed)
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test fun stageDialogUsesMinimalDimAndClearsCoverLyricsAndWaveOnTv() {
+        val host = StageHost()
+        host.show {
+            Box(Modifier.fillMaxSize()) {
+                StageDialog(StageStyle(), animate = false, select = {}, close = {})
+            }
+        }
+        try {
+            host.advance()
+            val dialogWindow = checkNotNull(ShadowDialog.getLatestDialog()?.window) { "StageDialog 窗口应存在" }
+            assertEquals(STAGE_SCRIM, dialogWindow.attributes.dimAmount, .001f)
+            assertTrue("StageDialog 压暗应远低于普通弹窗", dialogWindow.attributes.dimAmount < scrimOpacity(false) / 4f)
+
+            fun findComposeRoot(view: View): ViewRootForTest? {
+                if (view is ViewRootForTest) return view
+                if (view is ViewGroup) for (i in 0 until view.childCount) findComposeRoot(view.getChildAt(i))?.let { return it }
+                return null
+            }
+            val root = checkNotNull(findComposeRoot(dialogWindow.decorView)) { "未找到 StageDialog 根视图" }
+            root.measureAndLayoutForTest()
+            val boxes = mutableListOf<androidx.compose.ui.geometry.Rect>()
+            fun collect(node: SemanticsNode) {
+                val hasLabel = node.config.getOrNull(SemanticsProperties.Text)?.isNotEmpty() == true ||
+                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.isNotEmpty() == true
+                if (hasLabel && !node.boundsInRoot.isEmpty) boxes += node.boundsInRoot
+                node.children.forEach(::collect)
+            }
+            collect(root.semanticsOwner.unmergedRootSemanticsNode)
+            assertTrue("舞台面板应渲染选项按钮", boxes.isNotEmpty())
+            val left = boxes.minOf { it.left }
+            val right = boxes.maxOf { it.right }
+            val bottom = boxes.maxOf { it.bottom }
+            // 960x540 TV 播放页：封面右侧约 342dp，歌词起点约 156dp，音波在下方 320dp 起
+            assertTrue("舞台面板应靠右上角避开封面（left=$left, right=$right）", left >= 450f && right <= 940f)
+            assertTrue("舞台面板底缘应避开歌词与音波（bottom=$bottom）", bottom <= 120f)
         } finally {
             host.close()
         }
