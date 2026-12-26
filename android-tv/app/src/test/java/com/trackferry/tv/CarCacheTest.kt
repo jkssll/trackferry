@@ -511,6 +511,20 @@ class CarCacheTest {
         assertEquals(setOf(320), CarStore.stored(1))
     }
 
+    @Test fun truncatedUnfinishedFragmentIsDiscardedBeforeResume() = runBlocking(Dispatchers.IO) {
+        CarKeeper.select(app, NasTrack(1, "短歌", "", "", "", 0))
+        part(320)
+        CarStore.release()
+        val fragment = java.io.File(app.noBackupFilesDir, "car_songs").walkTopDown().single { it.extension == "exo" }
+        java.io.RandomAccessFile(fragment, "rw").use { it.setLength(3) }
+        CarStore.open(app)
+        assertEquals(0L, CarStore.used.value)
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.flush()
+        assertEquals(100L, CarStore.used.value)
+        assertEquals(setOf(320), CarStore.stored(1))
+    }
+
     @Test fun truncatedRecentFragmentIsFetchedAgainWithoutLosingTheOtherPart() = runBlocking(Dispatchers.IO) {
         part(320)
         CarStore.writer(1, 320)!!.cache()

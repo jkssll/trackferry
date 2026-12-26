@@ -193,19 +193,25 @@ internal object CarStore {
             root = home(context)
             if (opened || !force && !CarLibrary.hasSelections() && CarMode.keep.value == CarKeep.Off && !home(context).exists()) return
             val made = openCache(context)
-            // 断电时索引可能先落盘。只核对最近存完的 32 份，不逐首读文件属性。
+            // 断电时索引可能先落盘。核对所有半截和最近存完的 32 份。
             val keys = made.keys
+            fun verify(key: String) {
+                for (span in made.getCachedSpans(key)) {
+                    if (span.file?.length() != span.length) made.removeSpan(span)
+                }
+            }
             val recent = java.util.PriorityQueue<Pair<String, Long>>(32, compareBy { it.second })
             for (key in keys) {
-                val finished = made.getContentMetadata(key).get(FINISHED, 0L)
-                if (finished > 0 && (recent.size < 32 || finished > recent.element().second)) {
+                val meta = made.getContentMetadata(key)
+                val finished = meta.get(FINISHED, 0L)
+                val total = meta.get(TOTAL, 0L)
+                if (finished <= 0 || total <= 0 || !made.isCached(key, 0, total)) verify(key)
+                else if (recent.size < 32 || finished > recent.element().second) {
                     recent.add(key to finished)
                     if (recent.size > 32) recent.remove()
                 }
             }
-            for ((key, _) in recent) for (span in made.getCachedSpans(key)) {
-                if (span.file?.length() != span.length) made.removeSpan(span)
-            }
+            for ((key, _) in recent) verify(key)
             for (key in keys) look(key)
             more?.listFiles()?.forEach { if (it.extension == "art" || it.extension == "lrc") extraSizes[it.name] = it.length() }
             // 旧版封面只有内容名，没有服务器前缀。按引用它的旧音频认回一次。
@@ -471,7 +477,7 @@ internal object CarStore {
     /** 盘上的空闲已经扣了写出的片段。另留出所有写入者的剩余部分，包括还没提交的缓冲。 */
     internal var freeSpace: (File) -> Long = { it.usableSpace }
     private fun available(dir: File) = freeSpace(dir) - spareSpace(dir.totalSpace) - writing.sumOf { it.remaining() }
-    @Synchronized fun available() = root?.let(::available) ?: 0L
+    @Synchronized fun available() = root?.let { if (it.exists()) it else it.parentFile }?.let(::available) ?: 0L
     @Synchronized fun busy(track: Long) = writing.any { it.track == track }
     @Synchronized fun originalBytes(track: Long, mine: String) = version(carKey(mine, track, 0))?.total
     @Synchronized fun progress(track: Long, kbps: Int, mine: String): Pair<Long, Long> {

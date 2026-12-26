@@ -206,6 +206,16 @@ class CarKeeperTest {
         } finally { continueFile.countDown(); monitor.cancelAndJoin() }
     }
 
+    @Test fun freeSpaceBeforeFirstSelectionUsesTheExistingParentDirectory() = runBlocking {
+        assertFalse(java.io.File(app.noBackupFilesDir, "car_songs").exists())
+        val free = CarStore.freeSpace
+        try {
+            CarStore.freeSpace = { if (it.exists()) spareSpace(it.totalSpace) + 1234 else 0 }
+            assertEquals(1234L, CarKeeper.available(app))
+            assertFalse(java.io.File(app.noBackupFilesDir, "car_songs").exists())
+        } finally { CarStore.freeSpace = free }
+    }
+
     @Test fun shortageStopsNewRequestsAndReportsBytesUntilRetry() = runBlocking {
         count = 1
         CarKeeper.allowMetered(app, true)
