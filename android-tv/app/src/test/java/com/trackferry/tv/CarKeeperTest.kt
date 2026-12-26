@@ -659,10 +659,13 @@ class CarKeeperTest {
         CarKeeper.select(app, list)
         queries.clear()
         failedQueue = "playlist"
-        CarKeeper.allowMetered(app, true)
         CarKeeper.grant(true)
         val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
         try {
+            withTimeout(5000) { await { it.status == KeepStatus.Metered } }
+            assertTrue(queries.isEmpty())
+            assertTrue(counts.isEmpty())
+            CarKeeper.confirmHotspot(app)
             withTimeout(5000) { await { it.status == KeepStatus.Complete } }
             repeat(3) { ShadowSystemClock.advanceBy(Duration.ofSeconds(1)); CarKeeper.wake(); delay(30) }
             assertEquals(1, queries.size)

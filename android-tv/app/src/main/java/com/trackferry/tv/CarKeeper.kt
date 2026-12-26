@@ -248,7 +248,8 @@ internal object CarKeeper {
         private val next = mutableMapOf<String, Long>()
         private var connection: NasConnection? = null
         private var network: Network? = null
-        private var pending = false
+        var pending = false
+            private set
 
         fun due(nas: NasConnection, owner: String, online: Network?, selected: Boolean): Boolean {
             if (connection !== nas || network != online) {
@@ -510,7 +511,8 @@ internal object CarKeeper {
             collect()
             if (!due && refreshing == null && waiting.isEmpty() && extras.isEmpty() && running.isEmpty()) {
                 if (short.isNotEmpty()) return KeepStatus.NoSpace
-                confirmed = null
+                // 音频已存齐，但列表全失败后的重试仍属这一次存歌。
+                if (!gate.pending) confirmed = null
                 return when {
                     tasks.isEmpty() -> KeepStatus.Idle
                     tasks.values.any { it.failed } -> KeepStatus.Failed
