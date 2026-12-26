@@ -178,7 +178,7 @@ private fun CarHead(title: String, note: String, back: (() -> Unit)?, tools: @Co
 private fun CarGroupTile(nas: NasConnection, list: KeptList, open: () -> Unit) {
     val flow = remember(list.key) { CarKeeper.list(list.key) }
     val state by flow.collectFrom { CarKeeper.state.value.byKey[list.key] }
-    CarTile(list.name, partNote(state?.stored ?: 0, list.ids.size), open) { KeepCover(nas, list.key, list.name, list.cover) }
+    CarTile(list.name, partNote(state?.playable ?: 0, list.ids.size), open) { KeepCover(nas, list.key, list.name, list.cover) }
 }
 
 @Composable
@@ -233,7 +233,7 @@ internal fun CarGroup(nas: NasConnection, player: Player, page: CarPage, gutter:
             Column(Modifier.weight(1f)) {
                 FitText(title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 FitText(when {
-                    whole != null -> partNote(whole.stored, whole.list.ids.size)
+                    whole != null -> partNote(whole.playable, whole.list.ids.size)
                     queue == null -> if (key == null) "正在读取…" else "这里没有存好的歌"
                     page == CarPage.All && auto.isNotEmpty() -> "${tracks.size} 首，标「自动存」的空间不够会先清"
                     page == CarPage.Heard -> "${tracks.size} 首，自动存的，空间不够会先清"

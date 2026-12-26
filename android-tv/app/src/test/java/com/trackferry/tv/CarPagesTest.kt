@@ -187,6 +187,50 @@ class CarPagesTest {
         shows("标「自动存」的空间不够会先清")
     }
 
+    @Test fun savedSongsOpenOverHomeAndBackGoesOneStepAtATime() {
+        CarPageKit.show(progress(KeepStatus.Offline, everything))
+        CarPageKit.stored((1L..71L).map { song(it) })
+        open()
+        CarNet.lost(); settle()
+        fun back() { host.activity.onBackPressedDispatcher.onBackPressed(); settle() }
+        tap(host, "看存下的歌"); settle()
+        shows("71 首，没网也能听")
+        tap(host, "路上听"); settle()
+        assertEquals(listOf(CarPage.Songs, CarPage.Of(road.key, road.name)), state.carPages)
+        back()
+        shows("71 首，没网也能听")
+        back()
+        shows("看存下的歌"); hides("71 首，没网也能听")
+        assertFalse(host.activity.isFinishing)
+    }
+
+    @Test fun listsBeingSwappedStillCountAsPlayableOffline() {
+        state.shelf = null
+        CarNet.lost()
+        val now = progress(KeepStatus.Offline, listOf(road), road.ids.associateWith { KeepPhase.Pending })
+        CarPageKit.show(now.copy(songs = now.songs.mapValues { it.value.copy(fallback = true) }, lists = now.lists.map { it.copy(playable = 40) }))
+        CarPageKit.stored(road.ids.map { song(it) })
+        open()
+        shows("40 首"); hides("一首都还没存好")
+        tap(host, "路上听"); settle()
+        shows("歌 3"); hides("一首都还没存好")
+    }
+
+    @Test fun retriedSongsAreNotSaidToBeStored() {
+        CarPageKit.show(progress(KeepStatus.Failed, everything, mapOf(1L to KeepPhase.Failed)))
+        state.carPages = listOf(CarPage.Keep)
+        open()
+        tap(host, "看是哪几首"); settle()
+        shows("1 首。点一首只重试它")
+        CarPageKit.show(progress(KeepStatus.Saving, everything, mapOf(1L to KeepPhase.Pending))); settle()
+        shows("已重新排队"); hides("都存下了")
+        CarNet.lost(); settle()
+        shows("连上后重试"); hides("都存下了")
+        CarNet.back()
+        CarPageKit.show(progress(KeepStatus.Complete, everything)); settle()
+        shows("都存下了")
+    }
+
     @Test fun collectionPageAndSongMenuOfferKeeping() {
         CarPageKit.show(progress(KeepStatus.Complete, listOf(single)))
         state.tracks = (1L..5L).map { song(it) }

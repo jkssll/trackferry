@@ -66,10 +66,10 @@ APK 用 `MediaSessionService`。将来需要让 Android 系统或其他应用浏
 ## MV
 
 - 有没有 MV 只看一份编号清单（`GET /api/tv/v1/mv`，带 ETag，在前台时每 5 分钟核对一次）。旧服务端没有这个接口，就当都没有，界面不变。
-- MV 用单独的 ExoPlayer 和自己的 `MediaSession`，关闭或失败就释放，不经过 `PlaybackService`，所以不进列表、不记听歌记录，也不套音效。放起来之前，歌的播放器先停下并让出解码器，列表和秒数留着。
+- MV 用单独的 ExoPlayer 和自己的 `MediaSession`，关闭或失败就释放，不经过 `PlaybackService`，所以不进列表、不记听歌记录，也不套音效。放起来之前，歌的播放器先停下并让出解码器，列表和秒数留着。还在打开时按了暂停或停止，歌当场停下；这时刚接力过来的新歌不停。
 - 能不能放由 `TvMvCan` 问系统的解码器和音频输出，解不开、也不能直通的不会打开。只是尺寸超出系统报的能力时仍会试，排在能放的后面。
 - 停和接的规则在 `Mv.kt`，不依赖界面，测试是 `MvTest`。取流地址只放行 `/api/tv/v1/mv/{编号}/stream`，令牌放在请求头里。
-- 车机模式没网时，`hasMv` 一律答没有，播放页按钮、歌曲菜单和列表小标都不出现，连上后恢复。正在看时手上的缓冲照放，放完再等 1.5 秒还没网，`CarMvWatch` 才调 `MvShow.cut` 退回听歌：同一首歌从 MV 的位置接着放，MV 是别的歌的就回到原来那首；用户按过暂停的只挪位置不出声。存没存过交给原来的断网规则。连上后不自动跳回。车机上取 MV 断了会多试几次（`CarMvRetry`），短暂抖动不会退出。
+- 车机模式没网时，`hasMv` 一律答没有，播放页按钮、歌曲菜单和列表小标都不出现，连上后恢复，清单也马上重读（`MvIndex.follow`），平时五分钟读一遍。正在看时手上的缓冲照放，放完再等 1.5 秒还没网，`CarMvWatch` 才调 `MvShow.cut` 退回听歌：同一首歌从 MV 的位置接着放，MV 是别的歌的就回到原来那首；用户按过暂停的只挪位置不出声。存没存过交给原来的断网规则。连上后不自动跳回。车机上取 MV 断了会多试几次（`CarMvRetry`），短暂抖动不会退出。
 
 ## 车机模式
 
@@ -94,7 +94,7 @@ APK 用 `MediaSessionService`。将来需要让 Android 系统或其他应用浏
 - 没选过上限时按剩余空间定：不到 3 GB 不存，3 GB 起 500 MB，10 GB 起 1 GB，32 GB 起 3 GB。总给车机留 512 MB 或总容量的 5%，取大的。满了先删半截的，再删最久没听的。
 - 正在放的先要带宽：当前歌只由播放器边放边存，缓冲够了才预存后面三首。中途开始放或拖进度漏掉的片段不在放完后追补，下次放到或排进预存时再补。占用和上限都算封面和歌词。清空时正在放的歌换歌后再删，这时断电也会在下次打开时补删。关闭车机模式或解除配对只清自动存的歌。
 - 连续三次报告都连不上，或开机时两个地址都不通，算没网。没网时按 1、2、4、8、15、30 秒重试，系统说网络来了就马上再试。
-- 证书校验失败，或探测地址收到登录页、跳转、HTTP 错误等未能认出服务器的应答时，先离线放，重新核对通过后才发送凭据。上报收到 401 时，在原地址用不带凭据的 `/info` 核对服务器公钥。只有仍是原连接且核对通过，才按配对撤销清掉凭据和自动存的歌。下载遇到 401 也走同一个核对流程。
+- 证书校验失败，或探测地址收到登录页、跳转、HTTP 错误等未能认出服务器的应答时，先离线放，重新核对通过后才发送凭据。上报收到 401 时，在原地址用不带凭据的 `/info` 核对服务器公钥。只有仍是原连接且核对通过，才按配对撤销清掉凭据和自动存的歌。下载和页面遇到 401 也走同一个核对流程，页面的由 `MainActivity.refused` 收口；普通电视的页面仍直接解除配对。
 - 没网时轮到没存过的歌：还没开始的马上跳到下一首存过的，放到一半的等二十秒。顺序播放到末尾也会回头找。整份列表都没存就停在原处，连上后接着放，按过暂停就等手动播放。随机播放绕回开头时照常换轮。离线首页只在当前歌能放时显示「接着听」。
 - 缓冲一到三分钟，内存最多 40 MB，内存小的车机 8 MB。断流从断的地方接着取，没有进展时播放器最多连试三次。断网、超时和取流返回 408、429 或 5xx 时，后台服务接手重试，先等一秒，连续失败逐步延长至三十秒，实际播起来后重新计数。手动暂停的歌不会自己响。播放中每三秒在本机另存小快照，另记播放意愿。车机上次还在播放，下次打开接着放。按过暂停或已经播完就不出声。本机有存歌时先恢复本机队列，线路探测同时进行。
 - 走在外地址时卡一次、连着两次太慢或一分钟内断两次，后面的歌低一档音质。安稳两分钟又够快，或安稳十分钟后恢复。设置里的音质不变。
@@ -105,9 +105,9 @@ APK 用 `MediaSessionService`。将来需要让 Android 系统或其他应用浏
 
 - 入口有三处：联网时首页顶栏下面一行，歌单、收藏、专辑、歌手页的工具栏，歌曲菜单。车机的页记在 `TvBrowseState.carPages`，一层层返回，点顶栏页签全部收起。
 - 「存歌上车」上面是总状态和能做的事，说法都由 `keepNotice` 给出，改文案只改这一处。下面是可勾的收藏和歌单，再下面是另外存的专辑、歌手、单曲。勾选由 `CarPicks` 在应用级作用域里做，离开页面不会中断。
-- 没读歌单前，大小按一首四分钟估；勾的时候读一遍歌单再按真实时长算，放不下先问。听过自动存的会让位，算进能放的空间。
+- 没读歌单前，大小按一首四分钟估；勾的时候读一遍歌单再按真实时长算，放不下先问。听过自动存的会让位，算进能放的空间。连着勾几张时同时读，估算、询问和存进名单按勾的先后一张张来，后一张会算上前一张占的地方。询问记着当时的服务器，换服务器、解除或撤销配对时用 `CarPicks.reset` 收掉。
 - 取消歌单前说清几首只在这里用到。没开自动存歌时，取消后会直接删掉，话也不同。单曲在歌曲菜单里点两次才取消。
-- 「车里的歌」在没网冷启动时就是首页，中途断网仍留在原来的首页，点「看存下的歌」过去。分组按 `queue(key)` 播放，歌单的顺序和续播位置照旧。「全部」里给听过自动存的标「自动存」。
+- 「车里的歌」在没网冷启动时就是首页，中途断网仍留在原来的首页，点「看存下的歌」过去，和别的车机页一样一层层返回。分组按 `queue(key)` 播放，歌单的顺序和续播位置照旧。写着存好几首的地方按能放的算（`playable`），换音质重存时旧的也算；「存歌上车」里只算新的。「全部」里给听过自动存的标「自动存」。
 - 页面按总进度、单个列表、单首分别收集。分组和整份列表在 Default 上算，正在存时三秒才换一次。
 - 测试是 `CarKeepWordsTest`（文案）、`CarPicksTest`（本机假服务上真的勾选和取消）、`CarPagesTest`（整页走一遍，四种屏、两档大小的图在 `app/build/car-pages`）。
 
@@ -115,10 +115,10 @@ APK 用 `MediaSessionService`。将来需要让 Android 系统或其他应用浏
 
 画面和话术在 `CarSettings.kt`，测试是 `CarSettingsTest`，图也在 `app/build/car-pages`。
 
-- 「设置 → 车机模式」里依次是存歌音质、用热点或在外网络存歌、自动存听过的歌、占用和清理、其他服务器留下的歌。存歌音质只管以后勾的歌。已有存好的歌时问一次要不要换，点了「都换掉」才调 `rekeep`；早先勾了还没存好的照原来的音质存完。
+- 「设置 → 车机模式」里依次是存歌音质、用热点或在外网络存歌、自动存听过的歌、占用和清理、其他服务器留下的歌。存歌音质只管以后勾的歌。已有存好的歌时问一次要不要换，点了「都换掉」才调 `rekeep`，只换估算时的那批；早先勾了还没存好的照原来的音质存完。车里有自动存的歌时，把自动存改成关闭要先确认。
 - 自动存的占用是总占用减去各台服务器特意存的。清自动存的和删特意存的各走各的接口，都先问一次，焦点默认在「留着」。删除在 `CarPicks.chore` 里做，离开页面也会做完。
 - 「存歌上车」空间不够时的「去设置里清理」记在 `TvBrowseState.cleaning`，设置页读出占用后滚到那一段并把焦点放上去。
-- 断开服务器时，车里有它特意存好的歌才多问一句，默认留着，选了一起删才传 `forget(deleteKept = true)`。已连上的「连接」页和连不上时的页面用同一个 `CarForgetAsk`。
+- 断开服务器时，车里有它特意存好的歌才多问一句，默认留着，选了一起删才传 `forget(deleteKept = true)`。存储出错时照样断开，提示歌没删成。已连上的「连接」页和连不上时的页面用同一个 `CarForgetAsk`。
 - 配对码页写明车里已有的歌会怎样：同一台配好就能接着听，另一台的歌单分开、原来的占多少。服务器撤销配对时不删特意存的歌，配对页写明是哪台、还有几首。
 
 ### 存歌上车的底层接口
@@ -139,12 +139,12 @@ APK 用 `MediaSessionService`。将来需要让 Android 系统或其他应用浏
 | --- | --- |
 | `CarKeeper.state` | 只读 StateFlow，每秒最多更新一次。Loading 表示尚未读完，Idle 表示读取成功且没有任务，StorageError 表示本机存储不可用，等手动 retry 或切换连接。其余状态有 Saving、Paused、Offline、Metered（等在外网络确认）、NoSpace、Complete、Failed。Saving 包含等待重试的时间。 |
 | `CarKeeper.summary`、`list(key)`、`song(id)` | 分别收集去重后的总进度、单个列表、单首任务的 Flow。后两者按键查快照，找不到返回 null，只在对应内容变化时通知。总进度含 owner、status、total、stored、failed、bytes、estimatedBytes、unknownSongs、secondsLeft、shortSongs、shortBytes。有未知大小或缺少速度样本时剩余秒数为 null，速度取近 30 秒。 |
-| `state.value.lists` 和 `songs[id]` | 列表含存好、失败、状态及 list 的名称、封面、歌曲顺序、续播规则、同步时间、跳过数。歌曲含 song、kbps、phase、bytes、total、attempts、next、reason、dressed、fallback。next 只在本次运行有效，按 SystemClock.elapsedRealtime() 毫秒计算，0 表示无需等待。fallback 表示正在重存但旧副本可播放。 |
+| `state.value.lists` 和 `songs[id]` | 列表含存好（stored）、能放（playable，多算重存中旧版可放的）、失败、状态及 list 的名称、封面、歌曲顺序、续播规则、同步时间、跳过数。歌曲含 song、kbps、phase、bytes、total、attempts、next、reason、dressed、fallback。next 只在本次运行有效，按 SystemClock.elapsedRealtime() 毫秒计算，0 表示无需等待。fallback 表示正在重存但旧副本可播放。 |
 | `state.value.queue(key, storedOnly = true)` | 按快照生成 ListeningQueue，默认只列可用的完整副本，含重存时的旧版，同时换算续播位置。可传给 playCatalog。纯内存，大列表可在 Default 上构造。 |
 | `CarKeeper.available(context)`、`estimate(context, songs, kbps)` | 挂起函数，内部切 IO。前者返回扣除系统留白和在写预留后的空闲字节。首次存歌前从已有上级目录查空间，不创建音频目录。返回 0 表示没有可用余量，页面无需为首次使用另设兜底。后者传 NasTrack 列表，按编号去重并跳过在线歌，返回整批音频的 bytes 和 unknownSongs，不扣已有副本。默认用当前存歌音质。转码按时长和码率算，原文件只用本机已知总长。未知的单列首数，不计入 bytes。 |
-| `CarKeeper.select(context, item)`、`select(context, song)` | 挂起函数，任意线程调用，内部切 IO。Collection 支持 playlist、favorites、album、artist，走已有的 /queue。单首传 NasTrack，无需网络。返回跳过的在线歌数。缺少连接对象或切换连接时抛 IllegalStateException，在线单曲直接跳过。列表请求失败抛 IOException（含 TvHttpError）或解析异常，保留原勾选。 |
+| `CarKeeper.read(item)`、`select(context, item, listing)`、`select(context, song)` | 挂起函数，任意线程调用，内部切 IO。read 读一遍列表，select 直接存读到的，不再请求；省掉 listing 就自己读一遍。中间换了线路没关系，换了配对就报错。Collection 支持 playlist、favorites、album、artist，走已有的 /queue。单首传 NasTrack，无需网络。返回跳过的在线歌数。缺少连接对象或切换连接时抛 IllegalStateException，在线单曲直接跳过。列表请求失败抛 IOException（含 TvHttpError）或解析异常，保留原勾选。 |
 | `CarKeeper.unselect(key, owner)`、`retry(track = null)` | 挂起函数。用 KeepKey.of(item) 或 KeepKey.song(id) 取消，仅改本机。owner 默认取快照或当前连接，未连接时可用 usage 返回的 owner。缺少归属或未开库时抛 IllegalStateException。retry 可传单首编号，默认重试失败、等待中或缺空间的歌。无连接对象时抛 IllegalStateException。保留配对连接但暂时离线时只重新排队。 |
-| `CarMode.keepQuality(context, kbps)`、`CarKeeper.rekeep(track = null)` | 主线程设 320（默认）、192、0（原文件），只影响新任务。要重存时显式调用挂起函数 rekeep，可指定单曲，默认当前服务器全部勾选，含未存完和放不了的歌。新音质存齐前保护旧完整副本，存齐后旧副本归自动存，已开始的播放不中途换源。 |
+| `CarMode.keepQuality(context, kbps)`、`CarKeeper.rekeep(owner, tracks, kbps)` | 主线程设 320（默认）、192、0（原文件），只影响新任务。要重存时显式调用挂起函数 rekeep，一次事务只改给的这几首，给了未存完和放不了的也会重来。新音质存齐前保护旧完整副本，存齐后旧副本归自动存，已开始的播放不中途换源。 |
 | `CarKeeper.pause(context)`、`resume(context)`、`confirmHotspot(context)`、`allowMetered(context, allow)` | 主线程调用。暂停会记住，继续会重新对账。走在外地址时即使系统报不计费也要确认，在家地址不问。本次允许只对当前网络有效，长期允许另设。状态看 CarMode.keepKbps、keepPaused、keepMetered。 |
 | `CarKeeper.usage(context, except = null)` | 挂起函数。按服务器列出 owner、name、total、stored、bytes。换服前传目标 TvLink 排除同一台，其他服务器有占用时交给页面确认。 |
 | `CarKeeper.clearAutomatic()`、`deleteKept(context, owner)` | 挂起函数。分别清自动存的歌、删除指定服务器特意存的歌。删除正在播放的副本会等换歌。 |
