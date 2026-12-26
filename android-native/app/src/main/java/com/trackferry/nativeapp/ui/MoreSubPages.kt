@@ -7131,9 +7131,7 @@ FolderSettingCard(
                                 SubAddressField(label = "小米账号 / 手机号 / 邮箱", value = xiaomiPwUser, onValueChange = { xiaomiPwUser = it })
                                 SubPasswordField(label = "密码", value = xiaomiPwPass, onValueChange = { xiaomiPwPass = it })
                                 if (xiaomiPwChallenge == "need_captcha") {
-                                    val capBmp = remember(xiaomiPwCaptchaBytes) {
-                                        xiaomiPwCaptchaBytes?.let { runCatching { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-                                    }
+                                    val capBmp = rememberCaptcha(xiaomiPwCaptchaBytes)
                                     if (capBmp != null) {
                                         Image(
                                             bitmap = capBmp.asImageBitmap(),

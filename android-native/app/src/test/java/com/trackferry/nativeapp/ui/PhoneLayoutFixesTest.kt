@@ -198,6 +198,47 @@ class PhoneLayoutFixesTest {
         }
     }
 
+    @Test fun changingCustomBadgesAndCaptchaDoesNotReuseAnOldPicture() {
+        fun picture(color: Int): ByteArray {
+            val bitmap = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            return java.io.ByteArrayOutputStream().apply {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, this)
+            }.toByteArray()
+        }
+        val bytes = mutableStateOf<ByteArray?>(picture(android.graphics.Color.RED))
+        lateinit var view: android.view.View
+        var captcha: android.graphics.Bitmap? = null
+        rule.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            TrackFerryTheme(ThemePreset.Night) {
+                val data = bytes.value?.let { "data:image/png;base64," + android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+                ServerBadgeIcon("demo", data, size = DesignTokens.Layout.trackCoverSizeDp)
+                val current = rememberCaptcha(bytes.value)
+                androidx.compose.runtime.SideEffect { captcha = current }
+            }
+        }
+        fun pixel(): Int {
+            val size = with(rule.density) { DesignTokens.Layout.trackCoverSizeDp.roundToPx() }
+            val b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(android.graphics.Canvas(b)) }
+            return b.getPixel(size / 2, size / 2)
+        }
+        fun awaitBoth(color: Int) {
+            rule.waitForIdle()
+            rule.waitUntil(5000) {
+                rule.waitForIdle()
+                captcha?.getPixel(0, 0) == color && pixel() == color
+            }
+        }
+        awaitBoth(android.graphics.Color.RED)
+        bytes.value = picture(android.graphics.Color.BLUE)
+        awaitBoth(android.graphics.Color.BLUE)
+        bytes.value = null
+        rule.waitForIdle()
+        assertTrue(captcha == null && pixel() != android.graphics.Color.BLUE)
+    }
+
     @Test fun songCreditsStayOnOneTightLine() {
         val base = SandboxRepository().library.value.tracks.first()
         val short = base.copy(id = "1", artist = "阿木", album = "不染", albumId = "a")
