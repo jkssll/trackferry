@@ -371,6 +371,7 @@ private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, current:
                      download: String? = null, onDownload: () -> Unit = {}, onMore: () -> Unit, open: () -> Unit) {
     val bitmap = rememberSongArt(nas, e.track?.cover?.ifBlank { null } ?: e.cover, e.title, e.artist, e.album)
     val top = e.rank <= 3
+    val narrow = LocalCarFrame.current?.narrow == true
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         FerryTile(modifier.weight(1f), onLongClick = onMore, selected = current, onClick = open) {
             Row(
@@ -397,11 +398,13 @@ private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, current:
                 }
                 val playable = e.playable
                 when {
-                    playable != null -> TrackOrigin(playable, Modifier.widthIn(max = 150.dp))
-                    else -> Text("放不了", color = Muted, fontSize = 12.sp)
+                    playable == null -> Text("放不了", color = Muted, fontSize = 12.sp)
+                    !narrow -> TrackOrigin(playable, Modifier.widthIn(max = 150.dp))
                 }
-                val d = e.track?.duration?.takeIf { it > 0 } ?: e.duration
-                Text(if (d > 0) clock(d) else "", Modifier.width(44.dp), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+                if (!narrow) {
+                    val d = e.track?.duration?.takeIf { it > 0 } ?: e.duration
+                    Text(if (d > 0) clock(d) else "", Modifier.width(44.dp), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+                }
                 StageIcon(if (e.playable == null) TvGlyph.Search else TvGlyph.Play, Modifier.size(14.dp), if (e.playable == null) Muted else Teal)
             }
         }

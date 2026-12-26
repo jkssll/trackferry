@@ -312,8 +312,8 @@ private fun Example(label: String, text: String) {
 /** 列表最后一行：不在列表里的，输入地址来连。 */
 @Composable
 private fun AddressCard(enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    FerryTile(modifier.fillMaxWidth().height(70.dp).onFocusChanged { focused = it.isFocused }, enabled = enabled, quiet = true, onClick = onClick) {
+    val (focused, light) = rememberFocusLight()
+    FerryTile(modifier.fillMaxWidth().height(70.dp).onFocusChanged { light(it.isFocused) }, enabled = enabled, quiet = true, onClick = onClick) {
         Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) { StageIcon(TvGlyph.Add, Modifier.size(22.dp), if (focused) Ink else Muted) }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -327,8 +327,8 @@ private fun AddressCard(enabled: Boolean, modifier: Modifier, onClick: () -> Uni
 /** A server on the network: the fish, the NAS's own name, where it is and which version it runs. */
 @Composable
 private fun ServerCard(target: Discovered, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    FerryTile(modifier.fillMaxWidth().height(86.dp).onFocusChanged { focused = it.isFocused }, enabled = enabled, onClick = onClick) {
+    val (focused, light) = rememberFocusLight()
+    FerryTile(modifier.fillMaxWidth().height(86.dp).onFocusChanged { light(it.isFocused) }, enabled = enabled, onClick = onClick) {
         Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(54.dp).clip(CircleShape)
                 .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(FishLow.copy(alpha = .30f), FishHigh.copy(alpha = .26f)))),
@@ -416,27 +416,28 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
     val field = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val car = LocalCarFrame.current != null
     val touching = carTouching()
     val at = remember { arrayOf<LayoutCoordinates?>(null) }
-    val focusBySelf = remember { booleanArrayOf(false) } // 这个框自己放开了手指的焦点
-    fun release() { if (focusBySelf[0]) { focusBySelf[0] = false; CarTouch.done() } }
-    DisposableEffect(Unit) { onDispose { release() } }
+    fun rest() {
+        keyboard?.hide()
+        runCatching { box.requestFocus() }
+        editing = false
+    }
+    val registered = car && editing
+    DisposableEffect(registered) {
+        if (registered) CarTouch.start({ at[0]?.takeIf { it.isAttached }?.boundsInRoot() }, ::rest)
+        onDispose { if (registered) CarTouch.done() }
+    }
     fun edit() {
-        if (touching) { focusBySelf[0] = true; CarTouch.start { at[0]?.takeIf { it.isAttached }?.boundsInRoot() } }
         // 接着原来的内容改，光标放在末尾
         draft = TextFieldValue(value, TextRange(value.length))
         editing = true
     }
-    fun rest() {
-        keyboard?.hide()
-        if (focusBySelf[0]) { release(); focusManager.clearFocus(force = true) }
-        else runCatching { box.requestFocus() }
-        editing = false
-    }
-    // 用手指点「输入地址」进来的，没有焦点来触发，直接开始输入
+    // 手指点「输入地址」进来，直接开始输入
     LaunchedEffect(Unit) { if (touching && !opened) { opened = true; edit() } }
     LaunchedEffect(editing) {
-        if (!editing) { release(); return@LaunchedEffect }
+        if (!editing) return@LaunchedEffect
         withFrameNanos {}
         runCatching { field.requestFocus() }
         keyboard?.show()
@@ -456,8 +457,10 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
     }
     BackHandler(editing) { rest() }
     val textStyle = TextStyle(color = Ink, fontSize = 20.sp)
+    val lit = focus && (!touching || editing)
     Row(
         modifier.fillMaxWidth().focusRequester(box)
+            .then(if (car) Modifier.focusProperties { canFocus = true } else Modifier)
             .onFocusChanged {
                 focus = it.hasFocus
                 onFocusChange(it.hasFocus)
@@ -465,8 +468,10 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
                 else if (!opened) { opened = true; edit() }
             }
             .onPreviewKeyEvent { event ->
-                // 输入法开着时，方向键可能是它自带的光标键发来的，留给输入框
-                if (!editing || event.type != KeyEventType.KeyDown || imeOpen()) return@onPreviewKeyEvent false
+                if (!editing || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                // 输入法自己的光标键留给输入框。车机实体上下键即使键盘开着也能离开。
+                val physical = car && event.nativeKeyEvent.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0
+                if (imeOpen() && !(physical && (event.key == Key.DirectionUp || event.key == Key.DirectionDown))) return@onPreviewKeyEvent false
                 val go = when (event.key) {
                     Key.DirectionUp -> FocusDirection.Up
                     Key.DirectionDown -> FocusDirection.Down
@@ -481,11 +486,11 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
             }
             .onGloballyPositioned { at[0] = it }
             .clickable(remember { MutableInteractionSource() }, indication = null) { if (!editing) edit() }
-            .inputLine(focus)
+            .inputLine(lit)
             .padding(horizontal = 4.dp, vertical = 9.dp).semantics { contentDescription = hint },
         horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        glyph?.let { StageIcon(it, Modifier.size(18.dp), if (focus) Accent else Muted) }
+        glyph?.let { StageIcon(it, Modifier.size(18.dp), if (lit) Accent else Muted) }
         // 中文提示比英文内容高一点，给个下限，打字时框不会跳
         Box(Modifier.weight(1f).heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) {
             if (editing) BasicTextField(draft, { draft = it; if (it.text != value) onValue(it.text) },
@@ -496,7 +501,7 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
                 decorationBox = { inner -> Box { if (draft.text.isEmpty()) Text(hint, fontSize = 20.sp, color = Muted); inner() } })
             else Text(value.ifEmpty { hint }, style = textStyle, color = if (value.isEmpty()) Muted else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (focus && !editing) Text(if (value.isEmpty()) "按确认输入" else "按确认修改", color = Muted, fontSize = 13.sp, maxLines = 1)
+        if (lit && !editing) Text(if (value.isEmpty()) "按确认输入" else "按确认修改", color = Muted, fontSize = 13.sp, maxLines = 1)
     }
 }
 

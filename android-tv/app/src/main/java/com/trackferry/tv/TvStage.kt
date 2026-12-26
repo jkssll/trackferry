@@ -53,14 +53,14 @@ internal enum class TvGlyph {
 @Composable
 internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, size: Dp = 38.dp, main: Boolean = false,
                          selected: Boolean = false, enabled: Boolean = true, icon: Dp = if (main) size * .62f else if (size >= 44.dp) 23.dp else 18.dp, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
             .tapToClick(enabled = enabled, onClick = onClick)
             .requiredSize(size.forTouch(LocalCarFrame.current))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { light(it.isFocused) }
             .semantics { contentDescription = label }
             .lightMark(focused, enabled = enabled, inset = size * .2f),
         shape = ClickableSurfaceDefaults.shape(CircleShape),
@@ -492,13 +492,13 @@ internal fun RowActionIcon(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val fg = if (focused) Ink else tint
     Surface(
         onClick = onClick,
         modifier = modifier
             .tapToClick(onClick = onClick)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { light(it.isFocused) }
             .semantics { contentDescription = label }
             .lightMark(focused, inset = 8.dp),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(9.dp)),

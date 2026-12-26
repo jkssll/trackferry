@@ -464,6 +464,13 @@ class MvTest {
         assertTrue("放不了", b.show.out)
     }
 
+    @Test fun restingWaitsForTheFingerToLift() {
+        for (mode in listOf(MvMode.Buttons, MvMode.Stage)) {
+            assertFalse(mvRests(true, true, mode, holding = true))
+            assertTrue(mvRests(true, true, mode, holding = false))
+        }
+    }
+
     @Test fun puttingTheButtonsAwayIsNotATouch() {
         assertEquals(mvRests(true, true, MvMode.Buttons), mvRests(true, true, MvMode.Stage))
         for (still in listOf(mvRests(false, true, MvMode.Stage), mvRests(true, false, MvMode.Buttons), mvRests(true, true, MvMode.Pick), mvRests(true, true, MvMode.Notice)))

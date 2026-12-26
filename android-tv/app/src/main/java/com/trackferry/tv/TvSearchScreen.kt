@@ -459,10 +459,10 @@ private fun SearchLanding(recent: List<TvSearchRequest>, again: (TvSearchRequest
 @Composable
 private fun SearchCollection(nas: NasConnection, item: Collection, round: Boolean, short: Boolean, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, item.cover)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val side = if (short) 84.dp else 112.dp
     val artShape = if (round) CircleShape else RoundedCornerShape(10.dp)
-    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { light(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(OpenShape),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),
@@ -500,6 +500,7 @@ private fun ResultArtwork(nas: NasConnection, track: NasTrack, modifier: Modifie
 @Composable
 private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, hold: () -> Unit,
                       download: String? = null, onDownload: () -> Unit = {}, open: () -> Unit) {
+    val narrow = LocalCarFrame.current?.narrow == true
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             FerryTile(modifier.weight(1f), quiet = true, onLongClick = hold, onClick = open) {
@@ -512,8 +513,8 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, h
                     }
                     MvTag(track.id)
                     // 曲库和在线分开搜：曲库结果不用再标，在线歌写出自哪家
-                    TrackOrigin(track, Modifier.widthIn(max = 150.dp), mixed = false)
-                    if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 12.sp)
+                    TrackOrigin(track, Modifier.widthIn(max = if (narrow) 76.dp else 150.dp), mixed = false)
+                    if (!narrow && track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 12.sp)
                     StageIcon(if (track.restricted) TvGlyph.Lock else TvGlyph.Play, Modifier.size(14.dp), if (track.restricted) Accent else Teal)
                 }
             }
@@ -542,11 +543,11 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, h
 @Composable
 private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boolean, modifier: Modifier = Modifier, hold: () -> Unit, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, shelf.cover)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val side = if (short) 84.dp else 112.dp
     val artist = shelf.kind == "artist"
     val artShape = if (artist) CircleShape else RoundedCornerShape(10.dp)
-    Surface(onClick = open, onLongClick = hold, modifier = modifier.tapToClick(onLongClick = hold, onClick = open).onMenuKey(hold).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, onLongClick = hold, modifier = modifier.tapToClick(onLongClick = hold, onClick = open).onMenuKey(hold).width(side + 12.dp).onFocusChanged { light(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(OpenShape),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),
@@ -671,8 +672,8 @@ private fun TvOnlineShelfActions(
 @Composable
 private fun MoreCard(short: Boolean, busy: Boolean, onFocus: (Boolean) -> Unit, load: () -> Unit) {
     val side = if (short) 84.dp else 112.dp
-    var focused by remember { mutableStateOf(false) }
-    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp).onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) },
+    val (focused, light) = rememberFocusLight()
+    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp).onFocusChanged { light(it.isFocused); onFocus(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),

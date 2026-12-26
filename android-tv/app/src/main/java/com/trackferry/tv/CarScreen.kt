@@ -24,21 +24,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -50,16 +57,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
-/** 手指正在往哪个输入框里打字。只有这时候手指操作才允许有焦点，不然键盘出不来。 */
+/** 正在编辑的输入框。手指和旋钮可以交替使用。 */
 internal object CarTouch {
-    var typing = false
-        private set
-    /** 输入框在自己窗口里的位置；点到外面就收起键盘。 */
     var field: () -> Rect? = { null }
         private set
+    var finish: (() -> Unit)? = null
+        private set
 
-    fun start(where: () -> Rect?) { typing = true; field = where }
-    fun done() { typing = false; field = { null } }
+    fun start(where: () -> Rect?, rest: () -> Unit) { field = where; finish = rest }
+    fun done() { field = { null }; finish = null }
 }
 
 /** 车机模式开着时套在整个应用外面的一层：定大小、避开系统栏、管手指和旋钮的焦点。 */
@@ -120,36 +126,78 @@ internal fun Modifier.carPanel(): Modifier = composed {
 }
 
 /**
- * 用手指时不留焦点：进入触摸就清掉，页面自己要焦点也不给，所以不会有残留的光。
- * 一按方向键或转旋钮，系统离开触摸状态，焦点照常可用。
+ * 触摸只隐藏焦点的光，保留按键的落点。换页、开面板沿用各自原有的聚焦，MV 也能一直接收按键。
+ * 系统通常在发方向键之前就退出触摸模式，所以从按下手指起记到第一次方向键或旋钮。
  */
-private fun Modifier.carHands(outside: (() -> Unit)?): Modifier = composed {
+internal fun Modifier.carHands(outside: (() -> Unit)?, directConfirm: Boolean = false, onReveal: () -> Unit = {}): Modifier = composed {
     val input = LocalInputModeManager.current
     val focus = LocalFocusManager.current
-    val touching = input.inputMode == InputMode.Touch
+    var touched by remember { mutableStateOf(input.inputMode == InputMode.Touch) }
+    var waking by remember { mutableStateOf<Key?>(null) }
     val leave by rememberUpdatedState(outside)
-    LaunchedEffect(touching) { if (touching && !CarTouch.typing) focus.clearFocus(force = true) }
+    fun resumeKeys(): Boolean {
+        if (input.inputMode == InputMode.Touch) input.requestInputMode(InputMode.Keyboard)
+        val reveal = touched && CarTouch.finish == null
+        touched = false
+        if (reveal) onReveal()
+        return reveal
+    }
     pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.type != PointerEventType.Press) continue
-                    val field = CarTouch.field() ?: continue
-                    if (event.changes.none { field.contains(it.position) }) { CarTouch.done(); focus.clearFocus(force = true) }
-                }
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type != PointerEventType.Press) continue
+                touched = true
+                val field = CarTouch.field() ?: continue
+                if (event.changes.none { field.contains(it.position) }) CarTouch.finish?.invoke()
             }
         }
-        .windowInsetsPadding(WindowInsets.safeDrawing)
+    }.windowInsetsPadding(WindowInsets.safeDrawing)
         .then(if (outside == null) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { leave?.invoke() } })
-        .focusProperties { onEnter = { if (input.inputMode == InputMode.Touch && !CarTouch.typing) cancelFocusChange() } }
+        .onPreviewKeyEvent { event ->
+            // 普通按钮不要在还看不见焦点时按下去。MV 的确认、菜单和媒体键照常交给它自己。
+            val navigation = when (event.key) {
+                Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown, Key.Tab -> true
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA -> !directConfirm
+                else -> false
+            }
+            if (!navigation || event.nativeKeyEvent.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0) return@onPreviewKeyEvent false
+            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                waking = event.key.takeIf { resumeKeys() }
+            }
+            val consume = waking == event.key
+            if (event.type == KeyEventType.KeyUp) waking = null
+            consume
+        }
+        .onPreRotaryScrollEvent {
+            if (!resumeKeys()) {
+                val forward = it.verticalScrollPixels > 0
+                val finish = CarTouch.finish
+                if (finish == null) focus.moveFocus(if (forward) FocusDirection.Next else FocusDirection.Previous)
+                else {
+                    // 编辑器还没移出组合，Next 会再走进去。沿输入框指定的方向到下一行。
+                    finish()
+                    focus.moveFocus(if (forward) FocusDirection.Down else FocusDirection.Up)
+                }
+            }
+            true
+        }
         .focusGroup()
+}
+
+/** 控件只用这个值画光条、放大封面和显示按键提示。实际焦点仍由 Compose 管。 */
+@Composable
+internal fun rememberFocusLight(): Pair<Boolean, (Boolean) -> Unit> {
+    val (focused, change) = remember { mutableStateOf(false) }
+    val touching = carTouching()
+    return (focused && !touching) to change
 }
 
 /** 车机上正在用手指。没开车机模式时总是 false。 */
 @Composable
 internal fun carTouching(): Boolean {
-    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
-    return LocalCarFrame.current != null && touch
+    if (LocalCarFrame.current == null) return false
+    return LocalInputModeManager.current.inputMode == InputMode.Touch
 }
 
 /** 说明怎么操作的字：车机上换成手指的说法。 */

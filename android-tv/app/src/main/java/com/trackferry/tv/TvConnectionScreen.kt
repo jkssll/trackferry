@@ -242,8 +242,8 @@ internal fun shown(address: okhttp3.HttpUrl): String {
 @Composable
 internal fun RouteRow(label: String, address: String?, inUse: Boolean, reach: Reach?, empty: String, modifier: Modifier = Modifier,
                      enabled: Boolean = true, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    FerryTile(modifier.fillMaxWidth().height(76.dp).onFocusChanged { focused = it.isFocused }, enabled = enabled, selected = inUse, onClick = onClick) {
+    val (focused, light) = rememberFocusLight()
+    FerryTile(modifier.fillMaxWidth().height(76.dp).onFocusChanged { light(it.isFocused) }, enabled = enabled, selected = inUse, onClick = onClick) {
         Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.width(56.dp), color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             FitText(address ?: empty, Modifier.weight(1f), color = if (address == null) Muted else Ink.copy(alpha = .9f), fontSize = 18.sp)

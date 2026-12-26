@@ -426,7 +426,6 @@ private fun Catalog(
     val touching = carTouching()
     LaunchedEffect(shelf != null) {
         withFrameNanos {}
-        if (touching) return@LaunchedEffect // 用手指时不放焦点，也就不必为它滚回顶上
         val to = when {
             shelf == null -> navFocus
             target.rail == "list" && lists.isNotEmpty() -> listFocus
@@ -435,7 +434,7 @@ private fun Catalog(
             target.rail.startsWith("entry:") -> entryFocus[runCatching { Discover.valueOf(target.rail.removePrefix("entry:")) }.getOrNull()]
             else -> nowFocus
         } ?: nowFocus
-        if (!to.take()) { column.scrollToItem(0); withFrameNanos {}; focusFirst(nowFocus, navFocus) }
+        if (!to.take() && !touching) { column.scrollToItem(0); withFrameNanos {}; focusFirst(nowFocus, navFocus) }
     }
     // 首屏给「主卡 + 发现行」留足呼吸余量，且 top padding >= verticalPadPx，首屏内左右/上下切换垂直滚动严格为 0，绝不抖屏。
     // 「发现」与「我的歌单」严格共用同一卡片净高（shelfCardHeight）与圆角（14.dp），保持品牌视觉秩序。
@@ -621,7 +620,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
                 failed.isNotBlank() -> failed
                 data == null -> "正在读取…"
                 else -> "%,d 首 · 第 %d / %d 页".format(data.total, data.page, data.pages)
-            }, heading, Modifier.weight(1f))
+            }, heading, if (LocalCarFrame.current?.slim == true && failed.isBlank()) Modifier else Modifier.weight(1f))
             Row(Modifier.weight(2.5f).focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (failed.isNotBlank()) TvButton("重试", onClick = retry)
                 TvButton("最近收录", selected = state.allSort != "name", glyph = TvGlyph.Sort) { if (state.allSort == "name") { state.allSort = "added"; state.allPage = 1 } }
@@ -877,17 +876,18 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
     val playing = playback.wantsPlay && playback.state != Player.STATE_ENDED
     BoxWithConstraints(modifier) {
-        val slim = LocalCarFrame.current?.slim == true
+        val car = LocalCarFrame.current
+        val slim = car?.slim == true
         val side = (maxHeight * .92f).coerceAtMost(maxWidth * .30f)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 38.dp), verticalAlignment = Alignment.CenterVertically) {
-            var focused by remember { mutableStateOf(false) }
+            val (focused, light) = rememberFocusLight()
             val breath = rememberBreath(playback.playing)
             val heroShape = RoundedCornerShape(16.dp)
             Surface(onClick = if (active) open else startPicks, enabled = active || picks.isNotEmpty(),
                 modifier = Modifier.tapToClick(enabled = active || picks.isNotEmpty(), onClick = if (active) open else startPicks).size(side)
                     .graphicsLayer { val b = breath.floatValue; scaleX = b; scaleY = b }
                     .coverFocus(focused, heroShape, scaleTarget = 1.03f)
-                    .focusRequester(focus).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
+                    .focusRequester(focus).onFocusChanged { light(it.isFocused); if (it.isFocused) onFocus() },
                 shape = ClickableSurfaceDefaults.shape(heroShape),
                 colors = clearSurfaceColors(),
                 border = clearSurfaceBorder(),
@@ -1022,7 +1022,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                             }
                             Row(
                                 Modifier.align(Alignment.Center),
-                                horizontalArrangement = Arrangement.spacedBy(if (short) 14.dp else 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (car?.narrow == true) 6.dp else if (short) 14.dp else 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 GlyphButton(
@@ -1106,12 +1106,12 @@ private fun PickMosaic(nas: NasConnection, picks: List<NasTrack>, modifier: Modi
 /** One of today's picks: its cover, and the song below it. */
 @Composable
 private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Modifier, hold: () -> Unit, play: () -> Unit) {
-    val press = hold.takeIf { LocalCarFrame.current != null } // 遥控器用菜单键，手指长按
+    val car = LocalCarFrame.current != null
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.width(side), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(onClick = play, modifier = modifier.tapToClick(onLongClick = press, onClick = play).size(side).coverFocus(focused, shape).onFocusChanged { focused = it.isFocused },
+    Column(Modifier.width(side).tapToClick(enabled = car, onLongClick = hold, onClick = play), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(onClick = play, modifier = modifier.tapToClick(enabled = !car, onClick = play).size(side).coverFocus(focused, shape).onFocusChanged { light(it.isFocused) },
             shape = ClickableSurfaceDefaults.shape(shape),
             colors = clearSurfaceColors(),
             border = clearSurfaceBorder(),
@@ -1149,8 +1149,8 @@ private val EntryFade = Brush.horizontalGradient(0f to Color.Transparent, .2f to
 @Composable
 private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: List<String>, enabled: Boolean, modifier: Modifier,
                       focus: FocusRequester, short: Boolean, onFocus: () -> Unit, play: () -> Unit, more: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    var moreFocused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
+    val (moreFocused, moreLight) = rememberFocusLight()
     val near = animateFloatAsState(if (focused) 1.06f else 1f, tween(500), label = "entry cover")
     val lead = covers.firstOrNull { it.isNotBlank() }
     val bitmap = rememberArtwork(nas, lead.orEmpty(), large = false)
@@ -1186,7 +1186,7 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
                     .weight(1f)
                     .fillMaxHeight()
                     .focusRequester(focus)
-                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
+                    .onFocusChanged { light(it.isFocused); if (it.isFocused) onFocus() }
                     .lightMark(focused, axis = LightAxis.Beside, enabled = enabled),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
                 colors = clearSurfaceColors(),
@@ -1215,7 +1215,7 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
                     .tapToClick(enabled = enabled, onClick = more)
                     .width(if (short) 48.dp else 54.dp)
                     .fillMaxHeight()
-                    .onFocusChanged { moreFocused = it.isFocused; if (it.isFocused) onFocus() }
+                    .onFocusChanged { moreLight(it.isFocused); if (it.isFocused) onFocus() }
                     .lightMark(moreFocused, enabled = enabled, inset = 8.dp),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
                 colors = clearSurfaceColors(),
@@ -1320,7 +1320,7 @@ private fun ListCard(nas: NasConnection, item: Collection, index: Int, wide: Boo
     val favorite = item.source == "favorites"
     val bitmap = rememberArtwork(nas, item.cover)
     val count = if (item.count > 0) "${item.count} 首" else ""
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val shape = RoundedCornerShape(if (wide) 10.dp else 14.dp)
     @Composable
     fun Art(modifier: Modifier) {
@@ -1335,7 +1335,7 @@ private fun ListCard(nas: NasConnection, item: Collection, index: Int, wide: Boo
         onClick = open,
         modifier = modifier
             .tapToClick(onClick = open)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { light(it.isFocused) }
             .then(if (wide) Modifier else Modifier.coverFocus(focused, shape)),
         shape = ClickableSurfaceDefaults.shape(if (wide) OpenShape else shape),
         colors = clearSurfaceColors(),
@@ -1442,9 +1442,9 @@ private fun DiscoverPage(
 @Composable
 private fun CoverCard(nas: NasConnection, item: Collection, round: Boolean, modifier: Modifier, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, item.cover)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val artShape = if (round) CircleShape else RoundedCornerShape(10.dp)
-    Surface(onClick = open, modifier = modifier.tapToClick(onClick = open).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = modifier.tapToClick(onClick = open).onFocusChanged { light(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(OpenShape),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),
@@ -1471,7 +1471,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
     val tone = remember(bitmap, playback.title) { coverTone(bitmap, playback.album.ifBlank { playback.title }) }
     val active = playback.wantsPlay && playback.state != Player.STATE_ENDED
     val shape = RoundedCornerShape(30.dp)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     var modeTip by remember { mutableStateOf("") }
     LaunchedEffect(modeTip) { if (modeTip.isNotEmpty()) { delay(2_200); modeTip = "" } }
     val mode = playback.mode
@@ -1494,7 +1494,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
                 drawLine(Brush.horizontalGradient(listOf(FishLow, FishHigh), inset, inset + w), Offset(inset, y), Offset(inset + w * f, y), 2.dp.toPx())
             }
             .padding(horizontal = 6.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).weight(1f).onFocusChanged { focused = it.isFocused }.lightMark(focused, axis = LightAxis.Beside),
+            Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).weight(1f).onFocusChanged { light(it.isFocused) }.lightMark(focused, axis = LightAxis.Beside),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(26.dp)),
                 colors = clearSurfaceColors(),
                 border = clearSurfaceBorder(),
@@ -1716,6 +1716,7 @@ internal fun TvTrackRow(nas: NasConnection, track: NasTrack, modifier: Modifier 
                         download: String? = null, onDownload: () -> Unit = {},
                         onMore: (() -> Unit)? = null, onClick: () -> Unit) {
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
+    val narrow = LocalCarFrame.current?.narrow == true
     val rowContent: @Composable (Modifier) -> Unit = { tileMod ->
         FerryTile(tileMod, onClick = onClick, onLongClick = onMore, selected = current) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1729,8 +1730,10 @@ internal fun TvTrackRow(nas: NasConnection, track: NasTrack, modifier: Modifier 
                 }
                 MvTag(track.id)
                 // 在线歌标出自哪家；混着放的列表里曲库歌也标一下
-                TrackOrigin(track, Modifier.widthIn(max = 160.dp), mixed = mixed)
-                if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 13.sp)
+                if (!narrow) {
+                    TrackOrigin(track, Modifier.widthIn(max = 160.dp), mixed = mixed)
+                    if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 13.sp)
+                }
                 if (index == null) StageIcon(TvGlyph.Play, Modifier.size(14.dp), Teal)
             }
         }

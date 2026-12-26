@@ -393,7 +393,7 @@ internal fun TvFoldersScreen(
             val rows = if (d.children.isEmpty()) 0 else 1 + (d.children.size + cols - 1) / cols
             listState.scrollToItem(2 + rows + songIdx)
             withFrameNanos {}
-            if (touching || returnTrackFocus.take()) return@LaunchedEffect // 用手指时放不上焦点，滚到就行
+            if (returnTrackFocus.take() || touching) return@LaunchedEffect
         }
         val backIdx = state.child[d.folder.id]?.let { id -> d.children.indexOfFirst { it.id == id } } ?: -1
         if (backIdx >= 0) {
@@ -401,7 +401,7 @@ internal fun TvFoldersScreen(
             val targetItem = 2 + backIdx / cols
             listState.scrollToItem(targetItem)
             withFrameNanos {}
-            if (touching || returnChildFocus.take()) return@LaunchedEffect
+            if (returnChildFocus.take() || touching) return@LaunchedEffect
         }
         listState.scrollToItem(0)
         withFrameNanos {}
@@ -803,19 +803,18 @@ private fun TvFolderCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val shape = RoundedCornerShape(14.dp)
 
     Column(
-        modifier = Modifier.width(side),
+        modifier = Modifier.width(side).tapToClick(enabled = LocalCarFrame.current != null, onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Surface(
             onClick = onClick,
             modifier = modifier
-                .tapToClick(enabled = LocalCarFrame.current != null, onClick = onClick)
                 .width(side)
-                .onFocusChanged { focused = it.isFocused },
+                .onFocusChanged { light(it.isFocused) },
             shape = ClickableSurfaceDefaults.shape(OpenShape),
             colors = clearSurfaceColors(),
             border = clearSurfaceBorder(),

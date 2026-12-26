@@ -509,6 +509,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val short = maxHeight < 450.dp
         val wideTitle = maxWidth >= 800.dp
         val car = LocalCarFrame.current
+        val low = car?.low == true
         val tall = car?.tall == true
         val gutter = gutterOf(maxWidth, .075f, car)
         val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
@@ -636,7 +637,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                             val quality = stored?.takeIf { it.label.isNotBlank() }
                             // 在线歌显示原始平台（Subsonic 叠右下角角标）；曲库歌按 /api/tech 标出真实存放来源（飞牛/文件夹/媒体服务器/曲库）
                             val from = playedFrom(onlineKey, playback.source, playback.origin, stored)
-                            if (credit.isNotBlank() || quality != null || from != null) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!low && (credit.isNotBlank() || quality != null || from != null)) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (credit.isNotBlank()) FitText(credit, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .70f),
                                     fontSize = if (short) 14.sp else 18.sp)
                                 from?.let {
@@ -684,7 +685,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 // The spectrum stands just above the progress line, clear of the fish, and takes no row of
                 // its own: that height is the lyrics'. It is reported as no height at all.
                 Box(Modifier.fillMaxWidth()) {
-                    SpectrumWave(Modifier.fillMaxWidth().height(if (short) 48.dp else if (compact) 72.dp else 104.dp)
+                    if (!low) SpectrumWave(Modifier.fillMaxWidth().height(if (short) 48.dp else if (compact) 72.dp else 104.dp)
                         .layout { m, c ->
                             val p = m.measure(c)
                             layout(p.width, 0) { p.place(0, (p.height * -.72f).toInt() - (if (short) 10.dp else 14.dp).roundToPx()) }
@@ -692,7 +693,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         .graphicsLayer { alpha = heard.value }, playback.playing, tone = lerp(Accent, tone, .3f))
                     val buffering = playback.state == Player.STATE_BUFFERING
                     FishSeekBar(position, playback.duration, playback.seekable,
-                        Modifier.fillMaxWidth().focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)
+                        Modifier.fillMaxWidth().then(if (low) Modifier.height(TouchMin) else Modifier).focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)
                 }
                 Box(Modifier.fillMaxWidth().padding(top = if (short) 2.dp else 6.dp, bottom = if (short) 1.dp else 9.dp)) {
                     val mode = playback.mode
@@ -888,7 +889,7 @@ internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Lon
             FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
             if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), playing = playback.playing, fish = 20.dp)
-            SpectrumWave(Modifier.fillMaxWidth().height(34.dp), playback.playing, tone = Accent, points = 16)
+            if (car?.low != true) SpectrumWave(Modifier.fillMaxWidth().height(34.dp), playback.playing, tone = Accent, points = 16)
         }
         LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f)
     }

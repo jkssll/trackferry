@@ -314,8 +314,8 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                     lost -> "重连中"
                     d == null -> "连接中"
                     else -> stateLabel(d.state)
-                }, d?.playing == true && !lost)
-                if (!slim) Spacer(Modifier.weight(1f))
+                }, d?.playing == true && !lost, if (car != null && !slim) Modifier.weight(1f).padding(end = 7.dp) else Modifier)
+                if (car == null) Spacer(Modifier.weight(1f))
                 Row(if (slim) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier,
                     horizontalArrangement = Arrangement.spacedBy(7.dp, if (slim) Alignment.End else Alignment.Start), verticalAlignment = Alignment.CenterVertically) {
                     if (panel == FollowPanel.Main) {
@@ -390,14 +390,16 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
 }
 
 @Composable
-private fun FollowChip(target: FollowTarget, state: String, lit: Boolean) {
-    Row(
+private fun FollowChip(target: FollowTarget, state: String, lit: Boolean, modifier: Modifier) {
+    Row(modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (lit) Accent else Muted.copy(alpha = .5f)))
         StageIcon(glyphOf(target.kind), Modifier.size(15.dp), Ink)
-        val slim = LocalCarFrame.current?.slim == true
+        val car = LocalCarFrame.current
+        val slim = car?.slim == true
         FitText("跟随 ${target.name}", color = Ink, fontSize = 14.sp, modifier = Modifier.widthIn(max = if (slim) 130.dp else 220.dp))
-        if (!slim) Text("· $state · 电视静音", color = Muted, fontSize = 13.sp, maxLines = 1)
+        if (car == null) Text("· $state · 电视静音", color = Muted, fontSize = 13.sp, maxLines = 1)
+        else if (!slim) FitText("· $state · 电视静音", color = Muted, fontSize = 13.sp)
     }
 }
 

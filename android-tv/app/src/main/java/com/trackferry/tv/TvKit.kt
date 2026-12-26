@@ -129,7 +129,7 @@ internal fun FishSeekBar(
     currentPosition: () -> Long, seek: (Long) -> Unit, playing: Boolean, buffering: Boolean = false, lit: Boolean = false,
     drag: ((Long) -> Unit)? = seek.takeIf { seekable },
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     var aim by remember { mutableStateOf<Long?>(null) }
     // 手指按在条上（只有车机模式会），松手才真的跳
     var pressed by remember { mutableStateOf(false) }
@@ -143,7 +143,7 @@ internal fun FishSeekBar(
     val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null)
     val measurer = rememberTextMeasurer()
     val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    Box(modifier.height(64.dp).onFocusChanged { focused = it.isFocused }
+    Box(modifier.height(64.dp).onFocusChanged { light(it.isFocused) }
         .onKeyEvent {
             if (it.type != KeyEventType.KeyDown || !seekable) return@onKeyEvent false
             val held = it.nativeKeyEvent.repeatCount

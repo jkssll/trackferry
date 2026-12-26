@@ -15,7 +15,7 @@ class CarModeTest {
         for (tv in listOf(isTelevision(true, false, false), isTelevision(false, true, false), isTelevision(false, false, true))) {
             assertTrue(tv)
             assertFalse(carByDefault(tv, touch = true))
-            assertFalse(carOffered(tv, on = false))
+            assertFalse(carOffered(tv, touch = true, on = false))
         }
         val before = listOf(SettingItem.Server, SettingItem.Sound, SettingItem.HomeQuality, SettingItem.AwayQuality, SettingItem.Screen, SettingItem.Update, SettingItem.About)
         assertEquals(before, settingItems(both = true, car = false))
@@ -27,8 +27,10 @@ class CarModeTest {
     @Test fun carsStartOnOnlyWithATouchscreen() {
         assertTrue(carByDefault(isTelevision(false, false, false), touch = true))
         assertFalse(carByDefault(false, touch = false))
-        assertTrue(carOffered(television = false, on = false))
-        assertTrue(carOffered(television = true, on = true)) // 错报成电视、手动打开过的
+        assertTrue(carOffered(television = false, touch = true, on = false))
+        assertFalse(carOffered(television = false, touch = false, on = false))
+        assertTrue(carOffered(television = false, touch = false, on = true))
+        assertTrue(carOffered(television = true, touch = false, on = true)) // 错报成电视、手动打开过的
     }
 
     /** 9 寸 2K 屏报 160 dpi 时原来有 2560dp 宽，字小得看不清。 */
@@ -51,6 +53,19 @@ class CarModeTest {
     @Test fun uprightScreensStack() {
         for ((w, h) in listOf(1080 to 1920, 1200 to 1920)) assertTrue(frame(w, h).let { it.tall && it.slim && it.width >= 600.dp })
         assertFalse(frame(1080, 1080).tall)
+    }
+
+    @Test fun onlyWindowsShortOfRoomDropSongDetailsOrSpectrum() {
+        for ((w, h) in listOf(1920 to 1080, 2560 to 1440, 1920 to 720, 2560 to 720,
+            1920 to 480, 1080 to 1920, 1024 to 600)) {
+            val auto = frame(w, h)
+            assertFalse("$w x $h: $auto", auto.narrow || auto.low)
+        }
+        val portrait = frame(1080, 1920, CarSize.Huge)
+        assertTrue(portrait.narrow && !portrait.low)
+        for (wide in listOf(frame(1920, 480, CarSize.Large), frame(2560, 720, CarSize.Huge))) {
+            assertTrue(wide.low && !wide.narrow)
+        }
     }
 
     @Test fun anySizeStillFitsThePages() {

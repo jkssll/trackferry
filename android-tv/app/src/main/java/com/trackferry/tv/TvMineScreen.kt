@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -215,7 +216,7 @@ internal fun TvMineScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(if (short) 2.dp else 4.dp),
         ) {
-            items.forEach { item ->
+            for (item in items) key(item) {
                 if (item == SettingItem.Sound || item == SettingItem.Update) {
                     Spacer(Modifier.height(if (short) 8.dp else 12.dp))
                 }
@@ -234,6 +235,7 @@ internal fun TvMineScreen(
                     short = short,
                     modifier = Modifier
                         .focusRequester(railRequesters.getValue(item))
+                        .onFocusChanged { if (item == SettingItem.About && !it.isFocused) aboutPresses = 0 }
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
                                 if (item != SettingItem.About) {
@@ -251,8 +253,11 @@ internal fun TvMineScreen(
                         inRightPane = false
                     },
                     onClick = {
-                        // 没有焦点时点左边只是换右边那一页，要做什么在右边点
-                        if (touching || car == null && item != shown) shown = item
+                        // 手指点左边只换页面，旋钮接手时停在这一项。
+                        if (touching || car == null && item != shown) {
+                            shown = item
+                            if (touching) railRequesters.getValue(item).take()
+                        }
                         else if (item == SettingItem.Server) settings()
                         else enterRight()
                         // 谎称自己是电视、又没有触屏的车机，从这里找出「车机模式」
@@ -349,7 +354,7 @@ private fun SettingNavRow(
     onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val ink = if (focused || selected) Ink else Ink.copy(alpha = .66f)
     Surface(
         onClick = onClick,
@@ -358,7 +363,7 @@ private fun SettingNavRow(
             .fillMaxWidth()
             .height((if (short) 40.dp else 46.dp).forTouch(LocalCarFrame.current))
             .onFocusChanged {
-                focused = it.isFocused
+                light(it.isFocused)
                 if (it.isFocused) onFocused()
             }
             .lightMark(focused, selected, LightAxis.Beside),

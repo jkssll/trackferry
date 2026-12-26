@@ -55,11 +55,11 @@ class MainActivity : ComponentActivity() {
     private var backHint: Toast? = null
 
     /** 车机上分屏、换日夜会让系统重建界面，用它接着原来那一页。电视照旧从头连。 */
-    private class Kept(val page: Page, val following: FollowTarget?, val nas: NasConnection?, val saved: TvLink?, val browse: TvBrowseState)
+    private class Kept(val page: Page, val following: FollowTarget?, val nas: NasConnection?, val saved: TvLink?, val browse: TvBrowseState, val pairAt: Server?)
 
     @Deprecated("Deprecated in Java")
     override fun onRetainCustomNonConfigurationInstance(): Any? =
-        if (CarMode.on.value && page != Page.Loading) Kept(page, following, nas, saved, browse) else null
+        if (CarMode.on.value && page != Page.Loading) Kept(page, following, nas, saved, browse, pairAt) else null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
             nas = kept.nas
             browse = kept.browse
             following = kept.following
+            pairAt = kept.pairAt
             page = kept.page
         }
         setContent {
@@ -137,12 +138,15 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(Unit) { NasPlayback.revoked.collect { if (it) { forget(); NasPlayback.revoked.value = false } } }
             LaunchedEffect(Unit) {
+                // 重建重新配对页时，StateFlow 的首个值只是上次的线路，不是刚刚连上。
+                var restoringPair = kept?.page == Page.Setup && kept.nas != null
                 NasPlayback.relocated.collect { current ->
                     if (current != null && saved?.token == current.link.token) {
                         saved = current.link
                         nas = current
-                        if (page == Page.Setup) page = Page.Library
+                        if (page == Page.Setup && !restoringPair) page = Page.Library
                     }
+                    restoringPair = false
                 }
             }
             LaunchedEffect(Unit) { NasPlayback.remoteSelection.collect { if (it != null && nas != null && NasPlayback.visible) { page = Page.Player; NasPlayback.remoteSelection.value = null } } }

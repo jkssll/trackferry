@@ -430,7 +430,8 @@ internal fun mvKey(code: Int, mode: MvMode, down: Boolean, repeat: Int = 0): MvD
 }
 
 /** 没人动时按钮和进度条该不该收起。收按钮不算有人动，否则进度条又要多留一轮。 */
-internal fun mvRests(on: Boolean, seen: Boolean, mode: MvMode) = on && seen && (mode == MvMode.Stage || mode == MvMode.Buttons)
+internal fun mvRests(on: Boolean, seen: Boolean, mode: MvMode, holding: Boolean = false) =
+    on && seen && !holding && (mode == MvMode.Stage || mode == MvMode.Buttons)
 
 /** 返回键：先收起挑选和按钮，再关掉。null 是关掉；画面还没出来时按钮收不起来，直接关。 */
 internal fun mvBack(mode: MvMode, seen: Boolean = true): MvMode? = when (mode) {

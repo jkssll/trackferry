@@ -43,10 +43,11 @@ internal object CarMode {
 
     fun load(context: Context) {
         val television = television(context)
+        val touch = touchscreen(context)
         val kept = store(context)
-        active.value = if (kept.contains("on")) kept.getBoolean("on", false) else carByDefault(television, touchscreen(context))
+        active.value = if (kept.contains("on")) kept.getBoolean("on", false) else carByDefault(television, touch)
         chosen.value = CarSize.entries.firstOrNull { it.key == kept.getString("size", null) } ?: CarSize.Auto
-        shown.value = shown.value || carOffered(television, active.value)
+        shown.value = shown.value || carOffered(television, touch, active.value)
     }
 
     fun choose(context: Context, on: Boolean) {
@@ -86,8 +87,8 @@ internal fun isTelevision(uiMode: Boolean, leanback: Boolean, feature: Boolean):
 /** 用户没选过时开不开。 */
 internal fun carByDefault(television: Boolean, touch: Boolean): Boolean = !television && touch
 
-/** 一开始要不要列出这一项：电视上不列，除非已经打开了。 */
-internal fun carOffered(television: Boolean, on: Boolean): Boolean = !television || on
+/** 已经打开的要能关掉。没报电视标记的无触屏盒子也默认隐藏。 */
+internal fun carOffered(television: Boolean, touch: Boolean, on: Boolean): Boolean = on || carByDefault(television, touch)
 
 /** 现有页面最少要这么大才放得下；选得再大也不会小于它，所以总能回到设置里改回来。 */
 private const val FIT_WIDTH = 480f
@@ -113,6 +114,10 @@ internal fun carDensity(displayWidth: Int, displayHeight: Int, windowWidth: Int,
 internal data class CarFrame(val width: Dp, val height: Dp, val density: Density) {
     /** 窄：并排放不下的改成少几列或能横着滑。 */
     val slim: Boolean get() = width < 760.dp
+    /** 分屏或竖屏放到特大时，歌名旁放不下完整的来源和时长。 */
+    val narrow: Boolean get() = width <= 600.dp
+    /** 自动档最矮还有 360dp，再矮就先保歌词。 */
+    val low: Boolean get() = height < 350.dp
     /** 竖：封面在上，歌词在下。 */
     val tall: Boolean get() = height > width * 1.15f
 }

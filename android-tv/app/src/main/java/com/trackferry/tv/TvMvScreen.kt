@@ -143,8 +143,9 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
         var aim by remember(video) { mutableStateOf<Long?>(null) }
         val jump = remember { MvJump() }
         var touched by remember { mutableIntStateOf(0) }
+        var holding by remember { mutableStateOf(false) }
         var awake by remember { mutableStateOf(true) }
-        val rests = mvRests(show.on, show.seen, mode)
+        val rests = mvRests(show.on, show.seen, mode, holding)
         LaunchedEffect(touched, rests) {
             awake = true
             if (!rests) return@LaunchedEffect
@@ -181,8 +182,21 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
         CompositionLocalProvider(LocalTextStyle provides said) {
             val car = LocalCarFrame.current
             // 车机：点画面打开、收起按钮；开着右边那一栏时，点画面收起它
-            val hands = if (car == null) Modifier else Modifier.carLayer().pointerInput(Unit) {
-                awaitPointerEventScope { while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) touched++ }
+            val hands = if (car == null) Modifier else Modifier.carHands(null, directConfirm = true) {
+                // 只有画面时也让旋钮第一下有看得见的落点，不快进、不后退。
+                touched++
+                if (mode == MvMode.Stage) go(MvMode.Buttons)
+            }.pointerInput(Unit) {
+                // 子控件会消费拖动，先看所有手指是否都已松开，再从头计时。
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press) touched++
+                            holding = event.changes.any { it.pressed }
+                        }
+                    }
+                } finally { holding = false }
             }.pointerInput(mode, show.seen) {
                 detectTapGestures {
                     when (mode) {

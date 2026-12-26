@@ -184,7 +184,7 @@ internal fun TvButton(
     glyph: TvGlyph? = null, look: ButtonLook = ButtonLook.Plain, tone: Color? = null, trailing: String = "", trailingTone: Color? = null,
     icon: (@Composable () -> Unit)? = null, onFocus: (Boolean) -> Unit = {}, onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val ink = when {
         !enabled -> Ink.copy(alpha = if (focused) .5f else .32f)
         primary -> Accent
@@ -202,7 +202,7 @@ internal fun TvButton(
             .tapToClick(enabled = enabled, onClick = onClick)
             .height(height.forTouch(car))
             .then(if (car == null) Modifier else Modifier.widthIn(min = TouchMin))
-            .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) },
+            .onFocusChanged { light(it.isFocused); onFocus(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
         colors = clearSurfaceColors(content = ink, focusedContent = ink, disabledContent = ink),
         border = clearSurfaceBorder(),
@@ -234,7 +234,7 @@ internal val LocalTileLit = compositionLocalOf { false }
 @Composable
 internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabled: Boolean = true, onLongClick: (() -> Unit)? = null,
                        quiet: Boolean = false, selected: Boolean = false, content: @Composable () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -243,7 +243,7 @@ internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabl
             .tapToClick(enabled = enabled, onLongClick = onLongClick, onClick = onClick)
             .then(if (LocalCarFrame.current == null) Modifier else Modifier.heightIn(min = TouchMin))
             .onMenuKey(onLongClick)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { light(it.isFocused) }
             .lightMark(focused, selected, LightAxis.Beside, enabled, divider = !quiet),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
         colors = clearSurfaceColors(),
