@@ -11,6 +11,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -56,13 +60,18 @@ internal object CarMode {
 
     /** 第一次按剩余空间定，之后就按那次的来。 */
     private fun loadKeep(context: Context) {
-        val kept = store(context).getString("keep", null)
-        room.value = CarKeep.entries.firstOrNull { it.key == kept }
-            ?: keepByDefault(context.noBackupFilesDir.usableSpace).also { store(context).edit().putString("keep", it.key).apply() }
+        val app = context.applicationContext
+        val kept = store(app).getString("keep", null)
+        CarKeep.entries.firstOrNull { it.key == kept }?.let { room.value = it; return }
+        CoroutineScope(Dispatchers.Main).launch {
+            val free = withContext(Dispatchers.IO) { app.noBackupFilesDir.usableSpace }
+            if (!store(app).contains("keep")) choose(app, keepByDefault(free))
+        }
     }
 
     fun choose(context: Context, keep: CarKeep) {
         store(context).edit().putString("keep", keep.key).apply()
+        if (keep == CarKeep.Off) CarStore.stopAhead?.invoke()
         room.value = keep
     }
 
@@ -71,6 +80,7 @@ internal object CarMode {
         store(context).edit().putBoolean("on", on).apply()
         shown.value = true
         if (on) loadKeep(context)
+        if (!on) CarStore.stopAhead?.invoke()
         active.value = on
     }
 

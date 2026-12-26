@@ -52,6 +52,8 @@ internal fun mediaUri(ref: String, title: String, artist: String): Uri = Uri.par
         // 为当前播放条目固定码率，防止中途换网或改音质后 Range 请求跨原文件/转码文件错位（#16）
         val lockedKbps = NasPlayback.connection?.link?.kbpsNow() ?: 0
         appendQueryParameter("kbps", lockedKbps.toString())
+        // 本机区分队列里重复的同一首。NasConnection.audio 只转发曲目和码率。
+        if (CarMode.on.value) appendQueryParameter("entry", UUID.randomUUID().toString())
     } else {
         appendQueryParameter("online", ref)
         appendQueryParameter("title", title)
@@ -308,6 +310,7 @@ internal class TvRemote(
                 NasPlayback.revoked.value = true
                 NasPlayback.connection = null
                 player.stop(); player.clearMediaItems()
+                if (CarMode.on.value) CarStore.stopAhead?.invoke()
                 if (CarMode.on.value) withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                     TvCredentials(context).clearNow()
                     CarStore.open(context)

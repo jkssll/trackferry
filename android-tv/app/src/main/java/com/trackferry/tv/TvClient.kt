@@ -348,7 +348,7 @@ internal fun Server.guarded(client: OkHttpClient): OkHttpClient = if (!verifyBef
         chain.proceed(chain.request())
     }.build()
 
-internal class NasConnection(val link: TvLink) {
+internal class NasConnection(val link: TvLink, transport: OkHttpClient = link.server.transport()) {
     // 只在同一连接的首页和播放页间复用，不同服务器的曲目编号可以相同。
     val lyricCache = LruCache<String, TrackLyrics>(16)
     val techCache = LruCache<String, TvTech>(20)
@@ -356,7 +356,7 @@ internal class NasConnection(val link: TvLink) {
     private val art = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
-    private val http = link.server.guarded(link.server.transport())
+    private val http = link.server.guarded(transport)
     private fun get(path: String, vararg query: Pair<String, String>) = TvClient.get(http, link.server.address, path, link.token, query.toList())
     fun shelf(batch: Long): Shelf {
         val result = get("shelf", "batch" to batch.toString())

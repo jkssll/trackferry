@@ -26,6 +26,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
@@ -208,13 +209,19 @@ internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope
     try {
         withContext(Dispatchers.IO) { CarStore.open(context) }
         player.addListener(driver)
+        CarStore.stopAhead = driver::clearing
         launch { CarNet.weak.drop(1).collect { player.refreshRates() } }
         launch { CarNet.offline.drop(1).collect { if (!it) driver.online() } }
-        launch { CarMode.keep.drop(1).collect { val on = driver.track; withContext(Dispatchers.IO) { CarStore.open(context); CarStore.tidy(on) } } }
+        launch { CarMode.keep.collect { keep ->
+            if (keep == CarKeep.Off) driver.clearing() else driver.allowAhead()
+            val on = driver.track
+            withContext(Dispatchers.IO) { CarStore.open(context); CarStore.tidy(on) }
+        } }
         while (true) { driver.step(); delay(1_000) }
     } finally {
         if (watched) runCatching { net?.unregisterNetworkCallback(watch) }
         player.removeListener(driver)
+        CarStore.stopAhead = null
         driver.stop()
         CarNet.reset()
     }
@@ -234,7 +241,9 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
     private var writer: CacheWriter? = null
     private var job: Job? = null
     private var busy = 0
-    private val rested = HashMap<Long, Pair<Int, Long>>() // 没存成的：第几次、什么时候再试
+    private var playing = player.currentMediaItem?.address
+    private var cleared = ""
+    private val rested = HashMap<Pair<Long, Int>, Pair<Int, Long>>() // 没存成的：第几次、什么时候再试
     private fun now() = SystemClock.elapsedRealtime()
     val track: Long? get() = player.currentMediaItem?.libraryTrack
 
@@ -242,7 +251,18 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         if (reason == Player.DISCONTINUITY_REASON_SEEK) soughtAt = now()
         direction = if (reason == Player.DISCONTINUITY_REASON_SEEK && new.mediaItemIndex == old.mediaItemIndex - 1) -1 else 1
     }
-    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { fixes = 0 }
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        fixes = 0
+        rest()
+        CarStore.ended(playing)
+        playing = mediaItem?.address
+        allowAhead()
+        if (mediaItem == null) tidy() else describe(mediaItem)
+    }
+    private fun describe(item: MediaItem) {
+        val song = item.song()?.takeIf { it.id > 0 } ?: return
+        scope.launch(Dispatchers.IO) { CarStore.describe(song); CarStore.touch(song.id) }
+    }
     override fun onPlaybackStateChanged(state: Int) {
         val before = ready
         ready = state == Player.STATE_READY
@@ -272,7 +292,6 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
 
     private fun restart() {
         restartedAt = now()
-        if (player.currentPosition < 1_000) CarStore.unpin(player.currentMediaItem?.address)
         player.stop()
         player.prepare()
     }
@@ -280,21 +299,26 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
     fun step() {
         CarNet.settle()
         val nas = NasPlayback.connection
-        nas?.link?.let { l ->
-            val before = link
-            link = l
-            if (before != null && before.server.web != l.server.web) CarNet.steady()
-            if (before?.token != l.token || before.server.pin != l.server.pin) tidy()
+        val before = link
+        link = nas?.link
+        if (before != null && before.server.web != nas?.link?.server?.web) CarNet.steady()
+        if (before?.token != nas?.link?.token || before?.server?.pin != nas?.link?.server?.pin) {
+            rest()
+            rested.clear()
+            dressed.clear()
+            if (before != null) CarStore.resetOwner()
+            last = ""
+            tidy()
         }
-        val item = player.currentMediaItem ?: return
+        val item = player.currentMediaItem
+        if (item == null || nas == null) { rest(); return }
         if (item.mediaId != last) {
             last = item.mediaId
-            CarStore.pinOnly(near().map { player.getMediaItemAt(it).address })
             tidy()
-            track?.let { id -> scope.launch(Dispatchers.IO) { CarStore.touch(id) } }
+            describe(item)
         }
         jump(item)
-        if (nas != null) store(nas)
+        store(nas)
     }
 
     private fun tidy() { val on = track; scope.launch(Dispatchers.IO) { CarStore.tidy(on) } }
@@ -304,7 +328,6 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
         val stalled = item.identity != null && player.playWhenReady && waiting()
         if (!CarNet.offline.value || !stalled) { stalledAt = 0; CarNet.stuck(false); return }
         if (stalledAt == 0L) stalledAt = now()
-        if (player.currentPosition < 1_000) CarStore.unpin(item.address)
         if (CarStore.playable(item.address)) {
             CarNet.stuck(false)
             if (now() - stalledAt >= 1_500 && now() - restartedAt > 10_000) restart()
@@ -325,46 +348,53 @@ private class CarDriver(private val player: ExoPlayer, private val scope: Corout
 
     private fun near() = listOf(player.currentMediaItemIndex) + aheadOf(player.mediaItemCount, player.currentMediaItemIndex, player.repeatMode)
 
-    /** 当前这首缓冲够了才动：先补齐它，再存后面几首。 */
+    /** 当前歌只由播放器写，切歌后也不追着补。提前存的歌写完再查，播放器可能占着同一段。 */
     private fun store(nas: NasConnection) {
+        if (CarMode.keep.value == CarKeep.Off || last == cleared) { rest(); return }
         val items = near().map(player::getMediaItemAt).filter { it.libraryTrack != null }.distinctBy { it.libraryTrack }
         CarStore.keep = items.mapNotNullTo(HashSet()) { it.libraryTrack }
-        items.forEach { it.song()?.let(CarStore::describe) }
         busy = if (player.isLoading) busy + 1 else 0
         if (job?.isActive == true) { if (busy >= 3 || CarNet.offline.value || !player.playWhenReady) rest(); return }
-        if (busy > 0 || CarNet.offline.value || !player.isPlaying || CarMode.keep.value == CarKeep.Off) return
-        val at = now()
-        val next = items.firstOrNull { item ->
-            val id = item.libraryTrack ?: return@firstOrNull false
-            !CarStore.leaving(id) && (id !in dressed || CarStore.stored(id).isEmpty()) && (rested[id]?.second ?: 0) <= at
-        } ?: return
-        val id = next.libraryTrack ?: return
-        val want = next.address?.getQueryParameter("kbps")?.toIntOrNull() ?: 0
-        val copy = pickCopy(want, CarStore.stored(id), offline = false)
-        val fetch = if (copy in CarStore.stored(id)) null else CarStore.writer(id, copy) ?: return
-        writer = fetch
-        job = scope.launch(Dispatchers.IO) {
-            val failed = try {
-                if (fetch != null) fetch.cache() else CarStore.check(id)
-                CarStore.dress(nas, id)
-                null
-            } catch (e: Exception) { e }
-            withContext(Dispatchers.Main) {
-                if (failed == null) {
-                    rested.remove(id)
-                    if (dressed.size > 500) dressed.clear()
-                    dressed += id
+        if (busy > 0 || CarNet.offline.value || !player.isPlaying) return
+        for (item in items) {
+            val id = item.libraryTrack ?: continue
+            if (CarStore.leaving(id)) continue
+            val want = item.address?.getQueryParameter("kbps")?.toIntOrNull() ?: 0
+            val have = CarStore.stored(id)
+            val copy = pickCopy(want, have, offline = id == track)
+            val key = id to copy
+            if (copy !in have && id == track || copy in have && key in dressed || (rested[key]?.second ?: 0) > now()) continue
+            val fetch = if (copy in have) null else CarStore.writer(id, copy) ?: return
+            writer = fetch
+            job = scope.launch(Dispatchers.IO) {
+                val failed = try {
+                    item.song()?.let(CarStore::describe)
+                    if (fetch != null) fetch.cache() else CarStore.check(id)
+                    if (copy !in CarStore.stored(id)) throw IOException("这首还没存完")
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    CarStore.dress(nas, id)
+                    null
+                } catch (e: Exception) { e }
+                withContext(Dispatchers.Main) {
                     if (id != track && CarStore.leaving(id)) tidy()
-                } else {
-                    val times = (rested[id]?.first ?: 0) + 1
-                    val full = generateSequence<Throwable>(failed) { it.cause }.any { it is NoRoom }
-                    rested[id] = times to now() + if (full) 600_000L else retryDelay(times) * 2
+                    if (failed == null) {
+                        rested.remove(key)
+                        if (dressed.size > 500) dressed.clear()
+                        dressed += key
+                    } else {
+                        val times = (rested[key]?.first ?: 0) + 1
+                        val full = generateSequence<Throwable>(failed) { it.cause }.any { it is NoRoom }
+                        rested[key] = times to now() + if (full) 600_000L else retryDelay(times) * 2
+                    }
                 }
             }
+            return
         }
     }
-    private val dressed = HashSet<Long>() // 这次已经存齐、封面歌词也取过的
+    private val dressed = HashSet<Pair<Long, Int>>()
 
+    fun clearing() { rest(); cleared = player.currentMediaItem?.mediaId.orEmpty(); dressed.clear(); rested.clear() }
+    fun allowAhead() { cleared = "" }
     private fun rest() { writer?.cancel(); writer = null; job?.cancel(); job = null }
-    fun stop() = rest()
+    fun stop() { rest(); CarStore.ended(playing) }
 }

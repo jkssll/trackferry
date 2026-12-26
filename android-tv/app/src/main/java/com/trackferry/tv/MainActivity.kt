@@ -345,7 +345,10 @@ class MainActivity : ComponentActivity() {
         MvIndex.clear()
         controller?.let { it.stop(); it.clearMediaItems() }
         credentials.clear()
-        if (CarMode.on.value) lifecycleScope.launch(Dispatchers.IO) { CarStore.wipe() }
+        if (CarMode.on.value) {
+            CarStore.stopAhead?.invoke()
+            lifecycleScope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { CarStore.open(applicationContext); CarStore.wipe() }
+        }
         saved = null
         nas = null
         browse = TvBrowseState()

@@ -104,6 +104,7 @@ internal fun CarKeepSettings(short: Boolean, option: @Composable (label: String,
         if (clearing) return@TvButton
         clearing = true
         scope.launch {
+            CarStore.stopAhead?.invoke()
             val playing = PlaybackService.playingTrack?.invoke()
             withContext(Dispatchers.IO) { CarStore.clear(playing) }
             clearing = false

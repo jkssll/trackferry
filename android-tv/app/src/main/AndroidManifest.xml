@@ -6,8 +6,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- 只在车机模式里用：网络一回来就马上重连，不用等下一次重试。 -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Installs the server's release of this app after the viewer confirms (see TvUpdate). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
