@@ -3,6 +3,7 @@ package com.trackferry.tv
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteException
 import androidx.annotation.WorkerThread
 import java.io.File
 
@@ -42,12 +43,16 @@ internal object CarLibrary {
     fun unplayable(key: String) = key in blocked
 
     @Synchronized fun cannotPlay(owner: String, id: Long, kbps: Int) {
-        transaction {
-            db.execSQL("INSERT OR IGNORE INTO unplayable VALUES(?,?,?)", arrayOf<Any>(owner, id, kbps))
-            db.execSQL("UPDATE task SET phase='Failed',reason=? WHERE owner=? AND track=? AND (exact=0 OR kbps=?)",
-                arrayOf<Any>(UNPLAYABLE, owner, id, kbps))
-        }
         blocked = blocked + carKey(owner, id, kbps)
+        try {
+            transaction {
+                db.execSQL("INSERT OR IGNORE INTO unplayable VALUES(?,?,?)", arrayOf<Any>(owner, id, kbps))
+                db.execSQL("UPDATE task SET phase='Failed',reason=? WHERE owner=? AND track=? AND (exact=0 OR kbps=?)",
+                    arrayOf<Any>(UNPLAYABLE, owner, id, kbps))
+            }
+        } catch (_: SQLiteException) {
+            // 写不进名单也要跳过这份，不能让播放器反复打开它。
+        }
     }
 
     @Synchronized fun retry(owner: String, id: Long?) {
@@ -58,12 +63,13 @@ internal object CarLibrary {
             db.execSQL("""UPDATE task SET phase='Pending',attempts=0,restarts=0,reason=''
                 WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0 OR restarts>0)$where""", args)
         }
-        index()
+        val prefix = if (id == null) "$owner/" else "$owner/$id/"
+        blocked = blocked.filterNotTo(HashSet()) { it.startsWith(prefix) }
     }
 
     @Synchronized fun changeQuality(owner: String, ids: List<Long>, kbps: Int) {
         transaction {
-            for (id in ids) db.execSQL("""UPDATE task SET kbps=?, exact=1,phase='Pending',attempts=0,reason='',bytes=0,total=0
+            for (id in ids) db.execSQL("""UPDATE task SET kbps=?, exact=1,phase='Pending',attempts=0,restarts=0,reason='',bytes=0,total=0
                 WHERE owner=? AND track=?""", arrayOf<Any>(kbps, owner, id))
         }
         index()
@@ -95,6 +101,7 @@ internal object CarLibrary {
         val file = File(context.noBackupFilesDir, "car_library.db")
         try {
             if (database == null || !trusted) {
+                val before = blocked
                 close()
                 try { load(file, recover) } catch (e: SQLiteDatabaseCorruptException) {
                     close()
@@ -106,6 +113,8 @@ internal object CarLibrary {
                     }
                     load(file, recover)
                 }
+                // 运行中损坏会触发重新开库，仍要跳过刚才放不了的副本。
+                if (before.isNotEmpty()) blocked = blocked + before
             }
             if (link != null) {
                 val id = owner(link)
@@ -138,7 +147,8 @@ internal object CarLibrary {
                 album_id TEXT, duration INTEGER, cover TEXT, PRIMARY KEY(owner,track))""")
             db.execSQL("""CREATE TABLE task(owner TEXT, track INTEGER, kbps INTEGER, exact INTEGER DEFAULT 0, phase TEXT DEFAULT 'Pending',
                 attempts INTEGER DEFAULT 0, reason TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
-                total INTEGER DEFAULT 0, dressed INTEGER DEFAULT 0, PRIMARY KEY(owner,track))""")
+                total INTEGER DEFAULT 0, dressed INTEGER DEFAULT 0, restarts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,track))""")
+            db.execSQL("CREATE TABLE unplayable(owner TEXT, track INTEGER, kbps INTEGER, PRIMARY KEY(owner,track,kbps))")
             // 名单和版本一起提交。中途断电，下一次仍会从元数据恢复。
             for ((id, server, song, quality) in recover().distinctBy { it.owner to it.song.id }) {
                 db.execSQL("INSERT OR IGNORE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
@@ -155,20 +165,14 @@ internal object CarLibrary {
                 if (!it.moveToFirst() || it.getString(0) != "ok") throw SQLiteDatabaseCorruptException()
             }
         }
-        if (db.version == 1) transaction {
-            db.execSQL("ALTER TABLE task ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0")
-            db.version = 2
-        }
-        if (db.version == 2) transaction {
-            db.execSQL("CREATE TABLE unplayable(owner TEXT, track INTEGER, kbps INTEGER, PRIMARY KEY(owner,track,kbps))")
-            // 旧名单只知道任务的音质，不能把其他副本也判成放不了。
-            db.execSQL("INSERT INTO unplayable SELECT owner,track,kbps FROM task WHERE reason=?", arrayOf(UNPLAYABLE))
-            db.version = 3
-        }
         servers = db.rawQuery("SELECT owner,pin,name FROM owner", null).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), KeepServer(c.getString(1), c.getString(2))) }
         }
         owners = servers.entries.associate { it.value.pin to it.key }
+        // 只在开库时读取，勾选其他歌时保留没能写进库的记录。
+        blocked = db.rawQuery("SELECT owner,track,kbps FROM unplayable", null).use { c ->
+            buildSet { while (c.moveToNext()) add(carKey(c.getString(0), c.getLong(1), c.getInt(2))) }
+        }
         index()
     }
 
@@ -186,9 +190,6 @@ internal object CarLibrary {
         val byOwner = mutableMapOf<String, MutableMap<Long, KeepQuality>>()
         db.rawQuery("SELECT owner,track,kbps,exact FROM task", null).use { c ->
             while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashMap() }[c.getLong(1)] = KeepQuality(c.getInt(2), c.getInt(3) != 0)
-        }
-        blocked = db.rawQuery("SELECT owner,track,kbps FROM unplayable", null).use { c ->
-            buildSet { while (c.moveToNext()) add(carKey(c.getString(0), c.getLong(1), c.getInt(2))) }
         }
         protected = byOwner
     }
@@ -280,6 +281,9 @@ internal object CarLibrary {
                 "owner=? AND track NOT IN (SELECT track FROM keep_item WHERE owner=?)", arrayOf(owner, owner))
         }
         index()
+        blocked = blocked.filterNotTo(HashSet()) {
+            it.startsWith("$owner/") && it.substringAfter('/').substringBefore('/').toLong() !in kept(owner)
+        }
     }
 
     @Synchronized fun tasks(owner: String): Map<Long, KeepTask> =

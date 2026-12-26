@@ -1,8 +1,11 @@
 package com.trackferry.tv
 
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CompletableDeferred
@@ -589,6 +592,71 @@ class CarCacheTest {
         CarStore.clear(null)
         assertEquals(setOf(192), CarStore.stored(1))
         assertEquals(100L, CarStore.used.value)
+    }
+
+    @Test fun failedCacheMarkKeepsDeletionPendingUntilTheIndexIsWritable() = runBlocking(Dispatchers.IO) {
+        val song = NasTrack(1, "路上", "", "", "", 0)
+        CarStore.describe(song)
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.clear(1)
+        assertTrue(CarStore.leaving(1))
+        StandaloneDatabaseProvider(app).use { provider ->
+            val db = provider.writableDatabase
+            val table = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ExoPlayerCacheIndex%'", null).use {
+                assertTrue(it.moveToFirst())
+                it.getString(0)
+            }
+            db.execSQL("CREATE TRIGGER blocked BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT,'full'); END")
+            try {
+                CarKeeper.select(app, song)
+                assertTrue(CarStore.leaving(1))
+                // SimpleCache 先改内存再落盘，第二次回读也不能当作写成功。
+                CarStore.selectionChanged()
+                assertTrue(CarStore.leaving(1))
+                CarStore.tidy(null)
+                assertEquals(100L, CarStore.used.value)
+            } finally { db.execSQL("DROP TRIGGER blocked") }
+        }
+        CarStore.selectionChanged()
+        assertFalse(CarStore.leaving(1))
+        CarStore.release()
+        CarStore.open(app)
+        assertEquals(setOf(320), CarStore.stored(1))
+    }
+
+    @Test fun failedBadCopyWriteStillSwitchesCopiesAndSkipsWithoutDeleting() = runBlocking {
+        val song = NasTrack(1, "放不了", "", "", "", 0)
+        val next = song.copy(id = 2)
+        CarKeeper.select(app, song)
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.writer(1, 192)!!.cache()
+        CarStore.writer(2, 320)!!.cache()
+        CarNet.lost()
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            player.setMediaItems(listOf(song.mediaItem(true), next.mediaItem(true)))
+            player.play()
+            val file = java.io.File(app.noBackupFilesDir, "car_library.db")
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.execSQL("CREATE TRIGGER blocked BEFORE INSERT ON unplayable BEGIN SELECT RAISE(ABORT,'full'); END")
+                val spec = DataSpec(player.currentMediaItem!!.localConfiguration!!.uri)
+                assertEquals(320.toByte(), read(spec))
+                assertTrue(CarStore.spoil(spec.uri))
+                CarKeeper.select(app, next)
+                assertEquals(192.toByte(), read(spec))
+                coroutineScope {
+                    CarDriver(player, this).onPlayerError(PlaybackException("坏副本", null,
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED))
+                }
+                assertTrue(CarStore.unplayable(1))
+                db.execSQL("DROP TRIGGER blocked")
+            }
+            coroutineScope { CarDriver(player, this).step() }
+            assertEquals(1, player.currentMediaItemIndex)
+            CarKeeper.retry(1)
+            assertEquals(setOf(320, 192), CarStore.stored(1))
+            assertEquals(listOf(320, 192, 320), rates)
+        } finally { player.release() }
     }
 
     @Test fun badKeptAudioSurvivesReconciliationSkipsAndWaitsForUserRetry() = runBlocking {

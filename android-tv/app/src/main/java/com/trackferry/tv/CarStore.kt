@@ -286,10 +286,10 @@ internal object CarStore {
         val info = JSONObject().put("pin", server.pin).put("name", server.name).put("kbps", rate.kbps).put("exact", rate.exact).toString()
         val song = names[key.substringBeforeLast('/')] ?: copies[key]?.song ?: return
         val saved = song.saved().toString()
-        if (meta.get(KEPT, "") != info || meta.get(SONG, "") != saved || meta.get(REMOVE, 0L) != 0L) {
-            store.applyContentMetadataMutations(key, ContentMetadataMutations().set(KEPT, info).set(SONG, saved).set(REMOVE, 0L))
+        // SimpleCache 先改内存再写索引，写失败后不能仅凭回读撤销待删。
+        if (key in doomed || meta.get(KEPT, "") != info || meta.get(SONG, "") != saved || meta.get(REMOVE, 0L) != 0L) {
+            if (edit(key, KEPT to info, SONG to saved, REMOVE to 0L)) doomed.remove(key)
         }
-        doomed.remove(key)
     }
     fun kept(track: Long) = track in CarLibrary.kept(owner())
     private fun variants(track: Long, mine: String = owner()) = byTrack["$mine/$track"].orEmpty().mapNotNull(copies::get)
@@ -424,10 +424,11 @@ internal object CarStore {
             .forEach { settle(it.key) }
     }
 
-    private fun edit(key: String, vararg values: Pair<String, Any>) {
+    private fun edit(key: String, vararg values: Pair<String, Any>): Boolean {
+        val store = cache ?: return false
         val change = ContentMetadataMutations()
         for ((name, value) in values) if (value is Long) change.set(name, value) else change.set(name, value.toString())
-        try { cache?.applyContentMetadataMutations(key, change) } catch (_: Exception) { }
+        return try { store.applyContentMetadataMutations(key, change); true } catch (_: Exception) { false }
     }
 
     /** 写完一段后看看存齐没有；齐了就记下歌名，算刚听过。 */
@@ -581,8 +582,8 @@ internal object CarStore {
         val mine = owner()
         if (cache == null) return
         removeAll(cache?.keys.orEmpty().filter { key ->
-            (mine.isNotEmpty() && !key.startsWith("$mine/") && !kept(key)) ||
-                (key in doomed && copies[key]?.track != playing)
+            ((mine.isNotEmpty() && !key.startsWith("$mine/")) ||
+                (key in doomed && copies[key]?.track != playing)) && !kept(key)
         })
         if (CarMode.keep.value == CarKeep.Off) {
             if (automatic > 0 || writing.any { !kept(it.key) }) clear(playing) else publish()
