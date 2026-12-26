@@ -6,6 +6,7 @@ import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -79,6 +80,25 @@ class CarServiceTest {
         CarNet.reset()
     }
 
+    @Test fun backBufferUsesStartupModeThenStaysWithThePreparedPlayer() {
+        val app = RuntimeEnvironment.getApplication()
+        val id = PlayerId.UNSET
+        val car = DefaultLoadControl.Builder().setBackBuffer(1000, true).build()
+        CarMode.choose(app, true)
+        val control = ModeLoadControl(car)
+        assertEquals(1_000_000L, control.getBackBufferDurationUs(id))
+        assertTrue(control.retainBackBufferFromKeyframe(id))
+        control.onPrepared(id)
+        CarMode.choose(app, false)
+        assertEquals(1_000_000L, control.getBackBufferDurationUs(id))
+        control.onStopped(id)
+        control.onPrepared(id)
+        val tv = DefaultLoadControl()
+        assertEquals(tv.getBackBufferDurationUs(id), control.getBackBufferDurationUs(id))
+        assertEquals(tv.retainBackBufferFromKeyframe(id), control.retainBackBufferFromKeyframe(id))
+        control.onReleased(id)
+    }
+
     @Test fun samePlayerSwitchesBufferAndRetryOnEachPrepare() {
         val context = RuntimeEnvironment.getApplication()
         val control = ModeLoadControl(carLoadControl(context))
@@ -93,6 +113,7 @@ class CarServiceTest {
             CarMode.choose(context, car)
             control.onPrepared(id)
             assertEquals(car, control.shouldContinueLoading(params))
+            assertEquals(!car, control.shouldContinuePreloading(id, timeline, params.mediaPeriodId, 0))
             assertEquals(3, retry.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
             assertEquals(if (car) 1000L else 0L, retry.getRetryDelayMsFor(failure))
             control.onStopped(id)

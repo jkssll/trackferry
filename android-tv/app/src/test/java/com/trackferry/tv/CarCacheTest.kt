@@ -15,7 +15,9 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.resetMain
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -90,6 +92,31 @@ class CarCacheTest {
             from.open(spec)
             while (from.read(buffer, 0, buffer.size) != C.RESULT_END_OF_INPUT) { }
             return buffer[0]
+        } finally { from.close() }
+    }
+
+    @Test fun reusedSourceForwardsHeadersAndNewTransferListeners() {
+        val from = source()
+        val spec = DataSpec(mediaUri("1", "", ""))
+        try {
+            from.open(spec)
+            assertEquals(type, from.responseHeaders["Content-Type"]?.single())
+        } finally { from.close() }
+
+        var received = 0
+        from.addTransferListener(object : TransferListener {
+            override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) {}
+            override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) {}
+            override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, bytes: Int) {
+                if (network) received += bytes
+            }
+            override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) {}
+        })
+        try {
+            from.open(spec)
+            val read = from.read(ByteArray(10), 0, 10)
+            assertTrue(read > 0)
+            assertEquals(read, received)
         } finally { from.close() }
     }
 

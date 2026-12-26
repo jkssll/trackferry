@@ -456,7 +456,11 @@ internal object CarStore {
         private var on: DataSource? = null
         private var asked = ""
 
-        override fun addTransferListener(listener: TransferListener) { listeners += listener; plain.addTransferListener(listener) }
+        override fun addTransferListener(listener: TransferListener) {
+            listeners += listener
+            plain.addTransferListener(listener)
+            made?.second?.takeIf { it !== plain }?.addTransferListener(listener)
+        }
 
         override fun open(spec: DataSpec): Long {
             asked = spec.uri.toString()

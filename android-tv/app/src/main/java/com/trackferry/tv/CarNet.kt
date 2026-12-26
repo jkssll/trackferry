@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheWriter
@@ -16,6 +17,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -160,18 +162,24 @@ internal fun carLoadControl(context: Context): DefaultLoadControl {
         .setTargetBufferBytes(bufferBytes(memory.memoryClass, memory.isLowRamDevice)).build()
 }
 
-/** 播放线程在 prepare 时选定整套参数。直到 stop 都用同一套，分配和归还缓冲必须配对。 */
+/** 构造播放器时就会读回退缓冲。每次 prepare 重新选定整套参数，直到 stop，分配和归还必须配对。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class ModeLoadControl(private val car: LoadControl, private val tv: LoadControl = DefaultLoadControl()) : LoadControl by tv {
-    private var active = tv
+internal class ModeLoadControl(private val car: LoadControl, private val tv: LoadControl = DefaultLoadControl()) : LoadControl {
+    // Kotlin 的 by 不转发 Java 默认方法。仅废弃重载和 DefaultLoadControl 一样沿用接口实现。
+    private fun selected() = if (CarMode.on.value) car else tv
+    private var active = selected()
     override fun onPrepared(playerId: PlayerId) {
-        active = if (CarMode.on.value) car else tv
+        active = selected()
         active.onPrepared(playerId)
     }
     override fun onTracksSelected(parameters: LoadControl.Parameters, groups: TrackGroupArray, selections: Array<out ExoTrackSelection?>) =
         active.onTracksSelected(parameters, groups, selections)
     override fun getAllocator(playerId: PlayerId) = active.getAllocator(playerId)
+    override fun getBackBufferDurationUs(playerId: PlayerId) = active.getBackBufferDurationUs(playerId)
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId) = active.retainBackBufferFromKeyframe(playerId)
     override fun shouldContinueLoading(parameters: LoadControl.Parameters) = active.shouldContinueLoading(parameters)
+    override fun shouldContinuePreloading(playerId: PlayerId, timeline: Timeline, mediaPeriodId: MediaSource.MediaPeriodId, bufferedDurationUs: Long) =
+        active.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
     override fun shouldStartPlayback(parameters: LoadControl.Parameters) = active.shouldStartPlayback(parameters)
     override fun onStopped(playerId: PlayerId) = active.onStopped(playerId)
     override fun onReleased(playerId: PlayerId) = active.onReleased(playerId)
