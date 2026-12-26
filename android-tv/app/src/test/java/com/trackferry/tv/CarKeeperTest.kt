@@ -40,6 +40,8 @@ class CarKeeperTest {
     private val counts = ConcurrentHashMap<Long, Int>()
     private val order = java.util.concurrent.ConcurrentLinkedQueue<Long>()
     private val queries = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val continueList = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var heldList = ""
     @Volatile private var queues = emptyMap<String, List<Long>>()
     @Volatile private var failedQueue = ""
     private var oversized = emptySet<Long>()
@@ -87,9 +89,11 @@ class CarKeeperTest {
                 val bytes = when {
                     uri.path.endsWith("/queue") -> {
                         val source = uri.query.substringAfter("source=").substringBefore('&')
+                        val key = uri.query.substringAfter("id=").substringBefore('&')
                         queries.add(source)
+                        if (heldList.isNotEmpty() && key == heldList) continueList.await(10, java.util.concurrent.TimeUnit.SECONDS)
                         if (source == failedQueue) { it.sendResponseHeaders(503, -1); return@use }
-                        val ids = queues[source] ?: (1L..count.toLong()).toList()
+                        val ids = queues[key] ?: queues[source] ?: (1L..count.toLong()).toList()
                         val songs = ids.joinToString(",") { n -> """{"id":$n,"title":"歌$n","duration_ms":180000}""" }
                         """{"tracks":[$songs,{"id":0,"title":"在线","online":"x"}]}""".toByteArray()
                     }
@@ -584,6 +588,88 @@ class CarKeeperTest {
         CarNet.back()
     }
 
+    private fun interruptedRefresh(interrupt: suspend () -> Unit) = runBlocking {
+        count = 1
+        CarKeeper.select(app, list)
+        queries.clear()
+        heldList = list.id
+        queues = mapOf(list.id to listOf(1, 2), "other" to listOf(3))
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.grant(true)
+        val yielded = java.util.concurrent.CountDownLatch(1)
+        val monitor = launch(Dispatchers.IO) {
+            CarKeeper.monitor(app) { _, _ -> if (CarKeeper.yielding) yielded.countDown() }
+        }
+        try {
+            withTimeout(5000) { await { queries.isNotEmpty() && it.stored == 1 } }
+            assertEquals(1, queries.size)
+            interrupt()
+            if (CarKeeper.yielding) {
+                withTimeout(5000) { await { yielded.count == 0L } }
+                CarKeeper.yielding = false
+            }
+            continueList.countDown()
+            CarKeeper.wake()
+            val state = withTimeout(5000) { await { it.status == KeepStatus.Complete } }
+            assertEquals(listOf(1L, 2L), state.byKey.getValue(KeepKey.of(list)).list.ids)
+            assertEquals(1, counts[2])
+            assertEquals(1, counts[1])
+        } finally { continueList.countDown(); monitor.cancelAndJoin() }
+    }
+
+    @Test fun selectingAnotherPlaylistResumesInterruptedRefresh() = interruptedRefresh {
+        CarKeeper.select(app, list.copy(id = "other"))
+    }
+
+    @Test fun yieldingToPlaybackResumesInterruptedRefresh() = interruptedRefresh {
+        CarKeeper.yielding = true
+    }
+
+    @Test fun changingAddressResumesInterruptedRefresh() = interruptedRefresh {
+        val server = nas.link.server
+        NasPlayback.connection = NasConnection(nas.link.copy(server = server.copy(address = server.address.resolve("home/")!!)))
+    }
+
+    @Test fun failedRefreshWaitsAndRetriesWithoutNeedingAnotherConnection() = runBlocking {
+        count = 1
+        CarKeeper.select(app, list)
+        queries.clear()
+        failedQueue = "playlist"
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            withTimeout(5000) { await { it.status == KeepStatus.Complete } }
+            repeat(3) { ShadowSystemClock.advanceBy(Duration.ofSeconds(1)); CarKeeper.wake(); delay(30) }
+            assertEquals(1, queries.size)
+            failedQueue = ""
+            count = 2
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+            withTimeout(5000) { await { it.stored == 2 && it.status == KeepStatus.Complete } }
+            assertEquals(2, queries.size)
+            assertEquals(1, counts[1])
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun failedAppendDoesNotConsumeRefreshBeforeRetry() = runBlocking {
+        count = 1
+        CarKeeper.select(app, list)
+        execute("CREATE TRIGGER blocked BEFORE INSERT ON keep_item BEGIN SELECT RAISE(ABORT,'full'); END")
+        count = 2
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            withTimeout(5000) { await { it.status == KeepStatus.StorageError } }
+            assertEquals(listOf(1L), CarLibrary.lists(CarLibrary.owner(nas.link)).single().ids)
+            execute("DROP TRIGGER blocked")
+            CarKeeper.retry()
+            val done = withTimeout(5000) { await { it.status == KeepStatus.Complete } }
+            assertEquals(listOf(1L, 2L), done.lists.single().list.ids)
+            assertEquals(2, done.stored)
+        } finally { monitor.cancelAndJoin() }
+    }
+
     @Test fun reconnectOnlyAppendsNewPlaylistAndFavoriteSongsInSelectionOrder() = runBlocking {
         count = 1
         CarStore.open(app, force = true)
@@ -619,14 +705,17 @@ class CarKeeperTest {
             assertEquals(expected, CarLibrary.lists(owner))
             CarKeeper.allowMetered(app, true)
             cycleConnection()
-            repeat(3) { ShadowSystemClock.advanceBy(Duration.ofMinutes(5)); CarKeeper.wake(); delay(30) }
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+            CarKeeper.wake()
+            delay(50)
             assertEquals(2, queries.size)
             queues = mapOf("playlist" to listOf(1), "favorites" to listOf(6))
             failedQueue = "playlist"
-            cycleConnection()
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
             val refreshed = withTimeout(5000) { await { it.stored == 7 && it.status == KeepStatus.Complete } }
             assertEquals(listOf(9L, 8L, 4L, 3L), refreshed.byKey.getValue(playlist).list.ids)
             assertEquals(listOf(9L, 8L, 3L, 2L, 6L), refreshed.byKey.getValue(favorites).list.ids)
+            repeat(2) { ShadowSystemClock.advanceBy(Duration.ofMinutes(11)); CarKeeper.wake(); delay(30) }
             assertEquals(4, queries.size)
             assertEquals(1, counts[9])
         } finally { monitor.cancelAndJoin() }

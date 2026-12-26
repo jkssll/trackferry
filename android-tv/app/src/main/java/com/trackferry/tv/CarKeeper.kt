@@ -245,7 +245,7 @@ internal object CarKeeper {
 
     /** 勾选、重试会替换批次，不能把它们当成又连了一次网。 */
     private class RefreshGate {
-        private val last = mutableMapOf<String, Long>()
+        private val next = mutableMapOf<String, Long>()
         private var connection: NasConnection? = null
         private var network: Network? = null
         private var pending = false
@@ -254,16 +254,15 @@ internal object CarKeeper {
             if (connection !== nas || network != online) {
                 connection = nas
                 network = online
-                val previous = last[owner]
-                pending = online != null && selected && (previous == null || SystemClock.elapsedRealtime() - previous >= 600_000)
+                pending = online != null && selected
             }
             if (!selected) pending = false
-            return pending
+            return pending && SystemClock.elapsedRealtime() >= (next[owner] ?: 0L)
         }
 
-        fun started(owner: String) {
-            last[owner] = SystemClock.elapsedRealtime()
-            pending = false
+        fun finished(owner: String, readAny: Boolean) {
+            pending = !readAny
+            next[owner] = SystemClock.elapsedRealtime() + if (readAny) 600_000L else 30_000L
         }
     }
 
@@ -271,8 +270,7 @@ internal object CarKeeper {
         val owner = CarLibrary.owner(nas.link)
         private var lists = CarLibrary.lists(owner)
         private val canRefresh = lists.any { it.key.type == "playlist" || it.key.type == "favorites" }
-        private val additions = Channel<Pair<KeptList, List<NasTrack>>>(Channel.UNLIMITED)
-        private var refreshing: Job? = null
+        private var refreshing: Refresh? = null
         private val tasks = CarLibrary.tasks(owner).toMutableMap()
         // task.rowid 是首次勾选的顺序，单次插入顺序就是歌单顺序。
         private val order = tasks.keys.withIndex().associateTo(HashMap()) { it.value to it.index }
@@ -351,16 +349,20 @@ internal object CarKeeper {
         }
 
         /** 读列表不占音频传输的位置，也不拿数据库锁。先勾选的列表先补。 */
-        private fun refresh(scope: CoroutineScope) {
-            val selected = lists.asReversed().filter { it.key.type == "playlist" || it.key.type == "favorites" }
+        private inner class Refresh(scope: CoroutineScope) {
+            private val selected = lists.asReversed().filter { it.key.type == "playlist" || it.key.type == "favorites" }
             val startedOn = network
-            refreshing = scope.launch {
+            val additions = Channel<Pair<KeptList, List<NasTrack>>>(Channel.UNLIMITED)
+            var readAny = false
+            var saved = true
+            val job = scope.launch {
                 for (list in selected) {
-                    if (!isActive || !allowed() || net?.activeNetwork != startedOn) break
+                    if (!isActive || !allowed() || net?.activeNetwork != startedOn) throw CancellationException()
                     val item = Collection(list.name, list.key.type, list.key.id)
                     val tracks = try { runInterruptible { nas.listeningQueue(item).tracks } }
                     catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { continue } // 来源暂时不可用，下次连接再看。
+                    catch (_: Exception) { continue }
+                    readAny = true
                     val seen = list.ids.toHashSet()
                     val fresh = tracks.filter { it.id > 0 && seen.add(it.id) }
                     if (fresh.isNotEmpty() && isActive && valid()) {
@@ -371,13 +373,32 @@ internal object CarKeeper {
             }.also { it.invokeOnCompletion { wake() } }
         }
 
+        private fun collectRefresh(gate: RefreshGate) {
+            val round = refreshing ?: return
+            if (round.startedOn != network || !allowed()) {
+                round.job.cancel()
+                refreshing = null
+                return
+            }
+            // 先看是否读完，再收最后一批。取消的旧请求不会把结果交给下一轮。
+            val done = round.job.isCompleted
+            while (true) {
+                val (list, fresh) = round.additions.tryReceive().getOrNull() ?: break
+                if (!append(list, fresh)) round.saved = false
+            }
+            if (done) {
+                refreshing = null
+                if (!round.job.isCancelled && valid()) gate.finished(owner, round.readAny && round.saved)
+            }
+        }
+
         private fun append(list: KeptList, fresh: List<NasTrack>) = synchronized(CarStore) {
             val kbps = CarMode.keepKbps.value
-            if (!valid() || !CarLibrary.trusted || !CarLibrary.append(owner, list, fresh, kbps)) return@synchronized
+            if (!valid() || !CarLibrary.trusted || !CarLibrary.append(owner, list, fresh, kbps)) return@synchronized false
             lists = lists.map { if (it.key == list.key) it.copy(ids = it.ids + fresh.map(NasTrack::id)) else it }
             listsChanged = true
             val added = fresh.filterNot { it.id in tasks }
-            if (added.isEmpty()) return@synchronized
+            if (added.isEmpty()) return@synchronized true
             for (song in added) CarStore.describe(song, owner)
             CarStore.selectionChanged()
             for (song in added) {
@@ -386,6 +407,7 @@ internal object CarKeeper {
                 tasks[song.id] = task
                 enqueue(task)
             }
+            true
         }
 
         private fun launch(scope: CoroutineScope, t: KeepTask, extra: Boolean) {
@@ -468,7 +490,7 @@ internal object CarKeeper {
         }
 
         fun stop() {
-            refreshing?.cancel()
+            refreshing?.job?.cancel()
             refreshing = null
             for ((id, transfer) in running) {
                 transfer.cancel()
@@ -481,15 +503,11 @@ internal object CarKeeper {
 
         fun step(scope: CoroutineScope, gate: RefreshGate): KeepStatus {
             updateNetwork()
+            collectRefresh(gate)
             val due = gate.due(nas, owner, network.takeUnless { offline }, canRefresh)
             if (due) finished = null
             finished?.let { return it }
             collect()
-            if (refreshing?.isCompleted == true) refreshing = null
-            while (true) {
-                val (list, fresh) = additions.tryReceive().getOrNull() ?: break
-                append(list, fresh)
-            }
             if (!due && refreshing == null && waiting.isEmpty() && extras.isEmpty() && running.isEmpty()) {
                 if (short.isNotEmpty()) return KeepStatus.NoSpace
                 confirmed = null
@@ -508,10 +526,7 @@ internal object CarKeeper {
                     else -> KeepStatus.Saving
                 }
             }
-            if (due) {
-                gate.started(owner)
-                refresh(scope)
-            }
+            if (due && refreshing == null) refreshing = Refresh(scope)
             val now = SystemClock.elapsedRealtime()
             while (running.values.count { !it.extra } < 3 && running.values.none { !it.extra && !it.receiving }) {
                 val next = waiting.takeDue(now) ?: break
