@@ -20,8 +20,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -344,20 +344,23 @@ internal fun FlowVerticalRiverStage(
         // 显示到秒，独立于河面动画。关动画仍要走时，离开页面或暂停就不用再读时钟。
         val ticking = tabActive && landed && record?.open == true && record.phase == "playing"
         val readClock by rememberUpdatedState(serverNowMs)
-        val now by produceState(0L, ticking, record?.id) {
+        val now = remember(ticking, record?.id) {
+            mutableLongStateOf(if (ticking) serverNowMs() else 0L)
+        }
+        LaunchedEffect(now) {
             while (ticking) {
-                value = readClock()
                 delay(1000L)
+                now.longValue = readClock()
             }
         }
-        val spoken by remember {
+        val spoken by remember(now) {
             derivedStateOf {
                 val r = current ?: return@derivedStateOf ""
                 when {
                     answered -> "由小爱回答"
                     !landed -> if (r.pending && step?.label == "推送音频") "等音箱来取歌" else ""
                     r.open && r.phase.isNotEmpty() -> {
-                        val at = r.elapsedMs + if (r.phase == "playing") (now - r.phaseAtMs).coerceAtLeast(0L) else 0L
+                        val at = r.elapsedMs + if (r.phase == "playing") (now.longValue - r.phaseAtMs).coerceAtLeast(0L) else 0L
                         val said = if (r.phase == "playing") "" else "${flowPhaseText[r.phase].orEmpty()} "
                         said + clock(if (r.durationMs > 0) min(at, r.durationMs) else at) + if (r.durationMs > 0) " / ${clock(r.durationMs)}" else ""
                     }
