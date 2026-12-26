@@ -1964,7 +1964,7 @@ private fun LibraryPagedTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.folderGlyphLargeDp)
                         .clip(CircleShape)
-                        .clickable(onClick = onToggleFavorite),
+                        .iconButton((if (track.isFavorite) "取消收藏" else "收藏") + track.title, onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
@@ -1977,7 +1977,7 @@ private fun LibraryPagedTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.folderSearchHeightDp)
                         .clip(CircleShape)
-                        .clickable(onClick = menu),
+                        .iconButton("${track.title}，更多操作", onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)

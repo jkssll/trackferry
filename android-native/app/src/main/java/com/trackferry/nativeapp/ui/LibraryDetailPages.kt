@@ -2745,8 +2745,7 @@ internal fun FavoriteEntryRow(
                 modifier = Modifier
                     .size(DesignTokens.Layout.nowBarCoverSizeDp)
                     .clip(CircleShape)
-                    .semantics { contentDescription = "${track.title}，更多操作" }
-                    .clickable(onClick = onOpenMenu),
+                    .iconButton("${track.title}，更多操作", onClick = onOpenMenu),
                 contentAlignment = Alignment.Center,
             ) {
                 TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
@@ -3524,7 +3523,7 @@ internal fun DetailTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.sheetHandleWidthDp)
                         .clip(CircleShape)
-                        .clickable(onClick = onToggleFavorite),
+                        .iconButton((if (track.isFavorite) "取消收藏" else "收藏") + track.title, onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
@@ -3537,7 +3536,7 @@ internal fun DetailTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.sheetHandleWidthDp)
                         .clip(CircleShape)
-                        .clickable(onClick = menu),
+                        .iconButton("${track.title}，更多操作", onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)

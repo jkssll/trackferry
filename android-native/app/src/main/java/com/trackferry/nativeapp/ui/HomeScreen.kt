@@ -2006,14 +2006,7 @@ private fun PlayPauseOrbButton(
         modifier = Modifier
             .size(DesignTokens.Layout.controlMainIconDp + DesignTokens.Layout.gutterDp)
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
-            .semantics { contentDescription = label }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            ),
+            .iconButton(label, enabled, onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (waitAnims != null) {
@@ -2133,8 +2126,7 @@ private const val DISABLED_ALPHA = 0.5f
 private fun Modifier.deckButton(label: String, enabled: Boolean = true, onClick: () -> Unit): Modifier = this
     .alpha(if (enabled) 1f else DISABLED_ALPHA)
     .clip(CircleShape)
-    .semantics { contentDescription = label }
-    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    .iconButton(label, enabled, onClick)
 
 private class PlayRingAnims(
     val sweepAngle: State<Float>,

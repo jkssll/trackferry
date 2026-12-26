@@ -6,14 +6,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,6 +26,9 @@ import com.trackferry.nativeapp.data.SandboxRepository
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
+import com.trackferry.nativeapp.model.OutputKind
+import com.trackferry.nativeapp.model.OutputTarget
+import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.network.FolderNodePayload
 import com.trackferry.nativeapp.network.FolderTreePayload
 import org.junit.Assert.assertEquals
@@ -36,6 +44,79 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PhoneLayoutFixesTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test fun miniBarKeepsActionsReachableBesideLongText() {
+        val track = SandboxRepository().library.value.tracks.first().copy(title = "海边的信".repeat(16), coverUrl = null)
+        val output = OutputTarget("local", "客厅的播放设备".repeat(8), "", OutputKind.Local)
+        val state = mutableStateOf(PlaybackSnapshot(queue = listOf(track)))
+        val listening = mutableStateOf(false)
+        val calls = mutableListOf<String>()
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                CompositionLocalProvider(LocalListening provides listening.value) {
+                    MiniNowBar(state.value, output, onExpandToHome = { calls.add("home") }, canSwitch = true,
+                        onOpenOutput = { calls.add("output") }, onPrev = { calls.add("prev") },
+                        onTogglePlayPause = { calls.add("toggle") }, onNext = { calls.add("next") })
+                }
+            }
+        }
+        for (value in listOf(track.title, output.name)) {
+            val laid = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(value, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+            assertTrue(laid.single().isLineEllipsized(0))
+        }
+        rule.onNodeWithContentDescription("下一首").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("切换输出").performClick()
+        rule.onNodeWithContentDescription("播放").performTouchInput { click() }
+        rule.runOnIdle {
+            state.value = state.value.copy(isPlaying = true, queue = listOf(track, track.copy(id = "other")))
+            listening.value = true
+        }
+        rule.onNodeWithContentDescription("播放列表").performClick()
+        rule.onNodeWithContentDescription("暂停").performClick()
+        rule.onNodeWithContentDescription("下一首").assertIsEnabled().performTouchInput { click() }
+        rule.runOnIdle { assertEquals(listOf("output", "toggle", "output", "toggle", "next"), calls) }
+    }
+
+    @Test fun foldedMiniBarKeepsBothLinesAtLargeFontScale() {
+        val track = SandboxRepository().library.value.tracks.first().copy(title = "海边", coverUrl = null)
+        val output = OutputTarget("local", "本机", "", OutputKind.Local)
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Paper) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    MiniNowBar(PlaybackSnapshot(queue = listOf(track)), output, {}, true, {}, {}, {}, {},
+                        folded = true, foldProgress = 1f)
+                }
+            }
+        }
+        for (value in listOf(track.title, output.name)) {
+            val laid = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(value, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+            assertTrue("$value 图文高度 ${laid.single().multiParagraph.height}，可用 ${laid.single().size.height}", !laid.single().didOverflowHeight)
+        }
+    }
+
+    @Test fun touchAboveTheHeartAndMenuDoesNotPlayTheRow() {
+        val track = SandboxRepository().library.value.tracks.first().copy(id = "1", isFavorite = false, coverUrl = null)
+        val songs = AllSongsState().apply { items = listOf(track); loading = false }
+        val calls = mutableListOf<String>()
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Night) {
+                val selection = rememberSongsSelection(songs)
+                LazyColumn {
+                    allSongsRows(songs, selection, DesignTokens.Layout.gutterDp, null,
+                        { _, _ -> calls.add("play") }, { calls.add("heart") }, { calls.add("more") }, {})
+                }
+            }
+        }
+        for (label in listOf("收藏" + track.title, "${track.title}，更多操作")) {
+            rule.onNodeWithContentDescription(label).performTouchInput {
+                // 图形上方、系统 48dp 触区以内。
+                click(center - Offset(0f, DesignTokens.Layout.chipHeightDp.toPx() / 2))
+            }
+        }
+        rule.runOnIdle { assertEquals(listOf("heart", "more"), calls) }
+    }
 
     @Test fun songCreditsStayOnOneTightLine() {
         val base = SandboxRepository().library.value.tracks.first()

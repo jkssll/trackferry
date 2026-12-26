@@ -1462,7 +1462,7 @@ private fun SearchGroupRow(
                     .clip(CircleShape)
                     .background(palette.elevated2.copy(alpha = 0.85f))
                     .border(0.6.dp, palette.lineSoft, CircleShape)
-                    .clickable(enabled = !busy, onClick = onPlay),
+                    .iconButton("播放$title", enabled = !busy, onClick = onPlay),
                 contentAlignment = Alignment.Center,
             ) {
                 if (waiting) PlaybackSpinner() else TfVectorIcon(icon = TfIcon.Play, tint = palette.inkBright, size = 15.dp)
@@ -1595,7 +1595,7 @@ private fun SearchHit(track: Track, online: Boolean, isPlaying: Boolean, divider
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .clickable {
+                        .iconButton("${track.title}，更多操作") {
                             actions?.openSearchMenu(track, online) ?: onEnqueueNext(track)
                         },
                     contentAlignment = Alignment.Center,

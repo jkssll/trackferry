@@ -985,7 +985,7 @@ fun ChartsScreen(
                                                 .offset(x = DesignTokens.Layout.spaceSmDp)
                                                 .size(DesignTokens.Layout.sheetCloseDp)
                                                 .clip(CircleShape)
-                                                .clickable(onClick = menu),
+                                                .iconButton("${item.track.title}，更多操作", onClick = menu),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.gutterDp)
