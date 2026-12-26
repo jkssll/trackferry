@@ -31,6 +31,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 internal enum class StageCover(override val id: String, override val label: String, val side: Float) : StageChoice {
     Original("cover", "原封面", 320f), Vinyl("vinyl", "黑胶", 206f), Pulse("pulse", "律动", 270f),
@@ -62,19 +63,28 @@ internal fun PlayerCover(
             StageCover.Ripple -> ripple(tone, motion)
             else -> null
         }
-        onDrawBehind {
+        val arm = if (style == StageCover.Vinyl) tonearm(motion) else null
+        onDrawWithContent {
             motion.observe()
             val factor = size.minDimension / side
-            if (factor <= 0f) return@onDrawBehind
+            if (factor <= 0f) return@onDrawWithContent
             translate(center.x, center.y) {
                 scale(factor, Offset.Zero) {
                     drawCircle(halo, side / 2, Offset.Zero, alpha = .26f + motion.bass * .34f + motion.beat * .12f)
                     drawArt?.invoke(this)
                 }
             }
+            drawContent()
+            if (arm != null) translate(center.x, center.y) {
+                scale(factor, Offset.Zero) { arm() }
+            }
         }
     }, contentAlignment = Alignment.Center) {
-        val art = Modifier.fillMaxSize(style.side / side)
+        val art = Modifier.layout { measurable, constraints ->
+            val px = (minOf(constraints.maxWidth, constraints.maxHeight) * style.side / side).roundToInt()
+            val photo = measurable.measure(Constraints.fixed(px, px))
+            layout(px, px) { photo.place(0, 0) }
+        }
         when (style) {
             StageCover.Print -> Box(art.graphicsLayer { rotationZ = -4f }.clip(RoundedCornerShape(2)).background(Color(0xFFECE7DE))) {
                 FerryCover(seed, bitmap, Modifier.align(Alignment.TopCenter).fillMaxSize().layoutPrint(), 0)
@@ -116,9 +126,6 @@ private fun Modifier.crystal(motion: StageMotion) = drawWithCache {
 private fun vinyl(tone: Color, s: StageMotion): DrawScope.() -> Unit {
     val body = Brush.radialGradient(listOf(Color(0xFF1E1E22), Color(0xFF121215), Color(0xFF08080A)), Offset.Zero, 180f)
     val sheen = Brush.radialGradient(.3f to Color.Transparent, .75f to spectral(tone, .72f).copy(.21f), 1f to Color.White.copy(.024f), center = Offset.Zero, radius = 180f)
-    val metal = Brush.verticalGradient(listOf(Color(0xFFEEF0F4), Color(0xFFA8ACB4), Color(0xFFDEE0E6)), -162f, 24f)
-    val pivot = Offset(167f, -162f)
-    val hub = Brush.radialGradient(listOf(Color.White, Color(0xFF848892)), pivot - Offset(4f, 5f), 18f)
     val thin = Stroke(.65f)
     val rim = Stroke(1.2f)
     val track = Stroke(2.4f)
@@ -134,6 +141,14 @@ private fun vinyl(tone: Color, s: StageMotion): DrawScope.() -> Unit {
         repeat(2) { i -> drawArc(sheen, -61f + 180f * i, 36f, true, Offset(-178f, -178f), Size(356f, 356f)) }
         drawCircle(Color.White.copy(.24f), 179f, Offset.Zero, style = rim)
         drawCircle(tone.copy(s.beat * .45f), 183f, Offset.Zero, style = track)
+    }
+}
+
+private fun tonearm(s: StageMotion): DrawScope.() -> Unit {
+    val metal = Brush.verticalGradient(listOf(Color(0xFFEEF0F4), Color(0xFFA8ACB4), Color(0xFFDEE0E6)), -162f, 24f)
+    val pivot = Offset(167f, -162f)
+    val hub = Brush.radialGradient(listOf(Color.White, Color(0xFF848892)), pivot - Offset(4f, 5f), 18f)
+    return {
         rotate(-6.88f + 24.8f * s.arm, pivot) {
             val bend = pivot + Offset(0f, 150f)
             val weight = pivot - Offset(0f, 24f)
