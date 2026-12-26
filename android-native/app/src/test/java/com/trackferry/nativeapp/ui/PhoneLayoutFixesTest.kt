@@ -2,6 +2,8 @@ package com.trackferry.nativeapp.ui
 
 import android.animation.ValueAnimator
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +51,42 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PhoneLayoutFixesTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test fun quickTapInAListIsVisibleButScrollCancellationIsNotATap() {
+        rule.mainClock.autoAdvance = false
+        lateinit var view: android.view.View
+        var calls = 0
+        rule.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            TrackFerryTheme(ThemePreset.Night) {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    item {
+                        Box(Modifier.testTag("button").clickable { calls++ }
+                            .size(DesignTokens.Layout.trackCoverSizeDp).background(Color.White))
+                    }
+                }
+            }
+        }
+        fun frame(): android.graphics.Bitmap {
+            val side = with(rule.density) { DesignTokens.Layout.trackCoverSizeDp.roundToPx() }
+            val b = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(android.graphics.Canvas(b)) }
+            return b
+        }
+        val button = rule.onNodeWithTag("button")
+        rule.mainClock.advanceTimeBy(100)
+        val initial = frame()
+        button.performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(64)
+        assertEquals(1, calls)
+        assertTrue("轻点没有按下反馈", !initial.sameAs(frame()))
+        rule.mainClock.advanceTimeBy(800)
+        assertTrue("松手后没有恢复", initial.sameAs(frame()))
+        button.performTouchInput { down(center); cancel() }
+        rule.mainClock.advanceTimeBy(64)
+        assertTrue("手势取消不应触发轻点反馈", initial.sameAs(frame()))
+        assertEquals(1, calls)
+    }
 
     @Test fun miniBarKeepsActionsReachableBesideLongText() {
         val track = SandboxRepository().library.value.tracks.first().copy(title = "海边的信".repeat(16), coverUrl = null)
