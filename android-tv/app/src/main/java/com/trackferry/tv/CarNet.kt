@@ -312,7 +312,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
         val broken = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED || error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
         if (!changed && !broken || fixes++ >= 2) return
         scope.launch {
-            // 存下的这份解不开：删掉再取一次。本来就是从网络放的，再取也一样，不试
+            // 只有自动存的坏副本会重取。特意存的交给下一次 step 跳歌。
             val again = changed || withContext(Dispatchers.IO) { CarStore.spoil(address) }
             if (again && player.playerError === error) player.prepare()
         }
@@ -366,6 +366,10 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
 
     /** 没网时放不出来：存过的重开一次用本机那份，没存过的跳到下一首存过的。 */
     private fun jump(item: MediaItem) {
+        if (player.playWhenReady && item.libraryTrack?.let(CarStore::unplayable) == true) {
+            skipUnavailable()
+            return
+        }
         val stalled = item.identity != null && player.playWhenReady && (waiting() || waitingForNetwork)
         if (!CarNet.offline.value || !stalled) {
             if (!player.playWhenReady) waitingForNetwork = false
@@ -383,9 +387,17 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
         if (now() - stalledAt < skipAfter(player.currentPosition)) return
         if (CarNet.stuck.value && now() - searchedAt < 5_000) return
         searchedAt = now()
-        val have = CarStore.tracks()
-        fun find(step: Int) = nextStored(player.mediaItemCount, player.currentMediaItemIndex, step, player.repeatMode != Player.REPEAT_MODE_OFF) { player.getMediaItemAt(it).libraryTrack in have }
+        skipUnavailable()
+    }
+
+    private fun skipUnavailable() {
+        val have = if (CarNet.offline.value) CarStore.tracks() else null
+        fun find(step: Int) = nextStored(player.mediaItemCount, player.currentMediaItemIndex, step, player.repeatMode != Player.REPEAT_MODE_OFF) {
+            val id = player.getMediaItemAt(it).libraryTrack
+            if (have == null) id == null || !CarStore.unplayable(id) else id in have
+        }
         val to = find(direction).takeIf { it >= 0 } ?: find(-direction)
+        if (to < 0 && track?.let(CarStore::unplayable) == true) { player.pause(); return }
         CarNet.stuck(to < 0)
         if (to < 0) {
             waitingForNetwork = true
@@ -419,7 +431,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
         if (CarNet.offline.value) return
         for (item in items) {
             val id = item.libraryTrack ?: continue
-            if (CarStore.leaving(id)) continue
+            if (CarStore.leaving(id) || CarStore.unplayable(id)) continue
             val want = item.address?.getQueryParameter("kbps")?.toIntOrNull() ?: 0
             val have = CarStore.stored(id)
             val copy = pickCopy(want, have, offline = id == track || CarStore.kept(id))

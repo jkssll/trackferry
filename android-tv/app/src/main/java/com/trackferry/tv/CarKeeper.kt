@@ -172,9 +172,10 @@ internal object CarKeeper {
 
     suspend fun retry(track: Long? = null) = withContext(Dispatchers.IO) {
         val owner = CarLibrary.owner(current().link)
-        CarLibrary.save(owner, CarLibrary.tasks(owner).values.filter {
-            (track == null || it.song.id == track) && (it.failed || it.attempts > 0)
-        }.map { it.copy(phase = KeepPhase.Pending, attempts = 0, next = 0, reason = "") })
+        synchronized(CarStore) {
+            CarLibrary.retry(owner, track)
+            CarStore.selectionChanged()
+        }
         changed()
     }
 
@@ -214,6 +215,7 @@ internal object CarKeeper {
         private fun actual(t: KeepTask): KeepTask {
             val id = t.song.id
             val (bytes, total) = CarStore.progress(id, t.kbps, owner)
+            if (CarLibrary.unplayable(owner, id)) return t.copy(phase = KeepPhase.Failed, bytes = bytes, total = total)
             if (CarStore.stored(id, owner).isNotEmpty()) return if (t.phase == KeepPhase.Stored) t.copy(bytes = bytes, total = bytes)
                 else t.copy(phase = KeepPhase.Stored, attempts = 0, next = 0, reason = "", bytes = bytes, total = bytes)
             return t.copy(phase = if (t.failed) t.phase else KeepPhase.Pending, dressed = false,

@@ -35,6 +35,23 @@ internal data class KeepTask(
  * 改勾选时和 CarStore 共用一把锁，提交和更新保护名单之间不能发生淘汰。
  */
 internal object CarLibrary {
+    private const val UNPLAYABLE = "这台车机放不了"
+    @Volatile private var blocked = emptySet<Pair<String, Long>>()
+    fun unplayable(owner: String, id: Long) = blocked.isNotEmpty() && (owner to id) in blocked
+
+    @Synchronized fun cannotPlay(owner: String, id: Long) {
+        db.execSQL("UPDATE task SET phase='Failed',reason=? WHERE owner=? AND track=?", arrayOf<Any>(UNPLAYABLE, owner, id))
+        blocked = blocked + (owner to id)
+    }
+
+    @Synchronized fun retry(owner: String, id: Long?) {
+        val where = if (id == null) "" else " AND track=?"
+        val args = if (id == null) arrayOf(owner) else arrayOf<Any>(owner, id)
+        db.execSQL("""UPDATE task SET phase='Pending',attempts=0,next=0,reason=''
+            WHERE owner=? AND (phase IN ('Failed','Missing') OR attempts>0)$where""", args)
+        index()
+    }
+
     private var database: SQLiteDatabase? = null
     private val db get() = checkNotNull(database)
     @Volatile private var owners = emptyMap<String, String>()
@@ -127,6 +144,7 @@ internal object CarLibrary {
 
     @Synchronized fun close() {
         trusted = false
+        blocked = emptySet()
         servers = emptyMap()
         database?.close()
         database = null
@@ -138,6 +156,9 @@ internal object CarLibrary {
         val byOwner = mutableMapOf<String, MutableMap<Long, Int>>()
         db.rawQuery("SELECT owner,track,kbps FROM task", null).use { c ->
             while (c.moveToNext()) byOwner.getOrPut(c.getString(0)) { HashMap() }[c.getLong(1)] = c.getInt(2)
+        }
+        blocked = db.rawQuery("SELECT owner,track FROM task WHERE reason=?", arrayOf(UNPLAYABLE)).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) }
         }
         protected = byOwner
     }
@@ -227,7 +248,7 @@ internal object CarLibrary {
 
     @Synchronized fun save(owner: String, changes: Iterable<KeepTask>) {
         transaction {
-            for (t in changes) db.execSQL("""UPDATE task SET phase=?,attempts=?,next=?,reason=?,bytes=?,total=?,dressed=?
+            for (t in changes) if (!unplayable(owner, t.song.id)) db.execSQL("""UPDATE task SET phase=?,attempts=?,next=?,reason=?,bytes=?,total=?,dressed=?
                 WHERE owner=? AND track=? AND kbps=?""", arrayOf<Any>(t.phase.name, t.attempts, t.next, t.reason,
                 t.bytes, t.total, if (t.dressed) 1 else 0, owner, t.song.id, t.kbps))
         }

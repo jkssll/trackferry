@@ -332,17 +332,20 @@ internal object CarStore {
     @Synchronized fun flush() { if (dirty) publish() }
     private fun space() = (cache?.cacheSpace ?: 0L) + extras
 
+    fun unplayable(track: Long) = CarLibrary.unplayable(owner(), track)
+    private fun CarCopy.playable() = full && key !in doomed && !CarLibrary.unplayable(key.substringBefore('/'), track)
+
     private fun publish() {
         dirty = false
         val mine = owner()
-        shown.value = copies.values.filter { it.full && it.key !in doomed && it.key.startsWith("$mine/") && it.song.title.isNotBlank() }
+        shown.value = copies.values.filter { it.playable() && it.key.startsWith("$mine/") && it.song.title.isNotBlank() }
             .sortedByDescending { rank(it.kbps) }.distinctBy { it.track }.sortedByDescending { it.used }
         taken.value = space()
     }
 
     /** 主线程也能问，只看内存里的表。 */
     fun stored(track: Long, mine: String = owner()): Set<Int> {
-        return variants(track, mine).mapNotNullTo(HashSet()) { c -> c.kbps.takeIf { c.full && c.key !in doomed } }
+        return variants(track, mine).mapNotNullTo(HashSet()) { c -> c.kbps.takeIf { c.playable() } }
     }
     /** 没网时这个条目放不放得出来。放到一半的只认原来那一份。 */
     fun playable(uri: Uri?): Boolean {
@@ -360,23 +363,28 @@ internal object CarStore {
     fun resetOwner() { pins.clear(); names.clear(); keep = emptySet(); ownerOf = null }
     fun hasStored(link: TvLink): Boolean {
         val prefix = CarLibrary.owner(link) + "/"
-        return copies.values.any { it.full && it.key !in doomed && it.key.startsWith(prefix) }
+        return copies.values.any { it.playable() && it.key.startsWith(prefix) }
     }
 
     /** 存齐了的那些歌。 */
     fun tracks(): Set<Long> {
         val mine = owner()
-        return copies.values.mapNotNullTo(HashSet()) { c -> c.track.takeIf { c.full && c.key !in doomed && c.key.startsWith("$mine/") } }
+        return copies.values.mapNotNullTo(HashSet()) { c -> c.track.takeIf { c.playable() && c.key.startsWith("$mine/") } }
     }
     /** 等着删的：不再用，也先不重取。 */
     fun leaving(track: Long) = variants(track).any { it.key in doomed }
-    /** 正在放的这份解不开：删掉，下次重新取。 */
-    fun spoil(uri: Uri): Boolean {
+    /** 只有自动副本允许丢弃后重取。特意存的等用户决定是否重试。 */
+    @Synchronized fun spoil(uri: Uri): Boolean {
         val track = uri.getQueryParameter("track")?.toLongOrNull() ?: return false
         val key = carKey(owner(), track, pins.remove(uri.toString()) ?: return false)
-        if (copies[key] == null) return false
+        if (copies[key] == null || !CarLibrary.trusted) return false
+        if (kept(key)) {
+            CarLibrary.cannotPlay(key.substringBefore('/'), track)
+            publish()
+            CarKeeper.changed()
+            return false
+        }
         drop(key)
-        if (kept(key)) CarKeeper.changed()
         return true
     }
     /** 很短的歌可能已经写完了。由 IO 线程在核对前补齐歌名。 */

@@ -576,6 +576,39 @@ class CarCacheTest {
         assertEquals(100L, CarStore.used.value)
     }
 
+    @Test fun badKeptAudioSurvivesReconciliationSkipsAndWaitsForUserRetry() = runBlocking {
+        val song = NasTrack(1, "车机不支持", "", "", "", 0)
+        val next = song.copy(id = 2)
+        CarKeeper.select(app, song)
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.writer(2, 320)!!.cache()
+        val uri = mediaUri("1", "", "")
+        read(DataSpec(uri))
+        assertFalse(CarStore.spoil(uri))
+        CarStore.release()
+        CarStore.open(app)
+        assertEquals(200L, CarStore.used.value)
+        CarNet.lost()
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            val state = withTimeout(5000) { CarKeeper.state.first { it.total == 1 } }
+            assertEquals(KeepPhase.Failed, state.songs.getValue(1).phase)
+            player.setMediaItems(listOf(song.mediaItem(true), next.mediaItem(true)))
+            player.play()
+            coroutineScope { CarDriver(player, this).step() }
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals(setOf(2L), CarStore.tracks())
+            CarKeeper.retry(1)
+            assertEquals(setOf(1L, 2L), CarStore.tracks())
+            assertEquals(listOf(320, 320), rates)
+            val auto = mediaUri("2", "", "")
+            read(DataSpec(auto))
+            assertTrue(CarStore.spoil(auto))
+            assertTrue(CarStore.stored(2).isEmpty())
+        } finally { monitor.cancelAndJoin(); player.release() }
+    }
+
     @Test fun rebuildingOwnerTableUsesExistingCacheKeys() = runBlocking(Dispatchers.IO) {
         CarStore.writer(1, 320)!!.cache()
         CarStore.release()
