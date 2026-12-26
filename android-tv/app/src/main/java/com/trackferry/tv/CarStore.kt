@@ -360,17 +360,31 @@ internal object CarStore {
 
     /** 一天最多问一次：曲库里这首换过没有。换过的先不再用，等没在放时删。 */
     fun check(track: Long, now: Long = System.currentTimeMillis()) {
+        val since = generation
         val mine = owner().ifEmpty { return }
-        for (c in copies.values.filter { it.track == track && it.full && it.key.startsWith("$mine/") }) {
-            val meta = cache?.getContentMetadata(c.key) ?: return
-            if (now - meta.get(CHECKED, 0L) in 0 until DAY) continue
+        val pending = synchronized(this) {
+            val store = cache ?: return
+            copies.values.filter { c ->
+                c.track == track && c.full && c.key.startsWith("$mine/") && c.key !in doomed &&
+                    now - store.getContentMetadata(c.key).get(CHECKED, 0L) !in 0 until DAY
+            }
+        }
+        for (c in pending) {
+            if (since != generation || !CarMode.on.value || mine != owner()) return
             val http = audioSource()
-            try {
+            val fresh = try {
                 http.open(DataSpec.Builder().setUri(address(track, c.kbps)).setPosition(0).setLength(1).build())
-                val fresh = http.version(c.kbps, 0)
-                if (fresh != null && version(c.key)?.same(fresh) == false) doomed += c.key
-                else edit(c.key, CHECKED to now)
+                http.version(c.kbps, 0)
             } finally { http.close() }
+            synchronized(this) {
+                if (since != generation || !CarMode.on.value || mine != owner()) return
+                if (copies[c.key] !== c || c.key in doomed) return@synchronized
+                if (fresh != null && version(c.key)?.same(fresh) == false) {
+                    doomed += c.key
+                    edit(c.key, REMOVE to 1L)
+                    publish()
+                } else edit(c.key, CHECKED to now)
+            }
         }
     }
 
@@ -428,8 +442,10 @@ internal object CarStore {
             val total = version(key)?.total
             if (since != generation || !CarMode.on.value || key in doomed || !key.startsWith("${owner()}/") ||
                 total == null || !reserve(key, total)) { if (strict) throw NoRoom(); return }
-            attempt { CacheDataSink(store, 2 * MB).also { to = it }.open(spec) }
-            writing += this
+            attempt {
+                CacheDataSink(store, 2 * MB).also { to = it }.open(spec)
+                writing += this
+            }
         }
         override fun write(buffer: ByteArray, offset: Int, length: Int) = synchronized(CarStore) {
             attempt { to?.write(buffer, offset, length) }
@@ -479,7 +495,6 @@ internal object CarStore {
             val from = made?.takeIf { it.first == key }?.second
                 ?: (through(key, copy, strict = false) ?: plain).also { s -> if (s !== plain) listeners.forEach(s::addTransferListener); made = key to s }
             on = from
-            made = key to from
             choice = copy
             return from.open(spec.buildUpon().setUri(address(track, copy)).setKey(key).build())
         }

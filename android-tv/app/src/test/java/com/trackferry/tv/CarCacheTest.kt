@@ -7,7 +7,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.coroutineScope
@@ -48,6 +51,8 @@ class CarCacheTest {
     private val link = TvLink(Server("https://music.example.com/".toHttpUrl(), "家", "a", web = true), "test")
     private var type = "audio/mpeg"
     private var wrongRange = false
+    private var total = 100
+    private var onAudio: (() -> Unit)? = null
     private var infoCode = 200
     private var syncCode = 401
     private var onInfo: (() -> Unit)? = null
@@ -81,12 +86,13 @@ class CarCacheTest {
                 .body(data.toResponseBody()).build()
         }
         val rate = request.url.queryParameter("kbps")?.toInt() ?: 0
+        onAudio?.invoke()
         rates.add(rate)
         val start = request.header("Range")?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
         val bytes = ByteArray(100 - start) { rate.toByte() }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("OK").code(206)
             .header("Content-Type", type).header("Content-Length", bytes.size.toString())
-            .header("Content-Range", "bytes " + (if (wrongRange) 0 else start) + "-99/100")
+            .header("Content-Range", "bytes " + (if (wrongRange) 0 else start) + "-99/$total")
             .body(bytes.toResponseBody(type.toMediaType())).build()
     }.build()
 
@@ -363,6 +369,60 @@ class CarCacheTest {
                     assertFalse(player.playWhenReady)
                 } finally { remote.close() }
             }
+        } finally { player.release() }
+    }
+
+    @Test fun oldVersionDisappearsImmediatelyAndAfterPowerLoss() {
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.describe(NasTrack(1, "旧歌", "", "", "", 0))
+        assertEquals(1, CarStore.songs.value.size)
+        total = 101
+        CarStore.check(1, Long.MAX_VALUE)
+        assertTrue(CarStore.songs.value.isEmpty())
+        CarStore.release()
+        CarStore.open(app)
+        assertTrue(CarStore.stored(1).isEmpty())
+        assertEquals(0L, CarStore.used.value)
+    }
+
+    @Test fun lateVersionCheckCannotInvalidateAReplacementAfterClear() {
+        CarStore.writer(1, 320)!!.cache()
+        onAudio = {
+            assertFalse(Thread.holdsLock(CarStore))
+            onAudio = null
+            CarStore.clear(null)
+            CarStore.writer(1, 320)!!.cache()
+            total = 101
+        }
+        CarStore.check(1, Long.MAX_VALUE)
+        assertEquals(setOf(320), CarStore.stored(1))
+    }
+
+    @Test fun lateDriverExitLeavesNewDriverInControl() = runBlocking {
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            val item = NasTrack(1, "歌", "", "", "", 0).mediaItem(true)
+            player.setMediaItem(item)
+            val first = launch { drive(app, player) }
+            suspend fun waitForDriver(old: (() -> Unit)?) = withTimeout(5_000) {
+                while (CarStore.stopAhead == null || CarStore.stopAhead === old) delay(5)
+                requireNotNull(CarStore.stopAhead)
+            }
+            val old = waitForDriver(null)
+            val next = launch { drive(app, player) }
+            val current = waitForDriver(old)
+            CarStore.writer(1, 128)!!.cache()
+            CarNet.lost()
+            val spec = DataSpec(item.localConfiguration!!.uri)
+            read(spec)
+            first.cancelAndJoin()
+            assertSame(current, CarStore.stopAhead)
+            assertTrue(CarNet.offline.value)
+            assertNotNull(CarStore.playingCopy(spec.uri))
+            next.cancelAndJoin()
+            assertNull(CarStore.stopAhead)
+            assertNull(CarStore.playingCopy(spec.uri))
+            assertFalse(CarNet.offline.value)
         } finally { player.release() }
     }
 

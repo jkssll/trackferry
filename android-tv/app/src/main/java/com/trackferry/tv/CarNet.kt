@@ -208,13 +208,14 @@ internal fun MediaItem.song(): NasTrack? {
 @androidx.annotation.OptIn(UnstableApi::class)
 internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope {
     val driver = CarDriver(player, this)
+    val stopAhead = driver::clearing
     val net = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     val watch = object : ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) = CarNet.knock() }
     val watched = net != null && android.os.Build.VERSION.SDK_INT >= 24 && runCatching { net.registerDefaultNetworkCallback(watch) }.isSuccess
     try {
+        CarStore.stopAhead = stopAhead
         withContext(Dispatchers.IO) { CarStore.open(context) }
         player.addListener(driver)
-        CarStore.stopAhead = driver::clearing
         launch { CarNet.weak.drop(1).collect { player.refreshRates() } }
         launch { CarNet.offline.drop(1).collect { if (!it) driver.online() } }
         launch { CarMode.keep.collect { keep ->
@@ -226,9 +227,13 @@ internal suspend fun drive(context: Context, player: ExoPlayer) = coroutineScope
     } finally {
         if (watched) runCatching { net?.unregisterNetworkCallback(watch) }
         player.removeListener(driver)
-        CarStore.stopAhead = null
-        driver.stop()
-        CarNet.reset()
+        // 旧协程可能还在等 open 返回。新协程接手后，不能清它的标记和断网状态。
+        val current = CarStore.stopAhead === stopAhead
+        driver.stop(current)
+        if (current) {
+            CarStore.stopAhead = null
+            CarNet.reset()
+        }
     }
 }
 
@@ -427,5 +432,5 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
     fun clearing() { rest(); cleared = player.currentMediaItem?.mediaId.orEmpty(); dressed.clear(); rested.clear() }
     fun allowAhead() { cleared = "" }
     private fun rest() { writer?.cancel(); writer = null; job?.cancel(); job = null }
-    fun stop() { rest(); CarStore.ended(playing) }
+    fun stop(current: Boolean = true) { rest(); if (current) CarStore.ended(playing) }
 }
