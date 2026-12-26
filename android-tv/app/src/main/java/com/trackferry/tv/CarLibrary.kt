@@ -86,9 +86,9 @@ internal object CarLibrary {
     @WorkerThread @Synchronized fun open(context: Context, link: TvLink?, recover: () -> List<RecoveredSong> = { emptyList() }) {
         check(CarMode.on.value)
         val file = File(context.noBackupFilesDir, "car_library.db")
-        if (database == null || !trusted) {
-            close()
-            try {
+        try {
+            if (database == null || !trusted) {
+                close()
                 try { load(file, recover) } catch (e: SQLiteDatabaseCorruptException) {
                     close()
                     // 只隔离损坏的名单，打不开、磁盘满等其他错误不动原库。
@@ -99,18 +99,18 @@ internal object CarLibrary {
                     }
                     load(file, recover)
                 }
-                trusted = true
-            } catch (e: Exception) { close(); throw e }
-        }
-        if (link != null) {
-            val id = owner(link)
-            val server = KeepServer(link.server.pin, link.server.name)
-            if (servers[id] != server) {
-                db.execSQL("INSERT OR REPLACE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
-                owners = owners + (server.pin to id)
-                servers = servers + (id to server)
             }
-        }
+            if (link != null) {
+                val id = owner(link)
+                val server = KeepServer(link.server.pin, link.server.name)
+                if (servers[id] != server) {
+                    db.execSQL("INSERT OR REPLACE INTO owner VALUES(?,?,?)", arrayOf(server.pin, id, server.name))
+                    owners = owners + (server.pin to id)
+                    servers = servers + (id to server)
+                }
+            }
+            trusted = true
+        } catch (e: Exception) { close(); throw e }
     }
 
     private fun load(file: File, recover: () -> List<RecoveredSong>) {
@@ -142,6 +142,11 @@ internal object CarLibrary {
                 db.execSQL("INSERT INTO keep_item VALUES(?,?,?,0,?)", arrayOf<Any>(id, key.type, key.id, song.id))
             }
             db.version = 1
+        } else {
+            // 只在首次开库时线性扫描各表的页，遇到第一处损坏就隔离。
+            db.rawQuery("PRAGMA quick_check(1)", null).use {
+                if (!it.moveToFirst() || it.getString(0) != "ok") throw SQLiteDatabaseCorruptException()
+            }
         }
         servers = db.rawQuery("SELECT owner,pin,name FROM owner", null).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), KeepServer(c.getString(1), c.getString(2))) }

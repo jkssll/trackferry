@@ -1,6 +1,7 @@
 package com.trackferry.tv
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
@@ -220,7 +221,7 @@ internal object CarKeeper {
     suspend fun retry(track: Long? = null) = withContext(Dispatchers.IO) {
         val owner = CarLibrary.owner(current().link)
         synchronized(CarStore) {
-            if (CarLibrary.trusted) {
+            if (CarLibrary.trusted && state.value.status != KeepStatus.StorageError) {
                 CarLibrary.retry(owner, track)
                 CarStore.selectionChanged()
             }
@@ -487,18 +488,25 @@ internal object CarKeeper {
             while (isActive && CarMode.on.value) {
                 val nas = NasPlayback.connection
                 val version = revision.get()
-                // 开库失败也记下本次尝试，等用户重试或切换连接后才重新打开。
-                if (attempted !== nas || attemptedVersion != version) {
-                    attempted = nas
-                    attemptedVersion = version
-                    if (batch != null && batch.nas.link.server.pin != nas?.link?.server?.pin) confirmed = null
-                    batch?.stop()
-                    batch = if (nas == null) null else {
-                        CarStore.open(context, nas.link)
-                        if (CarLibrary.trusted && CarMode.on.value) Batch(nas, version, context) else null
+                val status = try {
+                    // 读名单或写进度失败也记下本次尝试，等用户重试或切换连接。
+                    if (attempted !== nas || attemptedVersion != version) {
+                        attempted = nas
+                        attemptedVersion = version
+                        if (batch != null && batch.nas.link.server.pin != nas?.link?.server?.pin) confirmed = null
+                        batch?.stop()
+                        batch = null
+                        if (nas != null) {
+                            CarStore.open(context, nas.link)
+                            if (CarLibrary.trusted && CarMode.on.value) batch = Batch(nas, version, context)
+                        }
                     }
+                    batch?.step(this) ?: if (nas == null) KeepStatus.Offline else KeepStatus.StorageError
+                } catch (_: SQLiteException) {
+                    batch?.stop()
+                    batch = null
+                    KeepStatus.StorageError
                 }
-                val status = batch?.step(this) ?: if (nas == null) KeepStatus.Offline else KeepStatus.StorageError
                 val now = SystemClock.elapsedRealtime()
                 val needsService = batch != null && (status == KeepStatus.Saving || status == KeepStatus.Offline)
                 // 断网时仍需原有线路探测来恢复下载。等确认、退避和空间不足都不探测。

@@ -299,6 +299,59 @@ class CarKeeperTest {
         finally { monitor.cancelAndJoin() }
     }
 
+    private val library get() = java.io.File(app.noBackupFilesDir, "car_library.db")
+    private fun execute(sql: String) = android.database.sqlite.SQLiteDatabase.openDatabase(
+        library.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+
+    @Test fun brokenMembershipPageIsQuarantinedBeforeReadingTheBatch() = runBlocking {
+        count = 1
+        CarKeeper.select(app, list)
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.release()
+        val offset = android.database.sqlite.SQLiteDatabase.openDatabase(library.path, null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT rootpage FROM sqlite_master WHERE name='keep_item'", null).use {
+                assertTrue(it.moveToFirst())
+                (it.getLong(0) - 1) * db.pageSize
+            }
+        }
+        java.io.RandomAccessFile(library, "rw").use { it.seek(offset); it.write(0) }
+        CarStore.open(app)
+        assertTrue(app.noBackupFilesDir.list()!!.any { it.startsWith("car_library.db.broken-") })
+        assertEquals(KeepKey.song(1), CarLibrary.lists(CarLibrary.owner(nas.link)).single().key)
+        CarStore.clear(null)
+        assertEquals(setOf(320), CarStore.stored(1))
+    }
+
+    @Test fun failedProgressWriteStopsUntilRetryWithoutDownloadingTwice() = runBlocking {
+        count = 1
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.select(app, list)
+        execute("CREATE TRIGGER blocked BEFORE UPDATE ON task BEGIN SELECT RAISE(ABORT,'full'); END")
+        CarKeeper.grant(true)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            await { it.status == KeepStatus.StorageError }
+            assertFalse(CarKeeper.downloading)
+            execute("DROP TRIGGER blocked")
+            repeat(3) { ShadowSystemClock.advanceBy(Duration.ofSeconds(2)); CarKeeper.wake(); delay(30) }
+            assertEquals(KeepStatus.StorageError, CarKeeper.state.value.status)
+            CarKeeper.retry()
+            assertEquals(1, await { it.status == KeepStatus.Complete }.stored)
+            assertEquals(1, counts[1])
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun failedOwnerWriteDoesNotLeaveTheLibraryTrusted() {
+        CarLibrary.open(app, null)
+        execute("CREATE TRIGGER blocked BEFORE INSERT ON owner BEGIN SELECT RAISE(ABORT,'full'); END")
+        assertThrows(android.database.sqlite.SQLiteException::class.java) { CarLibrary.open(app, nas.link) }
+        assertFalse(CarLibrary.trusted)
+        execute("DROP TRIGGER blocked")
+        CarLibrary.open(app, nas.link)
+        assertTrue(CarLibrary.trusted)
+    }
+
     @Test fun unavailableStorageWaitsForExplicitRetryAndThenReportsEmpty() = runBlocking {
         assertEquals(KeepStatus.Loading, CarKeeper.state.value.status)
         val file = java.io.File(app.noBackupFilesDir, "car_library.db")
