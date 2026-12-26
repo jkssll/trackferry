@@ -141,6 +141,8 @@ internal class TvBrowseState {
 
     /** 车机盖在首页上的页，最上面的在最后。电视上总是空的。 */
     var carPages by mutableStateOf(emptyList<CarPage>())
+    /** 从「去设置里清理」过来，设置页要直接落在占用那一段。 */
+    var cleaning by mutableStateOf(false)
     /** 「车里的歌」滚到哪了。 */
     var carIndex = 0
     var carOffset = 0
@@ -185,6 +187,7 @@ internal fun TvLibraryScreen(
     val navFocus = remember { FocusRequester() }
     fun land(to: TvSection) {
         if (section == to && selected == null && discover == null && carPage == null) return
+        if (to != TvSection.Mine) state.cleaning = false
         state.closeCollection()
         state.carPages = emptyList()
         state.discover = null
@@ -338,10 +341,10 @@ internal fun TvLibraryScreen(
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
-                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, songs = { openCar(CarPage.Songs) }, clean = { land(TvSection.Mine) }, back = ::closeCar)
+                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, songs = { openCar(CarPage.Songs) }, clean = { state.cleaning = true; land(TvSection.Mine) }, back = ::closeCar)
                     carPage == CarPage.Songs || onSavedSongs -> CarSongs(nas, player, state, gutter, now, ::playInCar, ::openCar, if (carPage == null) null else ::closeCar)
                     carPage != null -> CarGroup(nas, player, carPage, gutter, ::playInCar, ::closeCar)
-                    section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect) }
+                    section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect, state.cleaning) { state.cleaning = false } }
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
                         startPicks = { playEntry(Discover.Picks) }, playPick = { i -> state.shelf?.picks?.let { play(it, i, drift = true) } },

@@ -97,7 +97,7 @@ internal fun keepNotice(s: KeepSummary, faults: KeepFaults, offline: Boolean, re
             else -> "剩下的歌还不知道多大。"
         }, KeepAct.Once, KeepAct.Always, KeepAct.NotNow, alert = true)
         KeepStatus.NoSpace -> notice("空间不够，$count",
-            "${s.shortSongs} 首放不下，还差 ${size(s.shortBytes)}。可以取消几张不听的歌单，或到「设置 → 车机模式」清空听过的歌。",
+            "${s.shortSongs} 首放不下，还差 ${size(s.shortBytes)}。可以取消几张不听的歌单，或到「设置 → 车机模式」清空自动存的歌。",
             KeepAct.Clean, KeepAct.Again, *which.toTypedArray(), alert = true)
         KeepStatus.Complete -> notice(if (s.total == 1) "1 首存好了" else "${s.total} 首都存好了", "占 ${size(s.bytes)}，没网也能听。")
         KeepStatus.Failed -> notice("存好 ${s.stored} / ${s.total} 首，${s.failed} 首没存下", faults.words.ifEmpty { "可以再试一次" } + "。",
@@ -263,6 +263,10 @@ internal object CarPicks {
         withTimeoutOrNull(3_000) { CarKeeper.list(key).first { it == null } }
         words.value = "「$title」已取消"
     }
+
+    /** 设置里删歌、换音质这类要一会儿的事，离开页面也做完。同时只做一件，做完说一句。 */
+    val CHORE = KeepKey("chore", "")
+    fun chore(failed: String, act: suspend () -> String) = work(CHORE, failed) { words.value = act() }
 
     private fun work(key: KeepKey, failed: String, act: suspend () -> Unit) {
         if (key in working.value) return

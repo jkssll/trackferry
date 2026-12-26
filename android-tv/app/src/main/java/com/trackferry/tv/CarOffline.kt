@@ -1,6 +1,5 @@
 package com.trackferry.tv
 
-import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,10 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,10 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.tv.material3.Text
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** 车机现在没网。电视上总是 false。 */
 @Composable
@@ -276,34 +269,6 @@ private fun CarSongRow(nas: NasConnection, song: NasTrack, index: Int, current: 
                 FitText(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 13.sp)
             }
             if (auto) Text("自动存", color = Muted, fontSize = 12.sp, maxLines = 1)
-        }
-    }
-}
-
-/** 设置里「车机模式」下面的一段：存多少、占了多少、清空。 */
-@Composable
-internal fun CarKeepSettings(short: Boolean, option: @Composable (label: String, desc: String, chosen: Boolean, onClick: () -> Unit) -> Unit) {
-    val context = LocalContext.current
-    val keep by CarMode.keep.collectAsState()
-    val used by CarStore.used.collectAsState()
-    val songs by CarStore.songs.collectAsState()
-    val scope = rememberCoroutineScope()
-    var clearing by remember { mutableStateOf(false) }
-    Text("把歌存到车机", Modifier.padding(start = 16.dp, top = 6.dp, bottom = 4.dp), color = Muted, fontSize = if (short) 13.sp else 15.sp)
-    CarKeep.entries.forEach { k -> option(k.label, k.note, k == keep) { CarMode.choose(context, k) } }
-    val size = Formatter.formatShortFileSize(context, used)
-    Text(listOf(
-        if (used > 0) "已存 ${songs.size} 首，占 $size。" else "还没有存歌。",
-        "听过的和接下来的几首会存下来，没网也能放。满了先删最久没听的，车机空间不够时会少存。在线歌不存。",
-    ).joinToString(""), Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
-    if (used > 0) TvButton(if (clearing) "正在清空…" else "清空存下的歌", Modifier.padding(start = 6.dp)) {
-        if (clearing) return@TvButton
-        clearing = true
-        scope.launch {
-            CarStore.stopAhead?.invoke()
-            val playing = PlaybackService.playingTrack?.invoke()
-            withContext(Dispatchers.IO) { CarStore.clear(playing) }
-            clearing = false
         }
     }
 }

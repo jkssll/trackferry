@@ -62,7 +62,7 @@ private enum class Route { Home, Away }
  * 在外地址可以直接在电视上加：服务器登记过的直接存下；没登记的在那个网址上配对一次，在家地址照旧。
  */
 @Composable
-internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: () -> Unit, repairAt: (Server) -> Unit, forget: () -> Unit) {
+internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: () -> Unit, repairAt: (Server) -> Unit, forget: (deleteKept: Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val link = nas.link
@@ -79,6 +79,7 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
     var confirmForget by remember { mutableStateOf(false) }
     /** An address that answers as this server but is not the one it lists: the credentials go there only after a pairing. */
     var unlisted by remember { mutableStateOf<Server?>(null) }
+    val kept = rememberKeptSongs(confirmForget).of(link.server)
     val first = remember { FocusRequester() }
     val field = remember { FocusRequester() }
     val save = remember { FocusRequester() }
@@ -182,13 +183,14 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
         if (confirmForget) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("断开「${link.server.name}」？", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Text("这台电视会忘掉它，要再连得重新配对。", color = Muted, fontSize = 16.sp)
-                Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvButton("断开", Modifier.focusRequester(first), onClick = forget)
+                if (kept != null) CarForgetAsk(kept, first, forget) { confirmForget = false }
+                else Text("这台电视会忘掉它，要再连得重新配对。", color = Muted, fontSize = 16.sp)
+                if (kept == null) Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("断开", Modifier.focusRequester(first)) { forget(false) }
                     TvButton("取消") { confirmForget = false }
                 }
             }
-            LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
+            LaunchedEffect(kept != null) { withFrameNanos {}; runCatching { first.requestFocus() } }
             return@Column
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
