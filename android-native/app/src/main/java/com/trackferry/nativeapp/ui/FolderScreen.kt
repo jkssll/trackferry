@@ -645,7 +645,8 @@ fun FolderBrowseScreen(
             if (crumbs.size > 1) {
                 val crumbScroll = rememberScrollState()
                 LaunchedEffect(detail?.folder?.id) {
-                    crumbScroll.animateScrollTo(crumbScroll.maxValue)
+                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) crumbScroll.animateScrollTo(crumbScroll.maxValue)
+                    else crumbScroll.scrollTo(crumbScroll.maxValue)
                 }
                 Row(
                     modifier = Modifier

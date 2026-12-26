@@ -347,6 +347,19 @@ class PhoneLayoutFixesTest {
         rule.runOnIdle { assertEquals(0, selection.count) }
     }
 
+    @Test fun disabledMotionJumpsToThePageWithoutAnimationFrames() {
+        val scale = ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
+        val before = ValueAnimator.getDurationScale()
+        try {
+            scale.invoke(null, 0f)
+            val state = androidx.compose.foundation.lazy.LazyListState()
+            rule.setContent { LazyColumn(state = state) { items(100) { Box(Modifier.size(80.dp)) } } }
+            rule.mainClock.autoAdvance = false
+            rule.runOnIdle { kotlinx.coroutines.runBlocking { state.scrollToPageItem(50) } }
+            assertEquals(50, state.firstVisibleItemIndex)
+        } finally { scale.invoke(null, before) }
+    }
+
     @Test fun retainedPartnersPageStopsMovingAndResumesWhenVisible() {
         rule.mainClock.autoAdvance = false
         val active = mutableStateOf(true)

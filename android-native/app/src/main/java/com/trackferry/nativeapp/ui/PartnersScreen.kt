@@ -2497,7 +2497,7 @@ fun PartnersFullScreen(
                     val target = next.coerceIn(1, totalPages)
                     if (target != safePage) {
                         wallPage = target
-                        scope.launch { listState.animateScrollToItem(wallHeaderIndex) }
+                        scope.launch { listState.scrollToPageItem(wallHeaderIndex) }
                     }
                 }
                 Row(
@@ -2587,9 +2587,10 @@ fun PartnersFullScreen(
                             joinOpen = nextOpen
                             if (nextOpen) {
                                 scope.launch {
-                                    delay(180)
+                                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) delay(180)
+                                    else androidx.compose.runtime.withFrameNanos { }
                                     val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    listState.animateScrollToItem(lastIdx)
+                                    listState.scrollToPageItem(lastIdx)
                                 }
                             }
                         }
