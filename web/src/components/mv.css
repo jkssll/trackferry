@@ -1,12 +1,12 @@
 /* ---- 小标：有 MV 的歌才有 ---- */
 .mv-tag { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 18px; margin: 0; padding: 0; border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .3); color: var(--ink2); font-size: 11px; font-weight: 560; line-height: 18px; letter-spacing: .03em; vertical-align: 1px; text-shadow: none; cursor: pointer; transition: color .2s, box-shadow .2s, background .2s; }
-.mv-tag::after { content: ''; position: absolute; inset: -11px -8px; }
+.mv-tag::after { content: ''; position: absolute; inset: -13px -8px; }
 .mv-tag span { transition: transform .25s var(--out); } .mv-tag svg { position: absolute; right: 5px; opacity: 0; transition: opacity .2s; }
 .mv-tag:focus-visible { outline-offset: 1px; border-radius: 5px; color: var(--ink); } .mv-tag:focus-visible span { transform: translateX(-5px); } .mv-tag:focus-visible svg { opacity: 1; }
 @media (hover: hover) { .mv-tag:hover { color: var(--ink); background: rgb(var(--ink-rgb) / .1); box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .5); } .mv-tag:hover span { transform: translateX(-5px); } .mv-tag:hover svg { opacity: 1; } }
 .mv-tag:active { background: rgb(var(--ink-rgb) / .18); }
 /* 省略号要裁掉多出来的字，上下留出点得到的地方 */
-small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
+small:has(> .mv-tag) { padding: 13px 0 13px 5px; margin: -13px 0 -13px -5px; }
 .track-name small > .mv-tag + *, .entry-name small > .mv-tag + * { margin-left: 8px; }
 .track-name small > .mv-tag + span { color: inherit; }
 .hits .mv-tag { margin: 0 8px 0 12px; }

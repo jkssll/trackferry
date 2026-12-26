@@ -12,7 +12,7 @@ import { length } from '../copy';
 import { localPlayer } from '../experience';
 import { listedHere, trackHere } from '../here';
 import { QueueButton } from '../local-player/PlayerTools';
-import { href, type Place } from '../nav';
+import { href, scrollBehavior, type Place } from '../nav';
 import { coverURL } from '../stage/art';
 import { songPicture, useBackdrop } from '../stage/Stage';
 import { Filter, Tracks } from './Library';
@@ -445,7 +445,7 @@ function FolderTreePanel({
     const viewTop = el.scrollTop;
     const viewBottom = viewTop + (el.clientHeight || viewportH);
     if (rowTop < viewTop || rowBottom > viewBottom) {
-      el.scrollTo({ top: Math.max(0, rowTop - (el.clientHeight || viewportH) / 2 + TREE_ROW_H / 2), behavior: 'smooth' });
+      el.scrollTo({ top: Math.max(0, rowTop - (el.clientHeight || viewportH) / 2 + TREE_ROW_H / 2), behavior: scrollBehavior() });
     }
   }, [viewportH]);
 
@@ -817,7 +817,7 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
 
   useEffect(() => {
     const el = crumbsRef.current;
-    if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+    if (el) el.scrollTo({ left: el.scrollWidth, behavior: scrollBehavior() });
   }, [detail?.folder.id]);
 
   const toggleSidebar = () => {
@@ -1226,13 +1226,13 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
                           <div className="folder-card-play">
                             <button
                               type="button"
-                              className="play-btn"
+                              className="play-hit"
                               disabled={cardPlayer.busy}
                               aria-label={`播放 ${child.name}，${cardPlayer.output}`}
                               title={`播放到${cardPlayer.output}`}
                               onClick={() => void cardPlayer.go({ collection: { source: 'folder', id: child.id, only: child.direct_tracks === 0 ? 'recursive' : 'direct' } })}
                             >
-                              {playGlyph}
+                              <span className="play-btn">{playGlyph}</span>
                             </button>
                           </div>
                         )}
