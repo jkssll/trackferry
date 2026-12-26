@@ -2130,8 +2130,9 @@ private fun ArtistCircleTile(
         )
         Text(
             text = "%,d 首".format(java.util.Locale.CHINA, artist.trackCount),
-            color = palette.ink3,
+            color = palette.ink2,
             fontSize = DesignTokens.TypeSize.folderSmall,
+            lineHeight = DesignTokens.TypeSize.folderSmallLineHeight,
             maxLines = 1,
         )
     }

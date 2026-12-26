@@ -331,6 +331,32 @@ class PhoneLayoutFixesTest {
         assertTrue(!frame().sameAs(frame()))
     }
 
+    @Test fun catalogCountDoesNotMoveTheRandomAction() {
+        val count = mutableStateOf<Int?>(null)
+        var clicked = false
+        rule.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                Box(Modifier.width(360.dp - DesignTokens.Layout.gutterDp * 2)) {
+                    CatalogHeading(CatalogKind.Tracks, count.value, narrow = true, drawing = false) { clicked = true }
+                }
+            }
+        }
+        val action = rule.onNode(hasClickAction())
+        val bounds = action.getUnclippedBoundsInRoot()
+        for (value in listOf(12, 170000)) {
+            count.value = value
+            val laid = mutableListOf<TextLayoutResult>()
+            val number = rule.onNodeWithText(com.trackferry.nativeapp.core.grouped(value), substring = true)
+            number.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+            assertTrue(laid.single().lineCount == 1 && !laid.single().hasVisualOverflow)
+            assertEquals(bounds, action.getUnclippedBoundsInRoot())
+            assertTrue(number.getUnclippedBoundsInRoot().bottom in bounds.top..bounds.bottom)
+            assertTrue(number.getUnclippedBoundsInRoot().right <= bounds.left)
+        }
+        action.performClick()
+        rule.runOnIdle { assertTrue(clicked) }
+    }
+
     @Test fun songCreditsStayOnOneTightLine() {
         val base = SandboxRepository().library.value.tracks.first()
         val short = base.copy(id = "1", artist = "阿木", album = "不染", albumId = "a")

@@ -69,6 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.network.AdminApiHelper
@@ -366,7 +367,7 @@ internal fun PlaylistsCatalogScreenV2(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .size(DesignTokens.Layout.chipHeightDp)
                             .clip(CircleShape)
                             .semantics { contentDescription = createPlaylistTitle(library.playlistSources) }
                             .clickable { onOpenCreatePlaylist(createSourceFor(sourceFilter, library.playlistSources)) },
@@ -380,7 +381,7 @@ internal fun PlaylistsCatalogScreenV2(
                     }
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .size(DesignTokens.Layout.chipHeightDp)
                             .clip(CircleShape)
                             .semantics { contentDescription = "更多歌单操作" }
                             .clickable { toolsOpen = true },
@@ -432,14 +433,14 @@ internal fun PlaylistsCatalogScreenV2(
         if (waiting) {
             if (readError == null) item { LoadingState("正在加载歌单…") }
         } else if (sourceFiltered.isEmpty()) {
-            item(key = "pls_empty") {
+            if (readError == null && (sourceFilter != "all" || library.unavailablePlaylists.isEmpty())) item(key = "pls_empty") {
                 Text(
                     text = when (sourceFilter) {
                         "local" -> "还没有本地歌单。"
-                        "all" -> "还没有歌单。"
+                        "all" -> "还没有歌单，点上方的「＋」新建。"
                         else -> "这个曲库还没有歌单。"
                     },
-                    color = palette.ink3,
+                    color = palette.ink2,
                     fontSize = DesignTokens.TypeSize.body,
                 )
             }
@@ -1539,6 +1540,34 @@ internal enum class CatalogKind(val title: String, val unit: String) {
     Tracks("歌曲", "首歌"),
 }
 
+/** 曲目数会晚到，按网页给六位首数预留 6.5 个字宽。过窄时整项换行。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CatalogHeading(kind: CatalogKind, count: Int?, narrow: Boolean, drawing: Boolean, random: (() -> Unit)?) {
+    val palette = LocalPalette.current
+    val tracks = kind == CatalogKind.Tracks
+    val font = DesignTokens.TypeSize.folderNote
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.Layout.folderChipPadDp, bottom = DesignTokens.Layout.spaceXlDp),
+        horizontalArrangement = Arrangement.spacedBy(if (tracks && narrow) DesignTokens.Layout.spaceMdDp else DesignTokens.Layout.space3xlDp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "全部${kind.title}", color = palette.inkBright,
+            fontSize = DesignTokens.TypeSize.catalogHeading, lineHeight = DesignTokens.TypeSize.catalogHeadingLineHeight,
+            fontWeight = FontWeight(520),
+        )
+        if (tracks || count != null) Text(
+            text = count?.let { "${grouped(it)} ${kind.unit}" }.orEmpty(), color = palette.ink2, fontSize = font,
+            modifier = if (tracks) Modifier.width(with(LocalDensity.current) { font.toDp() * 6.5f }) else Modifier,
+        )
+        if (random != null) PwaButton(
+            text = if (drawing) "取歌中" else "随机播放", icon = TfIcon.Play, enabled = !drawing,
+            small = narrow, minHeight = DesignTokens.Layout.chipHeightDp, onClick = random,
+        )
+    }
+}
+
 private const val CATALOG_PAGE = 50
 private const val GRID_PAGE = 24
 
@@ -1710,41 +1739,16 @@ internal fun LibraryCatalogScreen(
                 }
             }
             item(key = "cat_head") {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = DesignTokens.Layout.folderChipPadDp, bottom = DesignTokens.Layout.spaceXlDp),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "全部$title",
-                        color = palette.inkBright,
-                        fontSize = DesignTokens.TypeSize.catalogHeading,
-                        lineHeight = DesignTokens.TypeSize.catalogHeadingLineHeight,
-                        fontWeight = FontWeight(520),
-                    )
-                    val count = when (kind) {
-                        CatalogKind.Artists, CatalogKind.Albums -> grid?.total
-                        CatalogKind.Tracks -> if (songs.loaded) songs.total else total ?: library.trackCount ?: library.tracks.size
-                    }
-                    if (count != null) Text(
-                        text = "${grouped(count)} ${kind.unit}",
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.folderNote,
-                    )
-                    if (isTracks && songs.items.isNotEmpty()) PwaButton(
-                        text = if (drawing) "取歌中" else "随机播放",
-                        icon = TfIcon.Play,
-                        enabled = !drawing,
-                        onClick = {
-                            scope.launch {
-                                drawing = true
-                                try { playLibraryRandom(context, app, live, library, onPlayQueue) } finally { drawing = false }
-                            }
-                        },
-                    )
+                val count = when (kind) {
+                    CatalogKind.Artists, CatalogKind.Albums -> grid?.total
+                    CatalogKind.Tracks -> if (songs.loaded) songs.total else total ?: library.trackCount ?: library.tracks.size
                 }
+                CatalogHeading(kind, count, narrow, drawing, random = if (isTracks && songs.items.isNotEmpty()) ({
+                    scope.launch {
+                        drawing = true
+                        try { playLibraryRandom(context, app, live, library, onPlayQueue) } finally { drawing = false }
+                    }
+                }) else null)
             }
             item(key = "cat_bar") {
                 Column(modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.space3xlDp)) {
@@ -2616,11 +2620,11 @@ internal fun FavoritesDetailScreen(
                 modifier = Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp))
         }
         if (tracks.isEmpty() && busy) item { LoadingState("正在读取收藏…") }
-        if (tracks.isEmpty() && !busy && status == null) {
+        if (tracks.isEmpty() && !busy && status == null && page.unavailable.isEmpty() && page.total == 0) {
             item(key = "fav_empty") {
                 Text(
-                    text = "还没有收藏。",
-                    color = palette.ink3,
+                    text = if (source.isEmpty()) "在曲库里点歌曲旁的红心，就能在这里找到它。" else "这个曲库还没有收藏。",
+                    color = palette.ink2,
                     fontSize = DesignTokens.TypeSize.body,
                     modifier = Modifier.padding(vertical = DesignTokens.Layout.controlSecondaryIconDp),
                 )
@@ -3241,8 +3245,8 @@ internal fun ArtistDetailScreen(
         } else if (filteredTracks.isEmpty()) {
             item(key = "art_no_match") {
                 Text(
-                    text = "没有找到。",
-                    color = palette.ink3,
+                    text = "没找到，换个歌名或专辑名试试。",
+                    color = palette.ink2,
                     fontSize = DesignTokens.TypeSize.body,
                     modifier = Modifier.padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.gutterDp),
                 )
