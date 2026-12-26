@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -64,7 +65,7 @@ class StagePanelTest {
             CompositionLocalProvider(LocalCarFrame provides car, LocalGlassEffects provides false) {
                 CarScaled {
                     Box(Modifier.size(car.width, car.height).carLayer { closed = true }) {
-                        StagePanel(style.value, { style.value = it }, { closed = true })
+                        StagePanel(style.value, { style.value = style.value.choose(it) }, { closed = true })
                     }
                 }
             }
@@ -144,6 +145,154 @@ class StagePanelTest {
         }
     }
 
+    @Test fun downFromCloseKeepsCurrentStyleForEveryGroup() {
+        val host = StageHost()
+        val style = mutableStateOf(StageStyle())
+        lateinit var focus: FocusManager
+        lateinit var input: androidx.compose.ui.input.InputModeManager
+        lateinit var view: View
+        host.show {
+            focus = LocalFocusManager.current
+            input = LocalInputModeManager.current
+            view = LocalView.current
+            CompositionLocalProvider(LocalCarFrame provides null, LocalGlassEffects provides false) {
+                CarScaled {
+                    Box(Modifier.size(960.dp, 540.dp)) {
+                        StagePanel(style.value, { choice ->
+                            val next = style.value.choose(choice)
+                            if (next != style.value) style.value = next
+                        }, {})
+                    }
+                }
+            }
+        }
+        fun settle() = host.advance()
+        fun move(direction: FocusDirection) {
+            assertTrue("focus stalled at " + style.value + " going " + direction, focus.moveFocus(direction))
+            settle()
+        }
+        fun labelOf(node: SemanticsNode): String? =
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
+                ?: node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text
+        fun labelUnder(node: SemanticsNode): String? = labelOf(node) ?: node.children.firstNotNullOfOrNull(::labelUnder)
+        fun click(label: String) {
+            val root = view as ViewRootForTest
+            root.measureAndLayoutForTest()
+            fun action(node: SemanticsNode): (() -> Boolean)? {
+                val click = node.config.getOrNull(SemanticsActions.OnClick)?.action
+                if (click != null && labelUnder(node) == label) return click
+                return node.children.firstNotNullOfOrNull(::action)
+            }
+            val click = checkNotNull(action(root.semanticsOwner.unmergedRootSemanticsNode)) { label }
+            assertTrue(label, click())
+            settle()
+        }
+        try {
+            settle()
+            input.requestInputMode(InputMode.Keyboard)
+            settle()
+            move(FocusDirection.Up)
+            repeat(StageGroup.entries.size) { move(FocusDirection.Right) }
+            for ((index, group) in StageGroup.entries.withIndex()) {
+                click(group.title)
+                val before = style.value
+                move(FocusDirection.Down)
+                assertEquals("从关闭向下不应改变 ${group.title} 的选择", before, style.value)
+                move(FocusDirection.Up)
+                repeat(StageGroup.entries.lastIndex - index + 1) { move(FocusDirection.Right) }
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test fun rapidChoicesBeforeRecompositionStayInSyncWithFocus() {
+        val host = StageHost()
+        val style = mutableStateOf(StageStyle())
+        lateinit var focus: FocusManager
+        lateinit var input: androidx.compose.ui.input.InputModeManager
+        lateinit var view: View
+        host.show {
+            focus = LocalFocusManager.current
+            input = LocalInputModeManager.current
+            view = LocalView.current
+            CompositionLocalProvider(LocalCarFrame provides null, LocalGlassEffects provides false) {
+                CarScaled {
+                    Box(Modifier.size(960.dp, 540.dp)) {
+                        StagePanel(style.value, { choice ->
+                            val next = style.value.choose(choice)
+                            if (next != style.value) style.value = next
+                        }, {})
+                    }
+                }
+            }
+        }
+        fun settle() = host.advance()
+        try {
+            settle()
+            input.requestInputMode(InputMode.Keyboard)
+            settle()
+            assertTrue(focus.moveFocus(FocusDirection.Right))
+            assertTrue(focus.moveFocus(FocusDirection.Left))
+            settle()
+            assertEquals(StageScene.Aurora, style.value.scene)
+            val root = view as ViewRootForTest
+            root.measureAndLayoutForTest()
+            fun labelOf(node: SemanticsNode): String? =
+                node.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
+                    ?: node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text
+            fun labelUnder(node: SemanticsNode): String? = labelOf(node) ?: node.children.firstNotNullOfOrNull(::labelUnder)
+            fun focusedLabel(node: SemanticsNode): String? {
+                if (node.config.getOrNull(SemanticsProperties.Focused) == true) labelUnder(node)?.let { return it }
+                return node.children.firstNotNullOfOrNull(::focusedLabel)
+            }
+            assertEquals(StageScene.Aurora.label, focusedLabel(root.semanticsOwner.unmergedRootSemanticsNode))
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test fun calmStageExplainsMotionWithoutBlockingCoverOrLyrics() {
+        Motion.reset()
+        try {
+            repeat(240) { Motion.frame(40_000_000L) }
+            assertTrue(Motion.calm.value)
+            val host = StageHost()
+            host.show {
+                Box(Modifier.fillMaxSize()) {
+                    StageDialog(StageStyle(), animate = false, select = {}, close = {})
+                }
+            }
+            try {
+                host.advance()
+                val dialogWindow = checkNotNull(ShadowDialog.getLatestDialog()?.window) { "StageDialog 窗口应存在" }
+                fun findComposeRoot(view: View): ViewRootForTest? {
+                    if (view is ViewRootForTest) return view
+                    if (view is ViewGroup) for (i in 0 until view.childCount) findComposeRoot(view.getChildAt(i))?.let { return it }
+                    return null
+                }
+                val root = checkNotNull(findComposeRoot(dialogWindow.decorView)) { "未找到 StageDialog 根视图" }
+                root.measureAndLayoutForTest()
+                val boxes = mutableListOf<androidx.compose.ui.geometry.Rect>()
+                val labels = mutableListOf<String>()
+                fun collect(node: SemanticsNode) {
+                    val texts = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+                    if (texts.isNotEmpty() && !node.boundsInRoot.isEmpty) boxes += node.boundsInRoot
+                    labels += texts
+                    node.children.forEach(::collect)
+                }
+                collect(root.semanticsOwner.unmergedRootSemanticsNode)
+                assertTrue("降动效时应说明有的样式不会动", "这台电视已简化动效，有些样式不会动" in labels)
+                val bottom = boxes.maxOf { it.bottom }
+                assertTrue("降动效说明也不能让面板挡住封面和歌词（bottom=$bottom）", bottom <= 120f)
+            } finally {
+                host.close()
+            }
+        } finally {
+            Motion.reset()
+        }
+    }
+
     private fun navigate(car: CarFrame?) {
         val host = StageHost()
         val style = mutableStateOf(StageStyle())
@@ -155,7 +304,7 @@ class StagePanelTest {
             CompositionLocalProvider(LocalCarFrame provides car, LocalGlassEffects provides false) {
                 CarScaled {
                     Box(Modifier.size(car?.width ?: 960.dp, car?.height ?: 540.dp)) {
-                        StagePanel(style.value, { style.value = it }, {})
+                        StagePanel(style.value, { style.value = style.value.choose(it) }, {})
                     }
                 }
             }
