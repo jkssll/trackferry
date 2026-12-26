@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
                     page == Page.Library -> nas?.let { current ->
                         TvLibraryScreen(current, browse, ::startNas, player,
                             { page = Page.Player },
-                            { page = Page.Connection }, ::revoked, follow = { picking = true })
+                            { page = Page.Connection }, { refused(current) }, follow = { picking = true })
                     }
                     page == Page.Follow -> {
                         val current = nas
@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
             } }
             LaunchedEffect(nas) {
                 val current = nas ?: return@LaunchedEffect
-                repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { MvIndex.refresh(current); delay(5 * 60_000L) } }
+                repeatOnLifecycle(Lifecycle.State.STARTED) { MvIndex.follow(current) }
             }
             LaunchedEffect(Unit) { NasPlayback.revoked.collect { if (it) { revoked(); NasPlayback.revoked.value = false } } }
             LaunchedEffect(Unit) {
@@ -313,7 +313,9 @@ class MainActivity : ComponentActivity() {
         parted = null
         val current = NasConnection(link)
         nas = current
+        val same = NasPlayback.connection?.pairing == current.pairing
         NasPlayback.connection = current
+        if (!same) CarPicks.reset()
         page = Page.Library
         catchUp(current)
     }
@@ -344,6 +346,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 页面收到 401。车机可能连着别人的 Wi-Fi，答话的不一定是家里那台，先核对，确实撤销了才解除。 */
+    internal fun refused(from: NasConnection) { if (CarMode.on.value) CarKeeper.rejected(from) else revoked() }
+
     /** 服务器那边撤销了配对：特意存的歌留着，配对页上说清楚。 */
     private fun revoked() {
         val from = saved?.server
@@ -362,11 +367,16 @@ class MainActivity : ComponentActivity() {
             NasPlayback.connection = null
             CarStore.stopAhead?.invoke()
             lifecycleScope.launch {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    CarStore.open(applicationContext, previous)
-                    if (deleteKept && previous != null) CarStore.deleteKept(CarLibrary.owner(previous), null)
-                    if (NasPlayback.connection == null) CarStore.wipe()
-                    CarKeeper.changed()
+                try {
+                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                        CarStore.open(applicationContext, previous)
+                        if (deleteKept && previous != null) CarStore.deleteKept(CarLibrary.owner(previous), null)
+                        if (NasPlayback.connection == null) CarStore.wipe()
+                        CarKeeper.changed()
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    if (deleteKept) Toast.makeText(applicationContext, "已断开，但车里的歌没删成。之后可以到「设置 → 车机模式」里删", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -374,6 +384,7 @@ class MainActivity : ComponentActivity() {
         nas = null
         browse = TvBrowseState()
         NasPlayback.connection = null
+        CarPicks.reset()
         page = Page.Setup
     }
 
