@@ -2441,8 +2441,8 @@ private fun OverWaveCanvas(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
-    val infinite = rememberInfiniteTransition(label = "OverWave")
-    val phase by infinite.animateFloat(
+    val infinite = if (LocalTabActive.current) rememberInfiniteTransition(label = "OverWave") else null
+    val phase = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
@@ -2454,6 +2454,7 @@ private fun OverWaveCanvas(
     val backIdx = 42
 
     Canvas(modifier = modifier) {
+        val angle = phase?.value ?: 0f
         val step = size.width / barCount
         val barW = (step * 0.54f).coerceAtLeast(2f)
         val midY = size.height * 0.5f
@@ -2466,7 +2467,7 @@ private fun OverWaveCanvas(
         }
 
         for (i in 0 until barCount) {
-            val breath = 0.92f + 0.08f * sin(phase + i * 0.35f)
+            val breath = 0.92f + 0.08f * sin(angle + i * 0.35f)
             val (hFrac, color) = when {
                 i < cutIdx -> loud(i, 1f) * breath to palette.stone
                 i < backIdx -> 0.08f to palette.ink3.copy(alpha = 0.4f)

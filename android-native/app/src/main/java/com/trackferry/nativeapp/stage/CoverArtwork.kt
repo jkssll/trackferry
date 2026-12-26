@@ -202,8 +202,9 @@ fun ReflectedPlayerCover(
         )
     } else null
     // 外层仅持 Any?，彻底隔离 RuntimeShader/RenderEffect 引用，避免 Android 9 ART 类验证异常
-    val reflectionShaderHolder: Any? = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    // 省电档同旧系统走渐隐遮罩，布局或播放状态更新时也不重建着色器效果。
+    val reflectionShaderHolder: Any? = remember(animateReflection) {
+        if (animateReflection && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Api33ReflectionShader.create()
         } else null
     }

@@ -3,10 +3,10 @@ package com.trackferry.nativeapp.ui
 import android.animation.ValueAnimator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
@@ -303,6 +303,32 @@ class PhoneLayoutFixesTest {
         }
         rule.onNodeWithText("取消全选").performTouchInput { click() }
         rule.runOnIdle { assertEquals(0, selection.count) }
+    }
+
+    @Test fun retainedPartnersPageStopsMovingAndResumesWhenVisible() {
+        rule.mainClock.autoAdvance = false
+        val active = mutableStateOf(true)
+        val funding = sandboxFundingData()
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            TrackFerryTheme(ThemePreset.Mist) {
+                CompositionLocalProvider(LocalTabActive provides active.value) {
+                    PartnersFullScreen(funding, onBack = {})
+                }
+            }
+        }
+        fun frame(): android.graphics.Bitmap {
+            rule.mainClock.advanceTimeBy(500)
+            val b = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(android.graphics.Canvas(b)) }
+            return b
+        }
+        assertTrue(!frame().sameAs(frame()))
+        active.value = false
+        assertTrue(frame().sameAs(frame()))
+        active.value = true
+        assertTrue(!frame().sameAs(frame()))
     }
 
     @Test fun songCreditsStayOnOneTightLine() {
