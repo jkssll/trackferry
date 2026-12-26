@@ -32,8 +32,11 @@ internal object CarMode {
     private val active = MutableStateFlow(false)
     private val chosen = MutableStateFlow(CarSize.Auto)
     private val shown = MutableStateFlow(false)
+    private val room = MutableStateFlow(CarKeep.Off)
     val on: StateFlow<Boolean> = active
     val size: StateFlow<CarSize> = chosen
+    /** 歌曲最多在本机存多少，见 CarStore.kt。关着车机模式时不看它。 */
+    val keep: StateFlow<CarKeep> = room
     /** 设置里有没有「车机模式」这一项。 */
     val offered: StateFlow<Boolean> = shown
     /** 刚在设置里开关过：整页会重新排，回来还停在这一项。 */
@@ -47,12 +50,26 @@ internal object CarMode {
         active.value = if (kept.contains("on")) kept.getBoolean("on", false) else carByDefault(television, touchscreen(context))
         chosen.value = CarSize.entries.firstOrNull { it.key == kept.getString("size", null) } ?: CarSize.Auto
         shown.value = shown.value || carOffered(television, active.value)
+        if (active.value) loadKeep(context)
+    }
+
+    /** 第一次按剩余空间定，之后就按那次的来。 */
+    private fun loadKeep(context: Context) {
+        val kept = store(context).getString("keep", null)
+        room.value = CarKeep.entries.firstOrNull { it.key == kept }
+            ?: keepByDefault(context.noBackupFilesDir.usableSpace).also { store(context).edit().putString("keep", it.key).apply() }
+    }
+
+    fun choose(context: Context, keep: CarKeep) {
+        store(context).edit().putString("keep", keep.key).apply()
+        room.value = keep
     }
 
     fun choose(context: Context, on: Boolean) {
         returning = active.value != on
         store(context).edit().putBoolean("on", on).apply()
         shown.value = true
+        if (on) loadKeep(context)
         active.value = on
     }
 

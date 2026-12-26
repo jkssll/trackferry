@@ -508,6 +508,7 @@ private fun Modifier.inputLine(focused: Boolean): Modifier = drawBehind {
 
 internal fun Throwable.tvMessage(fallback: String): String = when (this) {
     is TvHttpError -> message ?: fallback
+    is java.io.IOException if CarMode.on.value && CarNet.offline.value -> "现在没网，连上后再试"
     is javax.net.ssl.SSLException -> "证书或服务器身份对不上"
     is java.net.UnknownHostException -> "找不到这个域名"
     is java.net.SocketTimeoutException -> "等了很久没有回应"

@@ -627,7 +627,7 @@ internal class NasConnection(val link: TvLink) {
         }
     }
     fun lyrics(id: Long): TrackLyrics {
-        val response = get("lyrics/$id")
+        val response = if (CarMode.on.value) CarStore.lyrics(id) { get("lyrics/$id") } else get("lyrics/$id")
         return TrackLyrics(readLyrics(response.optString("lyrics")), response.optLong("offset_ms"))
     }
     /** 读取当前曲目的多条内置与在线歌词候选（支持自定义关键词重搜）。 */
@@ -725,7 +725,24 @@ internal class NasConnection(val link: TvLink) {
         val size = if (large) 600 else 160
         val url = link.server.address.newBuilder().addPathSegments("$API/cover").addPathSegment(id)
             .addQueryParameter("size", size.toString()).build()
+        if (CarMode.on.value) return carImage(url, "$id/$size", size, CarStore.artName(id, "", "", ""))
         return image(url, "$id/$size", size)
+    }
+    /** 车机没网时用本机存的封面。 */
+    private fun carImage(url: HttpUrl, key: String, size: Int, name: String): Bitmap? {
+        fun kept() = CarStore.picture(name, size)?.also { art.put(key, it) }
+        if (CarNet.offline.value) return art.get(key) ?: kept()
+        return try { image(url, key, size) } catch (e: IOException) { kept() ?: throw e }
+    }
+    /** 存歌时一起存的封面原图：先用它自己的，没有就按歌名找，和 rememberSongArt 同一个顺序。 */
+    fun carArt(song: NasTrack): ByteArray? {
+        fun bytes(url: HttpUrl) = http.newCall(Request.Builder().url(url).header("Authorization", "Bearer ${link.token}").build()).execute().use { r ->
+            r.takeIf { it.isSuccessful }?.peekBody(2L * 1024 * 1024 + 1)?.bytes()?.takeIf { it.size in 1..2 * 1024 * 1024 }
+        }
+        val base = { link.server.address.newBuilder().addPathSegments("$API/cover").addQueryParameter("size", "600") }
+        return (if (song.cover.matches(Regex("[A-Za-z0-9_:.-]{1,700}"))) bytes(base().addPathSegment(song.cover).build()) else null)
+            ?: if (song.title.isBlank() || song.artist.isBlank()) null else bytes(base().addPathSegment("find").addQueryParameter("title", song.title)
+                .addQueryParameter("artist", song.artist).apply { if (song.album.isNotBlank()) addQueryParameter("album", song.album) }.build())
     }
 
     /**
@@ -759,6 +776,7 @@ internal class NasConnection(val link: TvLink) {
             .addQueryParameter("title", title).addQueryParameter("artist", artist)
             .apply { if (album.isNotBlank()) addQueryParameter("album", album); if (quick) addQueryParameter("quick", "1") }
             .addQueryParameter("size", size.toString()).build()
+        if (CarMode.on.value && CarNet.offline.value) return carImage(url, key, size, CarStore.artName("", title, artist, album))
         return image(url, key, size).also {
             if (it != null) return@also
             // 记太多就把过期的丢掉，还多就全清，别让它一直涨
