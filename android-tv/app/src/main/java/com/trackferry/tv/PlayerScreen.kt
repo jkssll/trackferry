@@ -777,9 +777,12 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 }
             }
         }
-        if (stageOpen) StageDialog(style, animate, select = {
-            style = it
-            preferences.save(it)
+        if (stageOpen) StageDialog(style, animate, select = { choice ->
+            val next = style.choose(choice)
+            if (next != style) {
+                style = next
+                preferences.save(next)
+            }
         }) {
             stageOpen = false
             stageFocus.take()
@@ -1018,7 +1021,7 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
                     carry.animateTo(0f, spring(dampingRatio = .8f, stiffness = 150f))
                 }
                 val alignment = if (centered) Modifier.fillMaxWidth() else Modifier
-                val measure = if (centered && i == focus) Modifier.onSizeChanged { activeHeight = it.height } else Modifier
+                val measure = if (centered && i == focus.coerceAtLeast(0)) Modifier.onSizeChanged { activeHeight = it.height } else Modifier
                 Column(alignment.then(measure).graphicsLayer {
                     translationY = jump.px * carry.value
                     if (Build.VERSION.SDK_INT >= 31 && blur > .3f) renderEffect = BlurEffect(blur, blur, TileMode.Decal)
