@@ -505,7 +505,7 @@ internal fun TvFoldersScreen(
 
         val d = detail
         if (loading && d == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().aboveDock(LocalDock.current), contentAlignment = Alignment.Center) {
                 Text("正在读取文件夹…", color = Muted, fontSize = 16.sp)
             }
             return
@@ -537,11 +537,11 @@ internal fun TvFoldersScreen(
     var actingTrack by remember { mutableStateOf<NasTrack?>(null) }
     actingTrack?.let { t -> TvSongActions(nas, t, onDismiss = { actingTrack = null }, changed = changed) }
 
-            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().focusRestorer(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 22.dp),
+                modifier = Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(),
+                contentPadding = dockPadding(vertical = 4.dp, bottom = 22.dp),
             ) {
                 // Hero 纳入 LazyColumn 随内容向上滚出，首屏就能完整看到一整行子文件夹，不再被底部裁切。
                 item(key = "tv_folder_hero", contentType = "hero") {
@@ -597,6 +597,8 @@ internal fun TvFoldersScreen(
                                 if (claimed) base else base.focusRequester(heroFocus).also { claimed = true }
                             }
                             // 全部改为干净无底 SVG + 文字；「含子目录」用层叠目录图标 + 竖分隔线 + 青色调数字明确区分范围
+                            // 这一行是左右滚的，不能带上给胶囊让的高度
+                            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
                             Row(Modifier.hang().focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (d.remember && d.resumeIndex >= 0 && folder.totalTracks > 0) {
                                     TvButton("继续第 ${d.resumeIndex + 1} 首", heroBtnModifier(), glyph = TvGlyph.Play) {
@@ -634,6 +636,7 @@ internal fun TvFoldersScreen(
                                     }
                                 }
                                 TvBatchAction(nas, d.tracks, folder = folder, changed = changed)
+                            }
                             }
                         }
                     }

@@ -112,10 +112,10 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
             withFrameNanos {}
             runCatching { if (filled) first.requestFocus() else if (loaded != null) close.requestFocus() }
         }
-    Box(Modifier.fillMaxSize().background(DialogScrim).carLayer(onDismiss), contentAlignment = Alignment.Center) {
+    GlassScrim(onDismiss) {
         val shape = RoundedCornerShape(24.dp)
         Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(panelPart(.62f))
-            .glass(shape, GlassStyle.Dense).carPanel()
+            .glass(shape).carPanel()
             .padding(horizontal = 28.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 StageIcon(TvGlyph.Speaker, Modifier.size(30.dp), Ink)

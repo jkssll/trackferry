@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -180,6 +181,7 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
     val rich = remember(tone) { enrichStageTone(tone) }
     val calm by Motion.calm.collectAsState()
     val washState = animateColorAsState(rich, if (calm) androidx.compose.animation.core.snap() else tween(520), label = "stage tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
 
     val driftState = remember { mutableFloatStateOf(0f) }
     val pulseState = remember { mutableFloatStateOf(0f) }

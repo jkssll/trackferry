@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,10 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -146,7 +143,7 @@ private val Rise = CubicBezierEasing(.3f, .1f, .5f, 1f)
 /**
  * 封面那一列里浮起的气泡：同时最多三条，上一条升过自己一个身位下一条才冒出来，不会叠在一起；
  * 越长浮得越慢，到顶淡掉。
- * 深色毛玻璃似的底、暖白字，压在封面上也读得清；只看不按，不抢遥控器的焦点。
+ * 底和弹窗、胶囊同一种玻璃，压在封面上也读得清；只看不按，不抢遥控器的焦点。
  */
 @Composable
 internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
@@ -195,14 +192,12 @@ internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
 @Composable
 private fun Bubble(c: TvComment, modifier: Modifier) {
     val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 7.dp)
-    Column(modifier.clip(shape)
-        .background(Brush.linearGradient(listOf(Color.White.copy(alpha = .12f), Color.White.copy(alpha = .03f))))
-        .background(Color(0xA80A1216))
+    Column(modifier.glass(shape, Glass.Thin)
         .padding(horizontal = 16.dp, vertical = 11.dp)) {
         Text(c.text, color = Ink.copy(alpha = .93f), fontSize = 17.sp, lineHeight = 26.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
             FitText(c.user, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .55f), fontSize = 12.sp)
-            Text("♥\uFE0E ${likes(c.likes)}", color = Color(0xFFF28B95).copy(alpha = .85f), fontSize = 12.sp)
+            Text("♥\uFE0E ${likes(c.likes)}", color = Color(0xFFF28B95), fontSize = 12.sp)
         }
     }
 }

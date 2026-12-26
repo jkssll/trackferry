@@ -765,19 +765,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 }
             }
         }
-        if (notice.isNotBlank() || playback.failed || waiting) {
-            val toastShape = RoundedCornerShape(12.dp)
-            Text(
-                notice.ifBlank { status },
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 14.dp)
-                    .glass(toastShape, GlassStyle.Dense)
-                    .padding(horizontal = 16.dp, vertical = 7.dp),
-                color = Ink,
-                fontSize = 13.5.sp,
-            )
-        }
+        GlassTip(if (notice.isNotBlank() || playback.failed || waiting) notice.ifBlank { status } else "", Modifier.align(Alignment.TopCenter).padding(top = 14.dp))
     }
 }
 

@@ -351,10 +351,10 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
             }
             // 从最上面一排往上，不管在左列还是右列都回到音源那一行
             else -> Box(Modifier.focusRequester(listFocus).focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Up) scopeFocus.requestFocus() } }.focusGroup()) {
-            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
             val hint = handText("点开看歌曲与下载 · 菜单键快捷播放或全部转存", "点开看歌曲与下载 · 长按快捷播放或全部转存")
-            LazyVerticalGrid(GridCells.Fixed(if (LocalCarFrame.current?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRestorer(), state = grid,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+            LazyVerticalGrid(GridCells.Fixed(if (LocalCarFrame.current?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(), state = grid,
+                contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (shelves in listOf(state.artistsOnline, state.albumsOnline)) {
                     val shown = if (shelves.kind == "artist") singersOnline else albumsOnline
@@ -586,13 +586,13 @@ private fun TvOnlineShelfActions(
         var busy by remember { mutableStateOf(false) }
         var said by remember { mutableStateOf("") }
         LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
-        Box(Modifier.fillMaxSize().background(DialogScrim).carLayer(onDismiss), contentAlignment = Alignment.Center) {
+        GlassScrim(onDismiss) {
             val shape = RoundedCornerShape(24.dp)
             Column(
                 Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth(panelPart(.50f))
-                    .glass(shape, GlassStyle.Dense).carPanel()
+                    .glass(shape).carPanel()
                     .padding(horizontal = 26.dp, vertical = 22.dp).carScroll(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
