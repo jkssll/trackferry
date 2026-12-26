@@ -21,6 +21,7 @@ internal interface StageChoice {
 }
 
 internal data class StageStyle(
+    val scene: StageScene = StageScene.Aurora,
     val cover: StageCover = StageCover.Original,
     val wave: StageWave = StageWave.Ridge,
 )
@@ -106,16 +107,15 @@ internal class StageMotion {
 }
 
 @Composable
-internal fun rememberStageMotion(enabled: Boolean, playing: Boolean, monitor: Boolean = false): StageMotion {
+internal fun rememberStageMotion(enabled: Boolean, playing: Boolean): StageMotion {
     val motion = remember(enabled) { StageMotion() }
-    LaunchedEffect(enabled, playing, monitor, motion) {
+    LaunchedEffect(enabled, playing, motion) {
         if (!enabled || (!playing && motion.time == 0f)) return@LaunchedEffect
         val raw = FloatArray(Spectrum.BANDS)
         var last = withFrameNanos { it }
         val start = last
         // 暂停后让最长的涟漪走完，随后不再申请帧。
         while (playing || last - start < 2_650_000_000L) withFrameNanos { now ->
-            if (monitor) Motion.frame(now - last)
             val dt = minOf(now - last, 80_000_000L) / 1e9f
             last = now
             motion.advance(if (playing && Spectrum.now(raw)) raw else null, playing, dt)

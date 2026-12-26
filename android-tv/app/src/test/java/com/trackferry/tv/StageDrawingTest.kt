@@ -65,6 +65,10 @@ class StageDrawingTest {
         }
     }
 
+    @Test fun scenes() = drawEach(StageScene.entries) { style, modifier ->
+        PlayerScene(style, null, Teal, playing = false, modifier)
+    }
+
     @Test fun waves() = drawEach(StageWave.entries) { style, modifier ->
         PlayerWave(modifier, style, playing = true, animate = true, Teal, stage, Accent)
     }

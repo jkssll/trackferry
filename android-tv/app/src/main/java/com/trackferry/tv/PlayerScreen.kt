@@ -549,7 +549,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val hasWave = hasCover && !low && panel != PlayerPanel.Queue
         val motion = rememberStageMotion(animate && ((hasCover && style.cover != StageCover.Original) ||
             (hasWave && style.wave.usesBands)), playback.playing)
-        AmbientStage(bitmap, tone, playback.playing && animate, focus = Offset(.25f, .46f))
+        PlayerScene(style.scene, bitmap, tone, playback.playing && animate)
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
