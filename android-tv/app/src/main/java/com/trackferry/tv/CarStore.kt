@@ -134,7 +134,7 @@ internal object CarStore {
     private var extras = 0L
     private var dirty = false
     private val artwork = HashMap<String, String>()
-    private val names = ConcurrentHashMap<Long, NasTrack>()
+    private val names = ConcurrentHashMap<String, NasTrack>()
     /** 正在放的地址用的是哪一份。中途断流重开也还是它。 */
     private val pins = ConcurrentHashMap<String, Int>()
     private val doomed: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -171,6 +171,19 @@ internal object CarStore {
             cache = made
             for (key in made.keys) look(key)
             more?.listFiles()?.forEach { if (it.extension == "art" || it.extension == "lrc") extraSizes[it.name] = it.length() }
+            // 旧版封面只有内容名，没有服务器前缀。按引用它的旧音频认回一次。
+            if (extraSizes.keys.any { it.endsWith(".art") && '-' !in it }) {
+                for (copy in copies.values) {
+                    val old = artName(copy.song) + ".art"
+                    val size = extraSizes[old] ?: continue
+                    val file = more?.let { File(it, old) } ?: continue
+                    val renamed = File(file.parentFile, copy.key.substringBefore('/') + "-" + old)
+                    if (!renamed.exists() && file.renameTo(renamed)) {
+                        extraSizes.remove(old)
+                        extraSizes[renamed.name] = size
+                    }
+                }
+            }
             removeAll(made.keys.filter { made.getContentMetadata(it).get(REMOVE, 0L) != 0L })
             recount()
         } catch (_: Exception) {
@@ -220,7 +233,7 @@ internal object CarStore {
         if (track == null || kbps == null || bytes <= 0) { forget(key); return null }
         val meta = store.getContentMetadata(key)
         val total = meta.get(TOTAL, 0L)
-        val song = names[track]?.takeIf { key.startsWith("${owner()}/") } ?: orNull { JSONObject(meta.get(SONG, "")!!).song(track) } ?: NasTrack(track, "", "", "", "", 0)
+        val song = names[key.substringBeforeLast('/')] ?: orNull { JSONObject(meta.get(SONG, "")!!).song(track) } ?: NasTrack(track, "", "", "", "", 0)
         return CarCopy(key, track, kbps, bytes, total > 0 && store.isCached(key, 0, total), meta.get(USED, 0L), song).also {
             val old = copies.put(key, it)
             val id = key.substringBeforeLast('/')
@@ -230,7 +243,10 @@ internal object CarStore {
         }
     }
 
-    private fun CarCopy.files() = listOf("${key.substringBefore('/')}-${track}.lrc", "${artName(song)}.art")
+    private fun CarCopy.files(): List<String> {
+        val id = key.substringBefore('/')
+        return listOf("$id-$track.lrc", "$id-${artName(song)}.art")
+    }
 
     private fun recount() {
         keptExtras.clear()
@@ -259,8 +275,7 @@ internal object CarStore {
     }
 
     /** 主线程也能问，只看内存里的表。 */
-    fun stored(track: Long): Set<Int> {
-        val mine = owner()
+    fun stored(track: Long, mine: String = owner()): Set<Int> {
         return variants(track, mine).mapNotNullTo(HashSet()) { c -> c.kbps.takeIf { c.full && c.key !in doomed } }
     }
     /** 没网时这个条目放不放得出来。放到一半的只认原来那一份。 */
@@ -299,9 +314,8 @@ internal object CarStore {
         return true
     }
     /** 很短的歌可能已经写完了。由 IO 线程在核对前补齐歌名。 */
-    @Synchronized fun describe(song: NasTrack) {
-        if (song.title.isBlank() || names.put(song.id, song) == song) return
-        val mine = owner()
+    @Synchronized fun describe(song: NasTrack, mine: String = owner()) {
+        if (song.title.isBlank() || names.put("$mine/${song.id}", song) == song) return
         variants(song.id, mine).filter { it.full && it.song != song }
             .forEach { settle(it.key) }
     }
@@ -361,9 +375,9 @@ internal object CarStore {
     private fun available(dir: File) = freeSpace(dir) - spareSpace(dir.totalSpace) - writing.sumOf { it.remaining() }
     @Synchronized fun available() = root?.let(::available) ?: 0L
     @Synchronized fun busy(track: Long) = writing.any { it.track == track }
-    @Synchronized fun progress(track: Long, kbps: Int): Pair<Long, Long> {
-        val key = carKey(owner(), track, kbps)
-        val full = variants(track).firstOrNull { it.full && it.key !in doomed }
+    @Synchronized fun progress(track: Long, kbps: Int, mine: String): Pair<Long, Long> {
+        val key = carKey(mine, track, kbps)
+        val full = variants(track, mine).firstOrNull { it.full && it.key !in doomed }
         if (full != null) return full.bytes to full.bytes
         val partial = copies[key]?.bytes ?: 0L
         val active = writing.firstOrNull { it.key == key }
@@ -462,6 +476,7 @@ internal object CarStore {
         writing.toList().forEach { orNull { it.close() } }
         clear(null)
         if (!CarLibrary.hasSelections()) more?.deleteRecursively()
+        else more?.listFiles()?.filter { it.extension == "queue" && CarLibrary.kept(it.nameWithoutExtension).isEmpty() }?.forEach { it.delete() }
     }
 
     // ——— 取流 ———
@@ -669,7 +684,7 @@ internal object CarStore {
         val source = song.cover.ifBlank { "${song.title}\n${song.artist}\n${song.album}" }
         return artwork.getOrPut(source) { digest(source) }
     }
-    private fun artFile(name: String) = more?.let { File(it, "$name.art") }
+    private fun artFile(name: String, id: String = owner()) = more?.let { File(it, "$id-$name.art") }
     private fun lyricFile(owner: String, track: Long) = more?.let { File(it, "$owner-$track.lrc") }
 
     @Synchronized private fun File.keepBytes(data: ByteArray, since: Long) {
@@ -698,7 +713,7 @@ internal object CarStore {
         val mine = owner()
         if (nas !== NasPlayback.connection) return
         val song = variants(track, mine).firstOrNull { it.full }?.song ?: return
-        val art = artFile(artName(song)) ?: return
+        val art = artFile(artName(song), mine) ?: return
         val missed = try {
             if (!art.exists()) nas.carArt(song)?.let { art.keepBytes(it, since) }
             null

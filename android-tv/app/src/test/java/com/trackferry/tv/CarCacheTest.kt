@@ -561,4 +561,21 @@ class CarCacheTest {
             assertEquals(song.title, CarStore.songs.value.single().song.title)
         } finally { player.release() }
     }
+
+    @Test fun sameCoverIdOnAnotherServerCannotReadThePreviousArtwork() = runBlocking(Dispatchers.IO) {
+        val song = NasTrack(1, "歌", "歌手", "", "", 0, "album")
+        CarKeeper.select(app, song)
+        CarStore.describe(song)
+        CarStore.writer(1, 320)!!.cache()
+        CarStore.dress(NasPlayback.connection!!, 1)
+        CarNet.lost()
+        val other = NasConnection(link.copy(server = link.server.copy(pin = "b")), fake)
+        NasPlayback.connection = other
+        CarStore.open(app)
+        assertNull(other.artwork("album", true))
+        val original = NasConnection(link.copy(token = "renewed"), fake)
+        NasPlayback.connection = original
+        CarStore.open(app)
+        assertNotNull(original.artwork("album", true))
+    }
 }

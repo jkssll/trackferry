@@ -209,8 +209,8 @@ internal object CarKeeper {
 
         private fun actual(t: KeepTask): KeepTask {
             val id = t.song.id
-            val (bytes, total) = CarStore.progress(id, t.kbps)
-            if (CarStore.stored(id).isNotEmpty()) return if (t.phase == KeepPhase.Stored) t.copy(bytes = bytes, total = bytes)
+            val (bytes, total) = CarStore.progress(id, t.kbps, owner)
+            if (CarStore.stored(id, owner).isNotEmpty()) return if (t.phase == KeepPhase.Stored) t.copy(bytes = bytes, total = bytes)
                 else t.copy(phase = KeepPhase.Stored, attempts = 0, next = 0, reason = "", bytes = bytes, total = bytes)
             return t.copy(phase = if (t.failed) t.phase else KeepPhase.Pending, dressed = false,
                 bytes = bytes, total = total.takeIf { it > 0 } ?: t.total)
@@ -255,8 +255,8 @@ internal object CarKeeper {
                     runInterruptible {
                         if (!allowed()) throw CancellationException()
                         if (extra) CarStore.dress(nas, id)
-                        else if (CarStore.stored(id).isEmpty()) {
-                            CarStore.describe(t.song)
+                        else if (CarStore.stored(id, owner).isEmpty()) {
+                            CarStore.describe(t.song, owner)
                             val calls = Call.Factory { request ->
                                 if (!allowed() || !CarStore.kept(id)) throw IOException("任务已停止")
                                 nas.audio(request).also { transfer.call = it }
@@ -356,7 +356,7 @@ internal object CarKeeper {
         fun snapshot(status: KeepStatus, now: Long): KeepProgress {
             CarStore.flush()
             for ((id, transfer) in running) if (!transfer.extra) {
-                val (bytes, total) = CarStore.progress(id, transfer.task.kbps)
+                val (bytes, total) = CarStore.progress(id, transfer.task.kbps, owner)
                 tasks[id] = tasks.getValue(id).copy(bytes = bytes, total = total)
             }
             val bytes = tasks.values.sumOf { it.bytes }

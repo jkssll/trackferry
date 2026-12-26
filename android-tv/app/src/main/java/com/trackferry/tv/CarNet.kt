@@ -431,7 +431,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
             writer = fetch
             job = scope.launch(Dispatchers.IO) {
                 val failed = try {
-                    item.song()?.let(CarStore::describe)
+                    item.song()?.let { CarStore.describe(it, CarLibrary.owner(nas.link)) }
                     if (fetch != null) fetch.cache() else if (!CarStore.kept(id)) CarStore.check(id)
                     if (copy !in CarStore.stored(id)) throw IOException("这首还没存完")
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
