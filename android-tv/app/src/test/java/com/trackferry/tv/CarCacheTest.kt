@@ -663,15 +663,68 @@ class CarCacheTest {
         assertTrue(CarKeeper.usage(app).isEmpty())
     }
 
+    @Test fun failedReplacementKeepsThePlayableRateAcrossReopen() = runBlocking {
+        CarKeeper.select(app, NasTrack(1, "歌", "", "", "", 0))
+        CarStore.writer(1, 320)!!.cache()
+        CarMode.keepQuality(app, 192)
+        CarKeeper.rekeep(1)
+        CarStore.writer(1, 192)!!.cache()
+        val spec = DataSpec(mediaUri("1", "", ""))
+        assertEquals(192.toByte(), read(spec))
+        CarStore.spoil(spec.uri)
+        CarStore.release()
+        CarStore.open(app)
+        assertEquals(setOf(320), CarStore.stored(1))
+        assertFalse(CarStore.unplayable(1))
+        assertEquals(320.toByte(), read(spec))
+        CarStore.ended(spec.uri)
+        val monitor = launch(Dispatchers.IO) { CarKeeper.monitor(app) { _, _ -> } }
+        try {
+            val state = withTimeout(5000) { CarKeeper.state.first { it.total == 1 } }
+            assertEquals(KeepPhase.Failed, state.songs.getValue(1).phase)
+            assertTrue(state.songs.getValue(1).fallback)
+            assertEquals(1L, state.queue(KeepKey.song(1))!!.tracks.single().id)
+            CarKeeper.retry(1)
+            assertEquals(192.toByte(), read(spec))
+            assertEquals(listOf(320, 192), rates)
+        } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun rekeepIncludesUnfinishedAndUnplayableSelections() = runBlocking {
+        val song = NasTrack(1, "歌", "", "", "", 0)
+        CarKeeper.select(app, song)
+        CarKeeper.select(app, song.copy(id = 2))
+        part(320)
+        CarStore.writer(2, 320)!!.cache()
+        val spec = DataSpec(mediaUri("2", "", ""))
+        read(spec)
+        CarStore.spoil(spec.uri)
+        CarMode.keepQuality(app, 192)
+        CarKeeper.rekeep()
+        val tasks = CarLibrary.tasks(CarLibrary.owner(link))
+        assertEquals(listOf(192, 192), tasks.values.map { it.kbps })
+        assertTrue(tasks.values.all { it.phase == KeepPhase.Pending })
+        CarStore.writer(2, 192)!!.cache()
+        assertEquals(setOf(192), CarStore.stored(2))
+    }
+
     @Test fun qualityChangePrefersTheNewRateOnlyWhenReady() = runBlocking {
         CarKeeper.select(app, NasTrack(1, "歌", "", "", "", 0))
         CarStore.writer(1, 320)!!.cache()
         CarMode.keepQuality(app, 192)
         CarKeeper.rekeep(1)
+        CarStore.clear(null)
+        assertEquals(setOf(320), CarStore.stored(1))
         val first = DataSpec(mediaUri("1", "", ""))
         assertEquals(320.toByte(), read(first))
         CarStore.writer(1, 192)!!.cache()
+        assertEquals(100L, CarKeeper.usage(app).single().bytes)
+        CarStore.clear(1)
         assertEquals(320.toByte(), read(first.subrange(50)))
+        CarStore.ended(first.uri)
+        CarStore.tidy(null)
+        assertEquals(100L, CarStore.used.value)
+        assertEquals(setOf(192), CarStore.stored(1))
         assertEquals(192.toByte(), read(DataSpec(mediaUri("1", "", ""))))
         assertEquals(listOf(320, 192), rates)
     }

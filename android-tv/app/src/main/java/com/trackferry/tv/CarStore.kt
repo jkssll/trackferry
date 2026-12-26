@@ -263,8 +263,13 @@ internal object CarStore {
     private fun kept(key: String): Boolean {
         if (!CarLibrary.trusted) return true
         val rate = target(key) ?: return false
+        if (rate.exact) {
+            val wanted = key.substringBeforeLast('/') + "/" + rate.kbps
+            // 重存到可用的新副本前，旧的完整副本仍是离线退路。
+            return key == wanted || copies[key]?.full == true && copies[wanted]?.playable() != true
+        }
         if (copies[key]?.full == true) return true
-        return key.endsWith("/${rate.kbps}") && (rate.exact || byTrack[key.substringBeforeLast('/')].orEmpty().none { copies[it]?.full == true })
+        return key.endsWith("/${rate.kbps}") && byTrack[key.substringBeforeLast('/')].orEmpty().none { copies[it]?.full == true }
     }
 
     /** 副本本身也记下归属，损坏时不依赖任务库。已有标记只在勾选改变时改写。 */
@@ -339,8 +344,11 @@ internal object CarStore {
     @Synchronized fun flush() { if (dirty) publish() }
     private fun space() = (cache?.cacheSpace ?: 0L) + extras
 
-    fun unplayable(track: Long) = CarLibrary.unplayable(owner(), track)
-    private fun CarCopy.playable() = full && key !in doomed && !CarLibrary.unplayable(key.substringBefore('/'), track)
+    fun unplayable(track: Long): Boolean {
+        val all = variants(track)
+        return all.any { CarLibrary.unplayable(it.key) } && all.none { it.playable() }
+    }
+    private fun CarCopy.playable() = full && key !in doomed && !CarLibrary.unplayable(key)
 
     private fun publish() {
         dirty = false
@@ -397,12 +405,13 @@ internal object CarStore {
     @Synchronized fun spoil(uri: Uri): Boolean {
         val track = uri.getQueryParameter("track")?.toLongOrNull() ?: return false
         val key = carKey(owner(), track, pins.remove(uri.toString()) ?: return false)
-        if (copies[key] == null || !CarLibrary.trusted) return false
+        val copy = copies[key] ?: return false
+        if (!CarLibrary.trusted) return false
         if (kept(key)) {
-            CarLibrary.cannotPlay(key.substringBefore('/'), track)
-            publish()
+            CarLibrary.cannotPlay(key.substringBefore('/'), track, copy.kbps)
+            selectionChanged()
             CarKeeper.changed()
-            return false
+            return stored(track).isNotEmpty()
         }
         drop(key)
         return true
@@ -483,7 +492,7 @@ internal object CarStore {
     @Synchronized fun progress(track: Long, kbps: Int, mine: String): Pair<Long, Long> {
         val key = carKey(mine, track, kbps)
         val exact = CarLibrary.target(mine, track)?.exact == true
-        val full = variants(track, mine).firstOrNull { it.full && it.key !in doomed && (!exact || it.key == key) }
+        val full = variants(track, mine).firstOrNull { it.playable() && (!exact || it.key == key) }
         if (full != null) return full.bytes to full.bytes
         val partial = copies[key]?.bytes ?: 0L
         val active = writing.firstOrNull { it.key == key }
@@ -501,6 +510,8 @@ internal object CarStore {
         if (over() <= 0) return 0
         val locked = writing.mapTo(HashSet()) { it.track }
         locked.addAll(keep)
+        // 下载可能在下一次播放器轮询前就开始腾空间，已固定的旧音质也要保留。
+        for (uri in pins.keys) Uri.parse(uri).getQueryParameter("track")?.toLongOrNull()?.let(locked::add)
         key.substringAfter('/').substringBefore('/').toLongOrNull()?.let(locked::add)
         val room = makeRoom(copies.values.filterNot { kept(it.key) }, need,
             automatic + writing.filterNot { kept(it.key) }.sumOf { it.reserved }, limit, available(dir), 0, locked)

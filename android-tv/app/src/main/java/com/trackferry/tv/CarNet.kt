@@ -312,7 +312,7 @@ internal class CarDriver(private val player: ExoPlayer, private val scope: Corou
         val broken = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED || error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
         if (!changed && !broken || fixes++ >= 2) return
         scope.launch {
-            // 只有自动存的坏副本会重取。特意存的交给下一次 step 跳歌。
+            // 自动存的坏副本会重取。特意存的先换用可播副本，无可用副本再由 step 跳歌。
             val again = changed || withContext(Dispatchers.IO) { CarStore.spoil(address) }
             if (again && player.playerError === error) player.prepare()
         }

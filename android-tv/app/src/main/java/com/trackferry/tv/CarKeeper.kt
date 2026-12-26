@@ -233,7 +233,7 @@ internal object CarKeeper {
         synchronized(CarStore) {
             val owner = CarLibrary.owner(current().link)
             check(CarLibrary.trusted)
-            val ids = CarLibrary.kept(owner).filter { (track == null || it == track) && CarStore.stored(it, owner).isNotEmpty() }
+            val ids = CarLibrary.kept(owner).filter { track == null || it == track }
             CarLibrary.changeQuality(owner, ids, CarMode.keepKbps.value)
             CarStore.selectionChanged()
         }
@@ -280,9 +280,12 @@ internal object CarKeeper {
         private fun actual(t: KeepTask): KeepTask {
             val id = t.song.id
             val (bytes, total) = CarStore.progress(id, t.kbps, owner)
-            if (CarLibrary.unplayable(owner, id)) return t.copy(phase = KeepPhase.Failed, bytes = bytes, total = total)
             if (CarStore.satisfied(id, owner)) return if (t.phase == KeepPhase.Stored) t.copy(bytes = bytes, total = bytes)
                 else t.copy(phase = KeepPhase.Stored, attempts = 0, next = 0, reason = "", bytes = bytes, total = bytes, fallback = false)
+            if (CarLibrary.unplayable(carKey(owner, id, t.kbps)) || t.reason == CarLibrary.UNPLAYABLE) {
+                return t.copy(phase = KeepPhase.Failed, reason = CarLibrary.UNPLAYABLE, bytes = bytes, total = total,
+                    fallback = CarStore.stored(id, owner).isNotEmpty())
+            }
             return t.copy(phase = if (t.failed) t.phase else KeepPhase.Pending, dressed = false,
                 fallback = CarStore.stored(id, owner).isNotEmpty(), bytes = bytes, total = total.takeIf { it > 0 } ?: t.total)
         }
