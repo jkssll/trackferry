@@ -192,6 +192,7 @@ internal object CarKeeper {
         private val samples = ArrayDeque<Pair<Long, Long>>()
         @Volatile private var shortage = 0L
         private var offline = false
+        private var finished: KeepStatus? = null
         @Volatile private var metered = false
         private var network: Network? = null
         private val net = context.getSystemService(ConnectivityManager::class.java)
@@ -318,6 +319,7 @@ internal object CarKeeper {
         }
 
         fun step(scope: CoroutineScope): KeepStatus {
+            finished?.let { return it }
             collect()
             updateNetwork()
             pending = waiting.isNotEmpty() || extras.isNotEmpty() || running.isNotEmpty()
@@ -327,7 +329,7 @@ internal object CarKeeper {
                     tasks.isEmpty() -> KeepStatus.Idle
                     tasks.values.any { it.failed } -> KeepStatus.Failed
                     else -> KeepStatus.Complete
-                }
+                }.also { finished = it }
             }
             if (!allowed()) {
                 if (running.isNotEmpty()) stop()
@@ -407,7 +409,7 @@ internal object CarKeeper {
                     batch?.stop()
                     batch = if (nas == null) null else {
                         CarStore.open(context, nas.link)
-                        Batch(nas, version, context)
+                        if (CarLibrary.isOpen() && CarMode.on.value) Batch(nas, version, context) else null
                     }
                 }
                 if (batch == null) pending = false

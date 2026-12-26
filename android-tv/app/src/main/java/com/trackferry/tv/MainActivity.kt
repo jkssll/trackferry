@@ -275,7 +275,14 @@ class MainActivity : ComponentActivity() {
         val link = lifecycleScope.carRoute(previous) { cand ->
             withContext(Dispatchers.IO) { TvClient.probe(cand.address, previous.server.pin, cand.web) }
         }
-        if (early == null || NasPlayback.connection === early && link !== previous) useLink(link)
+        if (early == null) useLink(link)
+        else if (NasPlayback.connection === early && link !== previous && CarMode.on.value) {
+            // 用户可能已经打开播放页，探测完成只换线路。
+            val current = NasConnection(link)
+            NasPlayback.connection = current
+            NasPlayback.relocated.value = current
+            CarNet.knock()
+        }
     }
 
     private fun paired(new: TvLink) {

@@ -1,6 +1,9 @@
 package com.trackferry.tv
 
 import android.net.ConnectivityManager
+import android.os.Looper
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -201,5 +204,41 @@ class CarKeeperTest {
             assertTrue(counts.size in 1..3)
             assertSame(nas, NasPlayback.connection)
         } finally { monitor.cancelAndJoin() }
+    }
+
+    @Test fun realPlaybackServiceStartsKeeperAndFinishesInBackground() {
+        count = 8
+        CarKeeper.allowMetered(app, true)
+        CarKeeper.pause(app)
+        runBlocking { CarKeeper.select(app, list) }
+        NasPlayback.visible = true
+        val playback = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = Robolectric.buildService(CarKeepService::class.java).create()
+        fun pump(ready: () -> Boolean) {
+            for (i in 1..1000) {
+                shadowOf(Looper.getMainLooper()).idleFor(25, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (ready()) return
+                Thread.sleep(5)
+            }
+            fail("存歌没有到达预期状态，当前为 ${CarKeeper.state.value.status}")
+        }
+        try {
+            pump { CarKeeper.state.value.status == KeepStatus.Paused }
+            assertTrue(counts.isEmpty())
+            assertNull(shadowOf(app).nextStartedService)
+            CarKeeper.resume(app)
+            pump { shadowOf(app).peekNextStartedService() != null }
+            val intent = shadowOf(app).nextStartedService
+            assertEquals(CarKeepService::class.java.name, intent.component?.className)
+            service.get().onStartCommand(intent, 0, 1)
+            NasPlayback.visible = false
+            pump { CarKeeper.state.value.status == KeepStatus.Complete }
+            assertEquals(count, CarStore.tracks().size)
+            assertTrue(shadowOf(service.get()).isStoppedBySelf)
+        } finally {
+            NasPlayback.visible = false
+            service.destroy()
+            playback.destroy()
+        }
     }
 }

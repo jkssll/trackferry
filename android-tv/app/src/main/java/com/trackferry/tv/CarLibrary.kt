@@ -80,6 +80,8 @@ internal object CarLibrary {
         }
     }
 
+    @Synchronized fun isOpen() = database != null
+
     @Synchronized fun close() {
         database?.close()
         database = null
