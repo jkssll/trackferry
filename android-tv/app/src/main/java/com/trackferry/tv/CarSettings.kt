@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -143,9 +144,12 @@ private sealed interface SpaceAsk {
     data class Kept(val usage: KeepUsage, val here: Boolean, val words: String) : SpaceAsk
 }
 
-/** [arrive] 是从「去设置里清理」过来的：直接落在「占用和清理」上，落好了回 [arrived]。 */
+/** 打开设置时直接落在哪一行：从「存歌上车」返回，或从「去设置里清理」过来。 */
+internal enum class CarSpot { Keep, Space }
+
+/** [spot] 不是 null 时滚到那一行并放上焦点，落好了回 [landed]。[open] 打开「存歌上车」。 */
 @Composable
-internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boolean, arrive: Boolean, arrived: () -> Unit,
+internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boolean, spot: CarSpot?, landed: () -> Unit, open: () -> Unit,
                              option: @Composable (label: String, desc: String, chosen: Boolean, onClick: () -> Unit) -> Unit) {
     val context = LocalContext.current
     val size = rememberSize()
@@ -184,6 +188,10 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
         }
     }
 
+    val door = remember { intArrayOf(0) }
+    val entry = remember { FocusRequester() }
+    LaunchedEffect(spot) { if (spot == CarSpot.Keep) { scroll.land(entry, door); landed() } }
+    KeepEntry(short, Modifier.onPlaced { door[0] = it.positionInParent().y.roundToInt() }.focusRequester(entry), open)
     Column {
         GroupTitle("存歌音质", "改了只管以后勾的歌", short)
         keepRates.forEach { (rate, label, note) -> option(label, note, rate == kbps) { choose(rate) } }
@@ -191,7 +199,7 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
     Column {
         GroupTitle("用热点或在外网络存歌", "会用掉流量", short)
         option("每次问", "先问你一声，答应了才存", !metered) { CarKeeper.allowMetered(context, false) }
-        option("一直允许", "不再问，直接存", metered) { CarKeeper.allowMetered(context, true) }
+        option("一直允许", "不再问，直接存", metered) { KeepAlerts.answer(); CarKeeper.allowMetered(context, true) }
     }
     Column {
         GroupTitle("自动存听过的歌", "和特意存的分开算", short)
@@ -210,14 +218,10 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
 
     val top = remember { intArrayOf(0) }
     val row = remember { FocusRequester() }
-    LaunchedEffect(arrive, space != null || broken) {
-        if (!arrive || space == null && !broken) return@LaunchedEffect
-        snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE } // 排好版才知道在哪
-        withFrameNanos {}
-        row.take()
-        withFrameNanos {}
-        scroll.scrollTo(top[0])
-        arrived()
+    LaunchedEffect(spot, space != null || broken) {
+        if (spot != CarSpot.Space || space == null && !broken) return@LaunchedEffect
+        scroll.land(row, top)
+        landed()
     }
     Column(Modifier.onPlaced { top[0] = it.positionInParent().y.roundToInt() }) {
         val now = space
@@ -274,6 +278,22 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
     }
 }
 
+private suspend fun ScrollState.land(row: FocusRequester, top: IntArray) {
+    snapshotFlow { maxValue }.first { it != Int.MAX_VALUE } // 排好版才知道在哪
+    withFrameNanos {}
+    withFrameNanos {} // 左栏先拿一次焦点，等它拿完
+    row.take()
+    withFrameNanos {}
+    scrollTo(top[0])
+}
+
+/** 进「存歌上车」的那一行，小字是现在存得怎么样。进度每秒都变，单独一个函数，不连累整栏。 */
+@Composable
+private fun KeepEntry(short: Boolean, modifier: Modifier, open: () -> Unit) {
+    val (summary, notice) = rememberKeep()
+    SpaceRow("存歌上车", keepLine(summary, notice), null, short, modifier, alert = notice.alert, go = true, onClick = open)
+}
+
 @Composable
 private fun GroupTitle(title: String, note: String, short: Boolean) {
     Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
@@ -282,16 +302,17 @@ private fun GroupTitle(title: String, note: String, short: Boolean) {
     }
 }
 
-/** 一行占用。没东西可清时也能停焦点，按了没反应，免得删完焦点没处去。 */
+/** 一行占用。没东西可清时也能停焦点，按了没反应，免得删完焦点没处去。[go] 是点了去别的页，右边画箭头。 */
 @Composable
-private fun SpaceRow(title: String, note: String, action: String?, short: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    FerryTile(modifier.fillMaxWidth(), onClick = { if (action != null) onClick() }) {
+private fun SpaceRow(title: String, note: String, action: String?, short: Boolean, modifier: Modifier = Modifier, alert: Boolean = false, go: Boolean = false, onClick: () -> Unit) {
+    FerryTile(modifier.fillMaxWidth(), onClick = { if (action != null || go) onClick() }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (short) 8.dp else 13.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 FitText(title, color = Ink, fontSize = if (short) 16.sp else 19.sp, fontWeight = FontWeight.Medium)
-                FitText(note, color = Muted, fontSize = if (short) 12.sp else 14.sp)
+                FitText(note, color = if (alert) Accent else Muted, fontSize = if (short) 12.sp else 14.sp)
             }
+            if (go) StageIcon(TvGlyph.ChevronRight, Modifier.size(14.dp), Muted)
             if (action != null) Text(action, color = Accent, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }

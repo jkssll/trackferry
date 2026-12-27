@@ -122,12 +122,121 @@ internal fun keepNotice(s: KeepSummary, faults: KeepFaults, offline: Boolean, re
     }
 }
 
-/** 首页那一行。 */
+/** 「设置」里存歌上车那一行的小字。 */
 internal fun keepLine(s: KeepSummary, notice: KeepNotice): String = when (s.status) {
     KeepStatus.Idle, KeepStatus.Loading -> "趁有网把想听的歌存到车里，路上没网也能听"
     KeepStatus.Saving -> if (s.total > 0 && s.stored == s.total) notice.title else "正在存歌，${notice.title}"
     KeepStatus.Metered -> "存歌在等你确认网络"
     else -> notice.title
+}
+
+// ——— 首页的提醒 ———
+
+/** 要用户处理的一件事。[songs] 是牵涉到的歌，认是不是同一个问题就靠它；存储打不开时没有归属，也没有歌。 */
+internal data class KeepIssue(val owner: String, val kind: KeepStatus, val songs: Set<Long> = emptySet()) {
+    /** 首页胶囊上的字，越短越好。 */
+    val words get() = when (kind) {
+        KeepStatus.Metered -> "存歌待确认"
+        KeepStatus.NoSpace -> "空间不够"
+        KeepStatus.Failed -> "${songs.size} 首没存下"
+        else -> "存储打不开"
+    }
+}
+
+private fun KeepProgress.waiting() = songs.values.filter { it.phase == KeepPhase.Pending || it.phase == KeepPhase.Saving }.mapTo(HashSet()) { it.song.id }
+private fun KeepProgress.faulty() = songs.values.filter { faultOf(it) != null }.mapTo(HashSet()) { it.song.id }
+
+/** 平时、正在存、存好了都是 null。 */
+internal fun issueOf(now: KeepProgress): KeepIssue? = when (now.status) {
+    KeepStatus.StorageError -> KeepIssue("", now.status)
+    KeepStatus.Metered, KeepStatus.NoSpace -> KeepIssue(now.owner, now.status, now.waiting())
+    KeepStatus.Failed -> KeepIssue(now.owner, now.status, now.faulty())
+    else -> null
+}
+
+/** 用户看过的问题，按种类记着牵涉的歌。[broken] 是存储打不开，不分服务器。 */
+internal data class KeepSeen(val owner: String = "", val songs: Map<KeepStatus, Set<Long>> = emptyMap(), val broken: Boolean = false) {
+    fun covers(issue: KeepIssue): Boolean =
+        if (issue.kind == KeepStatus.StorageError) broken else owner == issue.owner && songs[issue.kind]?.containsAll(issue.songs) == true
+
+    fun plus(issue: KeepIssue): KeepSeen = when {
+        issue.kind == KeepStatus.StorageError -> copy(broken = true)
+        owner == issue.owner -> copy(songs = songs + (issue.kind to issue.songs))
+        else -> copy(owner = issue.owner, songs = mapOf(issue.kind to issue.songs))
+    }
+
+    /** 解决了的划掉，以后再犯算新的。断网又连上这种来回不算解决。 */
+    fun settle(now: KeepProgress): KeepSeen {
+        if (now.owner.isEmpty() || now.status == KeepStatus.Loading || now.status == KeepStatus.StorageError) return this
+        if (now.owner != owner) return copy(broken = false)
+        val left = songs.mapNotNull { (kind, old) ->
+            val still = if (old.isEmpty()) old else old intersect if (kind == KeepStatus.Failed) now.faulty() else now.waiting()
+            // 只是要查歌单更新时，等确认的本来就没有歌，留到用户答过再划掉
+            if (still.isEmpty() && old.isNotEmpty()) null else kind to still
+        }.toMap()
+        return copy(songs = left, broken = false)
+    }
+}
+
+/** 首页只提醒没看过的问题。看过「存歌上车」就记下，重开应用也不再提。 */
+internal object KeepAlerts {
+    private val kinds = listOf(KeepStatus.Metered, KeepStatus.NoSpace, KeepStatus.Failed)
+    private val open = MutableStateFlow<KeepIssue?>(null)
+    private val fresh = MutableStateFlow<KeepIssue?>(null)
+    /** 现在的问题，看没看过都算。 */
+    val issue: StateFlow<KeepIssue?> = open
+    /** 首页要提的。 */
+    val hint: StateFlow<KeepIssue?> = fresh
+    private var seen = KeepSeen()
+    private var answered = false
+
+    private fun store(context: Context) = context.getSharedPreferences("car", Context.MODE_PRIVATE)
+
+    /** 一直跟着存歌的快照，页面离开就停。 */
+    suspend fun watch(context: Context): Unit = withContext(Dispatchers.Default) {
+        load(context)
+        CarKeeper.state.collect { follow(context, it) }
+    }
+
+    @Synchronized internal fun load(context: Context) {
+        val kept = store(context)
+        fun ids(kind: KeepStatus) = kept.getString("seen_${kind.name}", null)?.let { text -> kind to text.split(',').mapNotNullTo(HashSet()) { it.toLongOrNull() } }
+        seen = KeepSeen(kept.getString("seen_owner", null).orEmpty(), kinds.mapNotNull(::ids).toMap(), kept.getBoolean("seen_broken", false))
+        answered = false
+        fresh.value = open.value?.takeUnless(seen::covers)
+    }
+
+    @Synchronized internal fun follow(context: Context, now: KeepProgress) {
+        var next = seen.settle(now)
+        if (answered && now.status != KeepStatus.Metered && now.status != KeepStatus.Loading) {
+            answered = false
+            next = next.copy(songs = next.songs - KeepStatus.Metered)
+        }
+        // 存歌时每秒少几首，不必每次都写盘：重开后照快照再划一遍就是
+        keep(context, next, write = next.songs.keys != seen.songs.keys || next.broken != seen.broken)
+        open.value = issueOf(now)
+        fresh.value = open.value?.takeUnless(seen::covers)
+    }
+
+    @Synchronized fun saw(context: Context, issue: KeepIssue) {
+        if (seen.covers(issue)) return
+        keep(context, seen.plus(issue), write = true)
+        fresh.value = open.value?.takeUnless(seen::covers)
+    }
+
+    /** 用不用现在的网络，用户答过了；下次再问是新的一次。状态要过一会儿才变，变了再划掉，免得又闪出来。 */
+    @Synchronized fun answer() { answered = true }
+
+    private fun keep(context: Context, next: KeepSeen, write: Boolean) {
+        seen = next
+        if (!write) return
+        val edit = store(context).edit().putString("seen_owner", next.owner).putBoolean("seen_broken", next.broken)
+        for (kind in kinds) {
+            val ids = next.songs[kind]
+            if (ids == null) edit.remove("seen_${kind.name}") else edit.putString("seen_${kind.name}", ids.joinToString(","))
+        }
+        edit.apply()
+    }
 }
 
 /** 还没读歌单时按一首四分钟估；原文件大小不一，不猜。 */
@@ -316,6 +425,7 @@ internal object CarPicks {
     }
 
     fun act(context: Context, act: KeepAct) {
+        if (act == KeepAct.Once || act == KeepAct.Always || act == KeepAct.NotNow) KeepAlerts.answer()
         when (act) {
             KeepAct.Pause, KeepAct.NotNow -> CarKeeper.pause(context)
             // 系统叫停过的，用户在眼前点继续才重新申请

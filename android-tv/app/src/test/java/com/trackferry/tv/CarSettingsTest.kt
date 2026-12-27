@@ -118,7 +118,7 @@ class CarSettingsTest {
         }
         settle()
     }
-    private fun settings() { state.section = TvSection.Mine; state.cleaning = true; open(); settle() }
+    private fun settings() { state.section = TvSection.Mine; state.spot = CarSpot.Space; open(); settle() }
 
     /** 这里没有真的屏幕刷新，每一帧都催它排一次版，不然滚动的长度一直是旧的。 */
     private fun settle() = repeat(24) { Thread.sleep(8); host.advance(1); texts(host) }
@@ -266,7 +266,7 @@ class CarSettingsTest {
         open()
         tap(host, "去设置里清理"); settle(); settle()
         shows("占用和清理")
-        assertFalse(state.cleaning)
+        assertEquals(null, state.spot)
         assertTrue("落点不对：${focused()}", focused().contains("自动存的歌"))
         val row = CarPageKit.nodes(host.activity.window).first { it.text == "自动存的歌" }
         assertTrue("没滚到眼前 ${row.bounds}", row.bounds.top > 100 && row.bounds.bottom < 1080)

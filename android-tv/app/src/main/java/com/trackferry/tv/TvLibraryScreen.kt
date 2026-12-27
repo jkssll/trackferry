@@ -72,6 +72,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -141,8 +149,8 @@ internal class TvBrowseState {
 
     /** 车机盖在首页上的页，最上面的在最后。电视上总是空的。 */
     var carPages by mutableStateOf(emptyList<CarPage>())
-    /** 从「去设置里清理」过来，设置页要直接落在占用那一段。 */
-    var cleaning by mutableStateOf(false)
+    /** 下次打开设置要直接落在车机的哪一行。 */
+    var spot by mutableStateOf<CarSpot?>(null)
     /** 「车里的歌」滚到哪了。 */
     var carIndex = 0
     var carOffset = 0
@@ -187,7 +195,7 @@ internal fun TvLibraryScreen(
     val navFocus = remember { FocusRequester() }
     fun land(to: TvSection) {
         if (section == to && selected == null && discover == null && carPage == null) return
-        if (to != TvSection.Mine) state.cleaning = false
+        state.spot = null
         state.closeCollection()
         state.carPages = emptyList()
         state.discover = null
@@ -233,6 +241,7 @@ internal fun TvLibraryScreen(
     }
     fun closeCar() { state.carPages = state.carPages.dropLast(1) }
     fun playInCar(tracks: List<NasTrack>, index: Int, listening: ListeningQueue?, position: Long) = play(tracks, index, listening = listening, position = position)
+    fun openKeep() { state.carPages = listOf(CarPage.Keep) }
     // 车机没网：上面一行字说明，首页改列存在本机的歌；连上后自己恢复
     val offline = carOffline()
     val wasOffline = remember { booleanArrayOf(offline) }
@@ -280,14 +289,24 @@ internal fun TvLibraryScreen(
         val car = LocalCarFrame.current
         val gutter = gutterOf(maxWidth, .048f, car)
         val short = maxHeight < 450.dp
+        val innerEnd = maxWidth - gutter
         val art = rememberArtwork(nas, selected?.cover.orEmpty(), large = true)
         LibraryAmbientBackdrop(nas, player, state, selected, section, art)
+        val context = LocalContext.current
+        if (car != null) LaunchedEffect(Unit) { KeepAlerts.watch(context.applicationContext) }
+        val fresh by KeepAlerts.hint.collectAsState()
+        val hint = fresh.takeIf { car != null && !offline && atHome }
+        // 导航右边空着多宽，存歌的提醒只用这一块
+        var navEnd by remember { mutableIntStateOf(0) }
+        val head = remember { arrayOfNulls<LayoutCoordinates>(1) }
         Column(Modifier.fillMaxSize()) {
+            Box(if (car == null) Modifier else Modifier.onPlaced { head[0] = it }, contentAlignment = Alignment.CenterEnd) {
             Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = if (short) 9.dp else 14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 if (car?.slim != true) FerryBrand()
                 // 焦点请求器跟着当前页签走；从内容往上进来先落在当前页签，不按位置就近跳到别的页签
                 fun at(tab: TvSection) = if (section == tab) Modifier.focusRequester(navFocus) else Modifier
-                Row(Modifier.then(if (car?.slim == true) Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()) else Modifier)
+                Row(Modifier.then(if (car == null) Modifier else Modifier.onGloballyPositioned { nav -> head[0]?.let { navEnd = it.localPositionOf(nav, Offset(nav.size.width.toFloat(), 0f)).x.toInt() } })
+                    .then(if (car?.slim == true) Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()) else Modifier)
                     .focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) navFocus.requestFocus() } }.focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(if (short) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     StageNav("首页", TvGlyph.Home, at(TvSection.Home), selected = section == TvSection.Home) { land(TvSection.Home) }
@@ -299,11 +318,15 @@ internal fun TvLibraryScreen(
                     StageNav("跟随", TvGlyph.Speaker, onClick = follow)
                     StageNav("设置", TvGlyph.Settings, at(TvSection.Mine), selected = section == TvSection.Mine) { land(TvSection.Mine) }
                 }
-                StageClock()
+                // 提醒占着时钟的位置。时钟仍在原处排版，导航不会跟着挪
+                if (hint == null) StageClock()
+                else Box(Modifier.widthIn(min = if (car?.slim == true) TouchMin else 0.dp).alpha(0f).clearAndSetSemantics { }) { StageClock() }
             }
-            if (car != null && !offline && atHome) CarKeepLine(gutter) { state.carPages = listOf(CarPage.Keep) }
+            if (car != null) CarKeepHint(hint, innerEnd - with(LocalDensity.current) { navEnd.toDp() },
+                Modifier.padding(end = gutter), left = { if (atHome) navFocus.take() }, open = ::openKeep)
+            }
             // 矮屏上车机的几页把这句并进页头，省出一行给列表
-            val merged = short && section == TvSection.Home && selected == null && discover == null && (carPage != null || state.shelf == null)
+            val merged = short && selected == null && discover == null && (carPage != null || section == TvSection.Home && state.shelf == null)
             if (offline && !merged) CarOfflineLine(gutter, if (!atHome || state.shelf == null) "" else "看存下的歌") { openCar(CarPage.Songs) }
             if (error.isNotBlank()) {
                 Row(Modifier.padding(horizontal = gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -313,7 +336,7 @@ internal fun TvLibraryScreen(
                 }
             }
             // 列表铺到屏幕底，到胶囊上沿淡完；首页没有胶囊，不用让。设置页整个停在胶囊上面，不用淡
-            val settings = selected == null && discover == null && section == TvSection.Mine
+            val settings = selected == null && discover == null && carPage == null && section == TvSection.Mine
             val dock = remember { DockRoom() }
             Box(Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalDock provides dock) { BoxWithConstraints(Modifier.fillMaxSize().then(if (settings) Modifier else Modifier.dockClear(dock))) {
@@ -339,10 +362,10 @@ internal fun TvLibraryScreen(
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
-                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, short, songs = { openCar(CarPage.Songs) }, clean = { state.cleaning = true; land(TvSection.Mine) }, back = ::closeCar)
+                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, short, songs = { openCar(CarPage.Songs) }, clean = { land(TvSection.Mine); state.spot = CarSpot.Space }, back = ::closeCar)
                     carPage == CarPage.Songs || offline && atHome && state.shelf == null -> CarSongs(nas, player, state, gutter, short, now, ::playInCar, ::openCar, if (carPage == null) null else ::closeCar)
                     carPage != null -> CarGroup(nas, player, carPage, gutter, short, ::playInCar, ::closeCar)
-                    section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect, state.cleaning) { state.cleaning = false } }
+                    section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect, state.spot, { state.spot = null }) { openKeep(); state.spot = CarSpot.Keep } }
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
                         startPicks = { playEntry(Discover.Picks) }, playPick = { i -> state.shelf?.picks?.let { play(it, i, drift = true) } },

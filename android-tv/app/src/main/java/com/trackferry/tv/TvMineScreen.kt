@@ -111,8 +111,9 @@ internal fun TvMineScreen(
     short: Boolean,
     open: (Collection) -> Unit,
     settings: () -> Unit,
-    clean: Boolean = false,
-    cleaning: () -> Unit = {},
+    spot: CarSpot? = null,
+    landed: () -> Unit = {},
+    openKeep: () -> Unit = {},
 ) {
     @Suppress("UNUSED_VARIABLE")
     val unusedShelf = shelf
@@ -133,7 +134,7 @@ internal fun TvMineScreen(
     val car = LocalCarFrame.current
     val touching = carTouching()
     var aboutPresses by remember { mutableIntStateOf(0) }
-    var shown by remember { mutableStateOf(if (CarMode.takeReturn() || clean) SettingItem.Car else SettingItem.Server) }
+    var shown by remember { mutableStateOf(if (CarMode.takeReturn() || spot != null) SettingItem.Car else SettingItem.Server) }
     var inRightPane by remember { mutableStateOf(false) }
     val railRequesters = remember { SettingItem.entries.associateWith { FocusRequester() } }
     val rightTarget = remember { FocusRequester() }
@@ -280,7 +281,7 @@ internal fun TvMineScreen(
                 .fillMaxHeight()
                 .onFocusChanged { inRightPane = it.hasFocus }
                 .focusProperties {
-                    onEnter = { if (canEnterRight && !clean) rightTarget.requestFocus() } // 去清理时焦点另有落点
+                    onEnter = { if (canEnterRight && spot == null) rightTarget.requestFocus() } // 车机要落在某一行时，焦点另有落点
                     onExit = {
                         if (requestedFocusDirection == FocusDirection.Left) {
                             railRequesters[shown]?.requestFocus()
@@ -315,7 +316,7 @@ internal fun TvMineScreen(
                             }
                         }
                         SettingItem.Screen -> ScreenPane(awake, short, rightTarget) { ScreenSettings.choose(context, it) }
-                        SettingItem.Car -> CarPane(nas, scroll, carOn, carSize, short, rightTarget, clean, cleaning)
+                        SettingItem.Car -> CarPane(nas, scroll, carOn, carSize, short, rightTarget, spot, landed, openKeep)
                         SettingItem.Update -> UpdatePane(nas, version, short, rightTarget)
                         SettingItem.About -> AboutPane(link.server.name, version, short)
                     }
@@ -611,7 +612,7 @@ private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, on
 /* ==================== 车机模式 ==================== */
 
 @Composable
-private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester, clean: Boolean, cleaning: () -> Unit) {
+private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester, spot: CarSpot?, landed: () -> Unit, openKeep: () -> Unit) {
     val context = LocalContext.current
     PaneTitle("车机模式", short, if (on) "已打开，手指和旋钮都能用" else "装在车上用时打开")
     Column {
@@ -624,7 +625,7 @@ private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: 
         CarSize.entries.forEach { s -> OptionRow(s.label, s.note, s == size, short) { CarMode.choose(context, s) } }
         Text("屏幕放不下时会自动收小一些。", Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
     }
-    if (LocalCarFrame.current != null) CarKeepSettings(nas, scroll, short, clean, cleaning) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) }
+    if (LocalCarFrame.current != null) CarKeepSettings(nas, scroll, short, spot, landed, openKeep) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) }
 }
 
 /* ==================== 5. 应用更新 ==================== */
