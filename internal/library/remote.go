@@ -256,6 +256,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 	var seenSkipped map[string]bool
 	var boundaryAdded int64
 	var cueRows []Row
+	var fresh [][2]string // path and file of what this scan saved
 
 	abort := func(syncErr error) error {
 		known, seen, seenSkipped = nil, nil, nil
@@ -366,6 +367,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			rep.Roots[i].Tracks++
 			if old.ID == 0 || old != t {
 				changed = append(changed, t)
+				if scope != "" {
+					fresh = append(fresh, [2]string{t.Path, t.FilePath})
+				}
 				rep.Added++
 			}
 		}
@@ -528,7 +532,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		cueRows = slices.DeleteFunc(cueRows, func(r Row) bool { return r.Track.Cue == nil || !r.Track.Cue.Source.DTS })
 		rejected = nil
 	} else if scope != "" {
-		changes, err = l.resolveCueFiles(ctx, srv, cueRows, files, known, seen, rep.Added > 0)
+		changes, err = l.resolveCueFiles(ctx, srv, cueRows, files, known, seen, fresh)
 		if err != nil {
 			return abort(err)
 		}
@@ -550,6 +554,10 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		if t.Path == "" {
 			discard(RemotePrefix + row.GUID)
 			continue
+		}
+		if changes.Drop[t.Path] {
+			discard(t.Path)
+			t.ID = 0
 		}
 		old := known[t.Path]
 		if t.Cue != nil && t.DurationMS <= 0 {

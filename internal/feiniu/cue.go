@@ -216,10 +216,10 @@ func (s Song) CueFileKey() string {
 
 // CueHeader is the only exception to the original-stream guard. It gives the
 // scanner metadata only, never a reader that could reach a player.
-func (m *Manager) CueHeader(ctx context.Context, guid, format string, size int64) (audio.Meta, bool) {
+func (m *Manager) CueHeader(ctx context.Context, guid, format string, size int64) (audio.Meta, error) {
 	c, err := m.client()
 	if err != nil {
-		return audio.Meta{}, false
+		return audio.Meta{}, audio.ErrRemoteRead
 	}
 	return audio.RemoteMeta(ctx, format, size, func(ctx context.Context, rng string) (*http.Response, error) {
 		resp, err := c.media(ctx, c.audio, "/track/stream", url.Values{"guid": {guid}}, rng)

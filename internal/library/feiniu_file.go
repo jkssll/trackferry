@@ -3,58 +3,75 @@ package library
 import (
 	"cmp"
 	"context"
+	"errors"
+	"maps"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"trackferry/internal/audio"
-	"trackferry/internal/names"
 	"trackferry/internal/store"
 )
 
 type cueHeaderReader interface {
-	CueHeader(context.Context, string, string, int64) (audio.Meta, bool)
+	CueHeader(context.Context, string, string, int64) (audio.Meta, error)
 }
 
-// A pregap or an unknown final duration only lowers the sum. Give every
-// listed cut room to have been rounded to the nearest second.
-func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old store.FeiniuCueFile) store.FeiniuCueFile {
-	if len(group) < 2 || reader == nil {
-		return store.FeiniuCueFile{}
+type cueKind int
+
+const (
+	cueWhole    cueKind = iota // an album, or not readable yet: its cuts are verified one by one
+	cueSingle                  // one song under a leftover sheet
+	cueUnproven                // a single only if it proves to be the cut of unknown length
+	cueHeld                    // recovered earlier, and the NAS could not be read this time
+)
+
+// cueGroup is everything one listing says of one file under a sheet.
+type cueGroup struct {
+	path      string
+	rows      []*Row
+	old, file store.FeiniuCueFile
+	kind      cueKind
+	song      *store.TrackRow // the whole file as one song
+	match     []int           // cut -> index into the songs of its directory
+}
+
+// cueFile tells a leftover sheet from an album. The listed lengths must overrun
+// the file (a pregap or an unknown length only lowers the sum, and each may have
+// been rounded to a second), and the file must be about as long as one cut.
+func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old store.FeiniuCueFile) (store.FeiniuCueFile, cueKind) {
+	none := store.FeiniuCueFile{}
+	if len(group) < 2 || reader == nil || group[0].Track.Cue == nil {
+		return none, cueWhole
 	}
 	slices.SortFunc(group, func(a, b *Row) int {
 		return cmp.Or(cmp.Compare(a.Track.TrackNo, b.Track.TrackNo), strings.Compare(a.GUID, b.GUID))
 	})
-	first, second := group[0].Track, group[1].Track
-	if first.Cue == nil {
-		return store.FeiniuCueFile{}
-	}
-	src := first.Cue.Source
-	if first.TrackNo <= 0 || second.TrackNo != first.TrackNo+1 || src.Size <= 0 {
-		return store.FeiniuCueFile{}
-	}
-	var listed, tolerance int64
+	src := group[0].Track.Cue.Source
+	var listed, tolerance, longest int64
+	unknown := false
 	for i, row := range group {
-		if row.Track.Cue == nil {
-			return store.FeiniuCueFile{}
+		if row.Track.Cue == nil || row.cueKey == "" || src.Size <= 0 || row.Track.Cue.Source.Size != src.Size || i > 0 && row.Track.TrackNo == group[i-1].Track.TrackNo {
+			return none, cueWhole
 		}
-		if ms := row.Track.DurationMS; ms > 0 {
-			listed += ms
-			tolerance += 500
+		ms := row.Track.DurationMS
+		if ms <= 0 {
+			unknown = true
+			continue
 		}
-		if row.cueKey == "" || row.Track.Cue.Source.Size != src.Size || i > 0 && row.Track.TrackNo == group[i-1].Track.TrackNo {
-			return store.FeiniuCueFile{}
-		}
+		listed += ms
+		tolerance += 500
+		longest = max(longest, ms)
 	}
 	if listed == 0 {
-		return store.FeiniuCueFile{}
+		return none, cueWhole
 	}
 	// The MP3 reader can only estimate the length of some variable-rate files.
 	switch src.Format {
-	case "flac", "wav", "m4a", "alac":
+	case "flac", "wav", "m4a", "mp4", "alac":
 	default:
-		return store.FeiniuCueFile{}
+		return none, cueWhole
 	}
 	probe := group[0]
 	for _, r := range group {
@@ -65,223 +82,157 @@ func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old stor
 	}
 	file := store.FeiniuCueFile{Key: probe.cueKey, Meta: old.Meta, WAVChecked: src.Format == "wav"}
 	if file.Key != old.Key || file.WAVChecked != old.WAVChecked {
-		m, ok := reader.CueHeader(ctx, probe.GUID, src.Format, src.Size)
-		if !ok || m.Duration <= 0 {
-			return store.FeiniuCueFile{}
+		m, err := reader.CueHeader(ctx, probe.GUID, src.Format, src.Size)
+		switch {
+		case errors.Is(err, audio.ErrRemoteRead) && old.Single != "":
+			return old, cueHeld
+		case errors.Is(err, audio.ErrRemoteRead) && old.Key != "":
+			return old, cueWhole
+		case err != nil:
+			return none, cueWhole
 		}
 		file.Meta = m
 	}
-	if file.Meta.Duration.Milliseconds()+tolerance >= listed {
-		return file
+	ms := file.Meta.Duration.Milliseconds()
+	switch {
+	case ms+tolerance >= listed:
+		return file, cueWhole
+	case ms <= longest+cueLengthGap:
+		return file, cueSingle
+	case !unknown:
+		return file, cueWhole
+	case ms <= longest*5/4:
+		// The last cut has no length and may be the longest one.
+		return file, cueSingle
 	}
-	file.Single = first.GUID
-	return file
+	return file, cueUnproven
 }
 
-func originalSong(t store.TrackRow, m audio.Meta, neighbours []store.TrackRow) store.TrackRow {
+func originalSong(t store.TrackRow, m audio.Meta, neighbours []*store.TrackRow) store.TrackRow {
 	src := t.Cue.Source
 	t.Cue = nil
 	t.Format, t.Size, t.SampleRate, t.Bits = src.Format, src.Size, cmp.Or(m.SampleRate, src.Rate), cmp.Or(m.Bits, src.Bits)
-	t.DurationMS = m.Duration.Round(time.Millisecond).Milliseconds()
-	if m.Album == "" || m.Album != t.Album {
-		t.AlbumID = ""
+	if t.Format == "mp4" {
+		t.Format = "m4a"
 	}
+	t.DurationMS = m.Duration.Round(time.Millisecond).Milliseconds()
 	title, artist := audio.FromName(t.FilePath)
 	t.Title, t.Artist, t.Album = cmp.Or(m.Title, title, path.Base(t.FilePath)), cmp.Or(m.Artist, artist), m.Album
 	t.Tagged, t.TrackNo, t.DiscNo = m.Title != "", m.TrackNo, m.DiscNo
-	// Rejoin a real album only when its name has one ID in this directory.
+	// The sheet's album is not the file's. Join a real one only when its name
+	// has a single ID in this directory.
+	t.AlbumID = ""
 	if m.Album != "" {
-		var id string
-		for _, t := range neighbours {
-			if t.Album != m.Album || t.AlbumID == "" {
-				continue
+		ids := map[string]bool{}
+		for _, n := range neighbours {
+			if n.Album == m.Album && n.AlbumID != "" {
+				ids[n.AlbumID] = true
 			}
-			if id != "" && id != t.AlbumID {
-				id = ""
-				break
-			}
-			id = t.AlbumID
 		}
-		if id != "" {
-			t.AlbumID = id
+		if len(ids) == 1 {
+			for id := range ids {
+				t.AlbumID = id
+			}
 		}
 	}
 	return t
 }
 
-// A residual sheet has no trustworthy start offsets. Prefer a tagged title,
-// then a track number. A duration alone is useful only for one unclaimed cut.
-func chooseSingle(group []*Row, m audio.Meta, neighbours []store.TrackRow) int {
-	title := names.Norm(m.Title)
-	var titles, lengths []int
-	number := -1
-	for i, r := range group {
-		t := r.Track
-		if m.TrackNo > 0 && t.TrackNo == m.TrackNo {
-			number = i
+func cueTracks(group []*Row) []store.FeiniuCueTrack {
+	var out []store.FeiniuCueTrack
+	for _, r := range group {
+		t := store.FeiniuCueTrack{GUID: r.GUID, DurationMS: r.Track.DurationMS, TrackNo: r.Track.TrackNo, DiscNo: r.Track.DiscNo}
+		if r.Track.Tagged {
+			t.Title = r.Track.Title // otherwise the name of the file, which says nothing of the cut
 		}
-		if !nearDuration(t.DurationMS, m.Duration.Milliseconds()) {
-			continue
-		}
-		if title != "" && title == names.Norm(t.Title) {
-			titles = append(titles, i)
-		}
-		lengths = append(lengths, i)
+		out = append(out, t)
 	}
-	if len(titles) == 1 {
-		return titles[0]
-	}
-	if number >= 0 {
-		return number
-	}
-	if len(lengths) == 1 && lengths[0] != 0 && len(neighbours) > 0 {
-		i := lengths[0]
-		// A different file in this directory can already account for this length.
-		for _, t := range neighbours {
-			if nearDuration(group[i].Track.DurationMS, t.DurationMS) {
-				return 0
-			}
-		}
-		// Require some independent evidence that these files belong to
-		// this sheet, rather than just a similar length in an unrelated folder.
-		for _, r := range group {
-			t := r.Track
-			if cueSibling(store.FeiniuCueTrack{TrackNo: t.TrackNo, Title: t.Title, DurationMS: t.DurationMS}, neighbours, "").Path != "" {
-				return i
-			}
-		}
-	}
-	return 0
+	return out
 }
 
-func nearDuration(a, b int64) bool { return a > 0 && b > 0 && a-b >= -2000 && a-b <= 2000 }
-
-// Resolve references only within the same directory. An ambiguous match is
-// missing, never permission to play the old virtual GUID as an original.
-func cueSibling(track store.FeiniuCueTrack, candidates []store.TrackRow, exclude string) store.TrackRow {
-	title := names.Norm(track.Title)
-	var match store.TrackRow
-	best := 0
-	for _, t := range candidates {
-		if t.FilePath == exclude || !nearDuration(track.DurationMS, t.DurationMS) {
-			continue
-		}
-		score := 0
-		if title != "" && title == names.Norm(t.Title) {
-			score += 2
-		}
-		if track.TrackNo > 0 && track.TrackNo == t.TrackNo {
-			score++
-		}
-		if score > best {
-			match, best = t, score
-		} else if score == best {
-			match = store.TrackRow{}
-		}
-	}
-	return match
-}
-
-// Discard virtual tracks only after counting them towards pagination. Old
-// rejection keys are then left for the normal end-of-scan cleanup.
-func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, files map[string]store.FeiniuCueFile, known map[string]store.TrackRow, seen map[string]bool, added bool) (store.FeiniuCueChanges, error) {
-	var change store.FeiniuCueChanges
+// resolveCueFiles recovers single songs from leftover sheets, and finds the real
+// file of every cut. Discarded cuts have counted towards pagination already;
+// their rejection keys are left for the normal end-of-scan cleanup.
+func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, files map[string]store.FeiniuCueFile, known map[string]store.TrackRow, seen map[string]bool, fresh [][2]string) (store.FeiniuCueChanges, error) {
+	change := store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{}, Moves: map[string]string{}, Refs: map[string]store.FeiniuCueRef{}, Drop: map[string]bool{}}
 	f, _ := srv.(Feiniu)
 	reader, _ := f.FeiniuAPI.(cueHeaderReader)
-	groups := map[string][]*Row{}
+	byPath := map[string]*cueGroup{}
 	for i := range rows {
-		if p := rows[i].Track.FilePath; p != "" {
-			groups[p] = append(groups[p], &rows[i])
+		p := rows[i].Track.FilePath
+		if p == "" {
+			continue
 		}
+		if byPath[p] == nil {
+			byPath[p] = &cueGroup{path: p, old: files[p]}
+		}
+		byPath[p].rows = append(byPath[p].rows, &rows[i])
 	}
-	// Only retain neighbours for confirmed singles. Ordinary songs have already
-	// been saved by page, and need no extra work in a library without remnants.
-	resolved := map[string]store.FeiniuCueFile{}
-	dirs := map[string][]store.TrackRow{}
-	for p, group := range groups {
-		file := cueFile(ctx, reader, group, files[p])
-		resolved[p] = file
-		if file.Single != "" {
+	groups := make([]*cueGroup, 0, len(byPath))
+	dirs := map[string][]*store.TrackRow{}
+	for _, p := range slices.Sorted(maps.Keys(byPath)) {
+		g := byPath[p]
+		groups = append(groups, g)
+		if g.file, g.kind = cueFile(ctx, reader, g.rows, g.old); g.kind != cueWhole {
 			dirs[path.Dir(p)] = nil
 		}
 	}
 	if len(dirs) > 0 {
-		add := func(t store.TrackRow) {
-			if t.Cue != nil || t.FilePath == "" || groups[t.FilePath] != nil {
-				return
-			}
-			if _, ok := seen[t.Path]; !ok {
-				return
-			}
-			dir := path.Dir(t.FilePath)
-			if _, ok := dirs[dir]; ok {
-				dirs[dir] = append(dirs[dir], t)
-			}
+		if err := l.cueNeighbours(ctx, dirs, byPath, known, seen, fresh); err != nil {
+			return change, err
 		}
-		if added {
-			if err := l.st.FeiniuSongs(ctx, add); err != nil {
-				return change, err
+	}
+	// Every recovered file is itself a candidate for the cuts of the others.
+	real := maps.Clone(dirs)
+	for _, g := range groups {
+		dir := path.Dir(g.path)
+		switch g.kind {
+		case cueHeld:
+			if t := known[RemotePrefix+g.old.Single]; t.ID != 0 && t.FilePath == g.path {
+				g.song = &t
+				dirs[dir] = append(slices.Clip(dirs[dir]), g.song)
 			}
-		} else {
-			for _, t := range known {
-				add(t)
+		case cueSingle, cueUnproven:
+			t := originalSong(g.rows[0].Track, g.file.Meta, real[dir])
+			g.song = &t
+			if g.kind == cueSingle {
+				dirs[dir] = append(slices.Clip(dirs[dir]), g.song)
 			}
 		}
 	}
-	change.Files = map[string]store.FeiniuCueFile{}
-	change.Moves = map[string]string{}
-	change.Refs = map[string]store.FeiniuCueRef{}
-	for p, group := range groups {
-		old := files[p]
-		delete(files, p)
-		file := resolved[p]
-		neighbours := dirs[path.Dir(p)]
-		chosen := group[0]
-		if file.Single != "" {
-			i := chooseSingle(group, file.Meta, neighbours)
-			chosen = group[i]
-			file.Single, file.Key = chosen.GUID, chosen.cueKey
-			chosen.Track = originalSong(chosen.Track, file.Meta, neighbours)
-			for _, r := range group {
-				if r == chosen {
-					continue
+	for _, g := range groups {
+		if g.kind != cueUnproven {
+			continue
+		}
+		dir := path.Dir(g.path)
+		tracks, songs := cueTracks(g.rows), append(slices.Clip(dirs[dir]), g.song)
+		g.kind = cueWhole
+		if i := slices.Index(matchCue(g.path, tracks, songs), len(songs)-1); i >= 0 && tracks[i].DurationMS <= 0 {
+			g.kind, dirs[dir] = cueSingle, songs
+		}
+	}
+	for _, g := range groups {
+		if g.kind == cueSingle {
+			l.recoverSingle(g, dirs[path.Dir(g.path)], real[path.Dir(g.path)])
+		} else if g.kind == cueHeld {
+			// Keep the record, the song and its number until the header can be read.
+			for _, r := range g.rows {
+				if g.song != nil && r.GUID == g.old.Single {
+					r.Track = *g.song
+				} else {
+					r.Track.Path = ""
 				}
-				t := r.Track
-				file.Tracks = append(file.Tracks, store.FeiniuCueTrack{GUID: t.GUID, Title: t.Title, DurationMS: t.DurationMS, TrackNo: t.TrackNo})
-				r.Track.Path = ""
+			}
+			if g.song != nil {
+				seen[g.song.Path] = true
 			}
 		}
-		changed := file.Key != old.Key || file.WAVChecked != old.WAVChecked || file.Single != old.Single || !slices.Equal(file.Tracks, old.Tracks)
-		if changed {
-			change.Files[p] = file
-		}
-		if file.Single == "" && (len(group) != 1 || chosen.Track.Cue != nil) {
-			continue
-		}
-		prev := RemotePrefix + old.Single
-		to := chosen.Track
-		if old.Single != "" && prev != to.Path && known[prev].FilePath == p && to.ID == 0 {
-			_, listed := seen[prev]
-			if !listed || slices.ContainsFunc(group, func(r *Row) bool { return r.GUID == old.Single }) {
-				change.Moves[prev] = to.Path
-				change.Refs[prev] = store.FeiniuCueRef{ID: known[prev].ID, Target: to}
-				delete(known, prev)
-			}
-		}
-		if file.Single == "" || !changed {
-			continue
-		}
-		// 1.32 may already have indexed the wrong cuts. The chosen GUID keeps
-		// its number, while each displaced cut can point to a different file.
-		change.Refs[to.Path] = store.FeiniuCueRef{ID: to.ID, Target: to}
-		for _, track := range file.Tracks {
-			from := RemotePrefix + track.GUID
-			if change.Moves[from] != "" {
-				continue
-			}
-			if sibling := cueSibling(track, neighbours, ""); sibling.Path != "" {
-				change.Refs[from] = store.FeiniuCueRef{ID: known[from].ID, Target: sibling}
-			}
+	}
+	// Only now does every song have its final path.
+	for _, g := range groups {
+		delete(files, g.path)
+		if g.kind != cueHeld {
+			g.references(&change, dirs[path.Dir(g.path)], known, seen)
 		}
 	}
 	for p := range files {
@@ -290,8 +241,134 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 	return change, nil
 }
 
-func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (map[string]string, map[string]string) {
-	dirs := map[string][]store.TrackRow{}
+// cueNeighbours gathers the plain files beside the leftover sheets. Rows saved by
+// this scan are read back by their paths; the rest are still in memory.
+func (l *Library) cueNeighbours(ctx context.Context, dirs map[string][]*store.TrackRow, groups map[string]*cueGroup, known map[string]store.TrackRow, seen map[string]bool, fresh [][2]string) error {
+	add := func(t store.TrackRow) {
+		dir := path.Dir(t.FilePath)
+		if _, ok := dirs[dir]; ok && t.Cue == nil && t.FilePath != "" {
+			dirs[dir] = append(dirs[dir], &t)
+		}
+	}
+	changed := map[string]bool{}
+	for _, f := range fresh {
+		if _, ok := dirs[path.Dir(f[1])]; ok && f[1] != "" {
+			changed[f[0]] = true
+		}
+	}
+	saved, err := l.st.TracksAt(ctx, slices.Collect(maps.Keys(changed)))
+	if err != nil {
+		return err
+	}
+	for _, t := range saved {
+		add(t)
+	}
+	for p, t := range known {
+		if _, listed := seen[p]; listed && !changed[p] && groups[t.FilePath] == nil {
+			add(t)
+		}
+	}
+	for _, g := range groups {
+		for _, r := range g.rows {
+			add(r.Track) // the sheet is gone, and the plain file has yet to be saved
+		}
+	}
+	for _, songs := range dirs {
+		slices.SortFunc(songs, func(a, b *store.TrackRow) int { return strings.Compare(a.Path, b.Path) })
+	}
+	return nil
+}
+
+// recoverSingle turns the cut that is this file into the whole file. With no such
+// cut the first one only lends the GUID the file streams by.
+func (l *Library) recoverSingle(g *cueGroup, songs, real []*store.TrackRow) {
+	tracks := cueTracks(g.rows)
+	g.match = matchCue(g.path, tracks, songs)
+	own := slices.Index(songs, g.song)
+	i := slices.Index(g.match, own)
+	chosen := g.rows[max(i, 0)]
+	*g.song = originalSong(chosen.Track, g.file.Meta, real)
+	if i < 0 {
+		g.song.Favorite = false // the heart is that of the first cut
+	}
+	g.file.Single, g.file.Key, g.file.Tracks = chosen.GUID, chosen.cueKey, tracks
+	for _, r := range g.rows {
+		r.Track.Path = ""
+	}
+	chosen.Track = *g.song
+}
+
+func (g *cueGroup) references(change *store.FeiniuCueChanges, songs []*store.TrackRow, known map[string]store.TrackRow, seen map[string]bool) {
+	old, file := g.old, g.file
+	changed := file.Key != old.Key || file.WAVChecked != old.WAVChecked || file.Single != old.Single || !slices.Equal(file.Tracks, old.Tracks)
+	if changed {
+		change.Files[g.path] = file
+	}
+	to := g.song
+	if g.kind != cueSingle {
+		if len(g.rows) != 1 || g.rows[0].Track.Cue != nil {
+			return
+		}
+		to = &g.rows[0].Track // the sheet is gone
+	}
+	// The same file under another GUID keeps its number, also when an import
+	// saved the new one before this scan.
+	prev := RemotePrefix + old.Single
+	moved := false
+	if old.Single != "" && prev != to.Path && known[prev].FilePath == g.path {
+		_, listed := seen[prev]
+		if !listed || slices.ContainsFunc(g.rows, func(r *Row) bool { return r.GUID == old.Single }) {
+			moved = true
+			change.Moves[prev] = to.Path
+			change.Refs[prev] = store.FeiniuCueRef{ID: known[prev].ID, Target: *to}
+			if to.ID != 0 {
+				change.Refs[to.Path] = store.FeiniuCueRef{ID: to.ID, Target: *to}
+				change.Drop[to.Path] = true
+			}
+			delete(known, prev)
+		}
+	}
+	if g.kind != cueSingle || !changed {
+		return
+	}
+	// 1.32 may have indexed the wrong cuts. The cut that is this file keeps its
+	// number, and each of the others moves to a song of its own or goes missing.
+	for i, track := range file.Tracks {
+		from := RemotePrefix + track.GUID
+		if from == prev && (moved || prev == to.Path) {
+			continue // this path already meant the whole file
+		}
+		j := g.match[i]
+		if j >= 0 {
+			change.Refs[from] = store.FeiniuCueRef{ID: known[from].ID, Target: *songs[j]}
+		}
+		if from == to.Path && (j < 0 || songs[j] != g.song) {
+			// The file only borrows this GUID. Entries of the cut must not follow.
+			change.Drop[from] = true
+			if j < 0 {
+				change.Refs[from] = store.FeiniuCueRef{Target: store.TrackRow{Path: lentPrefix + track.GUID}}
+			}
+		}
+	}
+}
+
+// lentPrefix names, in local lists, a cut whose GUID streams another song.
+const lentPrefix = RemotePrefix + "cue:"
+
+type feiniuCues struct {
+	scope   string
+	singles map[string]string // GUID -> key of the file that may be streamed whole
+	refs    map[string]string // path of a cut -> its song, "" when missing
+}
+
+// lent says that a recovered song streams by the GUID of a different cut.
+func (c feiniuCues) lent(p string) bool {
+	target, ok := c.refs[p]
+	return ok && target != p && c.singles[strings.TrimPrefix(p, RemotePrefix)] != ""
+}
+
+func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (singles, refs map[string]string) {
+	dirs := map[string][]*store.TrackRow{}
 	for p, f := range files {
 		if f.Single != "" {
 			dirs[path.Dir(p)] = nil
@@ -300,12 +377,16 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 	if len(dirs) == 0 {
 		return nil, nil
 	}
-	singles, refs := map[string]string{}, map[string]string{}
-	for _, t := range rows {
+	singles, refs = map[string]string{}, map[string]string{}
+	for i := range rows {
+		t := &rows[i]
 		if t.Cue != nil || t.FilePath == "" || !strings.HasPrefix(t.Path, RemotePrefix) {
 			continue
 		}
-		if file := files[t.FilePath]; file.Single == t.GUID && file.Meta.Duration.Round(time.Millisecond).Milliseconds() == t.DurationMS {
+		if file := files[t.FilePath]; file.Single != "" {
+			if file.Single != t.GUID || file.Meta.Duration.Round(time.Millisecond).Milliseconds() != t.DurationMS {
+				continue // the same file imported again, until the next full scan
+			}
 			// Before the first rescan, never grant a WAV exception based on the
 			// old tag reader, which accepted truncated data and DTS-CD headers.
 			if t.Format == "wav" && !file.WAVChecked {
@@ -326,8 +407,13 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 		if singles[f.Single] == "" {
 			continue
 		}
-		for _, track := range f.Tracks {
-			refs[RemotePrefix+track.GUID] = cueSibling(track, dirs[path.Dir(p)], p).Path
+		songs := dirs[path.Dir(p)]
+		for i, j := range matchCue(p, f.Tracks, songs) {
+			from := RemotePrefix + f.Tracks[i].GUID
+			refs[from] = ""
+			if j >= 0 {
+				refs[from] = songs[j].Path
+			}
 		}
 	}
 	return singles, refs
@@ -335,8 +421,8 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 
 func (l *Library) IsFeiniuSingle(guid, key string) bool {
 	x := l.index()
-	k := x.feiniuSingles[guid]
-	return k != "" && (key == "" || key == k) && l.CueCache != nil && l.CueCache.Scope() == x.feiniuScope
+	k := x.feiniu.singles[guid]
+	return k != "" && (key == "" || key == k) && l.CueCache != nil && l.CueCache.Scope() == x.feiniu.scope
 }
 
 func (l *Library) OriginalOnly(rel string) bool {
@@ -344,13 +430,30 @@ func (l *Library) OriginalOnly(rel string) bool {
 	return ok && l.IsFeiniuSingle(guid, "")
 }
 
+// FeiniuLent says that Feiniu knows this song's GUID as a different cut, so its
+// favourites and playlists there cannot hold the song.
+func (l *Library) FeiniuLent(rel string) bool { return l.index().feiniu.lent(rel) }
+
+// FeiniuListRef finds the song a GUID stands for in Feiniu's own lists.
 func (l *Library) FeiniuListRef(p string) (string, bool) {
 	if !strings.HasPrefix(p, RemotePrefix) {
 		return p, false
 	}
 	x := l.index()
-	if target, ok := x.feiniuRefs[p]; ok {
+	if target, ok := x.feiniu.refs[p]; ok {
 		return target, true
 	}
-	return p, x.feiniuSingles[strings.TrimPrefix(p, RemotePrefix)] != ""
+	return p, x.feiniu.singles[strings.TrimPrefix(p, RemotePrefix)] != ""
+}
+
+// LocalListRef is FeiniuListRef for lists kept here, where the path of a
+// recovered song always means that song.
+func (l *Library) LocalListRef(p string) (string, bool) {
+	if guid, ok := strings.CutPrefix(p, lentPrefix); ok {
+		return l.FeiniuListRef(RemotePrefix + guid)
+	}
+	if l.FeiniuLent(p) {
+		return p, true
+	}
+	return l.FeiniuListRef(p)
 }

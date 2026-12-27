@@ -477,7 +477,7 @@ func (l *Library) prepareIndex(ctx context.Context, rows []store.TrackRow, versi
 		sources = append(sources, FolderSourceInfo{Kind: k, Name: name})
 	}
 	idx := newIndex(rows).join(twins)
-	idx.feiniuScope, idx.feiniuSingles, idx.feiniuRefs = cueScope, singles, refs
+	idx.feiniu = feiniuCues{cueScope, singles, refs}
 	idx.version = version
 	idx.listRoot, idx.extraScopes = scope, extras
 	idx.folderPaths = paths

@@ -41,7 +41,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 	b := cueListing(11, "别册/03. 溪谷 - 夜渡.flac", 426, 231000, 499000, 818000)
 	pair := cueListing(21, "双曲/同路.flac", 0, 231000)
 	pair[1].Duration = 268000
-	short := cueListing(31, "短碟/白帆.flac", 0, 231000, 499000, 518000, 522000)
+	short := cueListing(31, "短碟/白帆.flac", 0, 231000, 499000, 818000, 1082000)
 	single := song(41, a[1].Title, "岸边", "唱片/真单曲.flac")
 	single.Duration = a[1].Duration + 2000
 	duplicate := song(42, a[2].Title, "重名", "唱片/甲.flac")
@@ -148,8 +148,9 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 	}
 	fail.Store(false)
 	scanAll()
+	// No cut is this file, so the song that streams by g1 is not the first cut.
 	got, ok := l.ByPath("fn:g1")
-	if !ok || got.Cue != nil || got.ID != wrong.ID || got.Title != "灯塔" || got.Artist != "河狸" || got.Album != "雾港" || got.DurationMS != 267600 || got.Size != 28<<20 || got.SampleRate != 44100 || got.Bits != 16 || got.Format != "flac" || got.Cover != "cg1" {
+	if !ok || got.Cue != nil || got.ID == wrong.ID || got.Title != "灯塔" || got.Artist != "河狸" || got.Album != "雾港" || got.DurationMS != 267600 || got.Size != 28<<20 || got.SampleRate != 44100 || got.Bits != 16 || got.Format != "flac" || got.Cover != "cg1" {
 		t.Fatal(got)
 	}
 	if t2, ok := l.ByPath("fn:g11"); !ok || t2.Title != "夜渡" || t2.Artist != "溪谷" || t2.DurationMS != 263000 || t2.Tagged {
@@ -167,7 +168,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 			t.Fatal("lost real track", id)
 		}
 	}
-	for id, want := range map[string]string{"g1": "fn:g1", "g2": "fn:g41", "g3": "", "g4": "", "g5": "", "g10": ""} {
+	for id, want := range map[string]string{"g1": "", "g2": "fn:g41", "g3": "", "g4": "", "g5": "", "g10": ""} {
 		if p, found := l.FeiniuListRef("fn:" + id); !found || p != want {
 			t.Fatal(id, p, found)
 		}

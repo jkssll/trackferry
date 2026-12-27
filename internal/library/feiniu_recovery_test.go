@@ -29,6 +29,18 @@ type recoveryNAS struct {
 	list    atomic.Value
 	probes  atomic.Int32
 	offline atomic.Bool
+	heads   map[string][]byte // by GUID, instead of the common one
+}
+
+func flacHead(title string, ms uint64, tags ...string) []byte {
+	head := flac(title, "山雀", 0)
+	binary.BigEndian.PutUint64(head[18:], 44100<<44|1<<41|15<<36|44100*ms/1000)
+	for _, tag := range tags {
+		head[45] += byte(4 + len(tag))
+		head[51]++
+		head = append(binary.LittleEndian.AppendUint32(head, uint32(len(tag))), tag...)
+	}
+	return head
 }
 
 func newRecoveryNAS(t *testing.T, head []byte) *recoveryNAS {
@@ -71,6 +83,9 @@ func newRecoveryNAS(t *testing.T, head []byte) *recoveryNAS {
 					w.WriteHeader(206)
 					data := make([]byte, 32768)
 					copy(data, head)
+					if own := f.heads[s.GUID]; own != nil {
+						copy(data, own)
+					}
 					w.Write(data)
 					return
 				}
@@ -110,30 +125,49 @@ func TestFeiniuCueDurationBounds(t *testing.T) {
 		name    string
 		seconds int
 		lengths []int
+		last    string
 		single  bool
 	}{
-		{"intro", 265, []int{45000, 200000, 240000, 240000, 0}, true},
-		{"long single", 420, []int{190000, 200000, 240000, 0}, true},
-		{"two with missing end", 265, []int{300000, 0}, true},
-		{"pair rounded", 499, []int{232000, 268000}, false},
-		{"short tail", 500, []int{231000, 268000, 1000}, false},
-		{"pregap", 500, []int{231000, 268574}, false},
-		{"long album rounded", 4990, slices.Repeat([]int{232000, 268000}, 10), false},
+		{"intro", 265, []int{45000, 200000, 240000, 240000, 0}, "", true},
+		{"long last single", 420, []int{190000, 200000, 240000, 0}, "潮声", true},
+		{"long unknown", 420, []int{190000, 200000, 240000, 0}, "", false},
+		{"two with missing end", 265, []int{300000, 0}, "", true},
+		{"short pair", 497, []int{231000, 268000}, "", false},
+		{"short album", 2393, slices.Repeat([]int{240000}, 10), "", false},
+		{"pair rounded", 499, []int{232000, 268000}, "", false},
+		{"short tail", 500, []int{231000, 268000, 1000}, "", false},
+		{"pregap", 500, []int{231000, 268574}, "", false},
+		{"long album rounded", 4990, slices.Repeat([]int{232000, 268000}, 10), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			songs := cueListing(1, "霜桥/潮声.flac", make([]int, len(tc.lengths))...)
 			for i, n := range tc.lengths {
 				songs[i].Duration = float64(n)
 			}
+			want := "fn:g1"
+			if tc.last != "" {
+				last := &songs[len(songs)-1]
+				last.Title, want = tc.last, "fn:"+last.GUID
+			}
 			f := newRecoveryNAS(t, flac("潮声", "山雀", tc.seconds))
 			f.sync(t, songs)
 			if tc.single {
-				row, ok := f.ByPath("fn:g1")
+				row, ok := f.ByPath(want)
 				if !ok || row.Cue != nil || row.DurationMS != int64(tc.seconds*1000) || f.Size() != 1 || f.Status().Last.CuePending != 0 {
 					t.Fatal(row, f.Status().Last)
 				}
-			} else if f.Status().Last.CuePending != len(songs) || f.OriginalOnly("fn:g1") {
-				t.Fatal(f.Status().Last)
+				return
+			}
+			pending := len(songs)
+			if tc.lengths[len(tc.lengths)-1] == 0 {
+				pending--
+			}
+			resp, err := f.manager.Open(t.Context(), "g1", "")
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if f.Status().Last.CuePending != pending || f.OriginalOnly("fn:g1") || !errors.Is(err, feiniu.ErrCue) {
+				t.Fatal(f.Status().Last, err)
 			}
 		})
 	}

@@ -5,26 +5,29 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"trackferry/internal/audio"
 )
 
 // FeiniuCueFile shares cue_assets with folder scans in a separate account
-// namespace. Only confirmed singles have list references. No frame data.
+// namespace. Only recovered singles list their cuts. No frame data.
 type FeiniuCueFile struct {
 	Key        string
 	Meta       audio.Meta
 	WAVChecked bool             `json:",omitempty"`
 	Single     string           `json:",omitempty"`
-	Tracks     []FeiniuCueTrack `json:",omitempty"`
+	Tracks     []FeiniuCueTrack `json:",omitempty"` // every cut of a leftover sheet
 }
 
 type FeiniuCueTrack struct {
 	GUID, Title string
 	DurationMS  int64
 	TrackNo     int
+	DiscNo      int `json:",omitempty"`
 }
 
 func (s *Store) FeiniuCueFiles(ctx context.Context, scope string) (map[string]FeiniuCueFile, error) {
@@ -49,30 +52,45 @@ func (s *Store) FeiniuCueFiles(ctx context.Context, scope string) (map[string]Fe
 	return files, rows.Err()
 }
 
-// FeiniuSongs visits the ordinary files already published by this scan without
-// materializing a second library-sized snapshot.
-func (s *Store) FeiniuSongs(ctx context.Context, visit func(TrackRow)) error {
-	rows, err := s.rd.QueryContext(ctx, "SELECT "+trackCols+" WHERE path GLOB 'fn:*' AND guid<>'' AND cue=''")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var t TrackRow
-		if err := scanTrack(rows, &t); err != nil {
-			return err
+// TracksAt reads the saved rows of exactly these paths.
+func (s *Store) TracksAt(ctx context.Context, paths []string) ([]TrackRow, error) {
+	var out []TrackRow
+	for part := range slices.Chunk(paths, 500) {
+		list, err := json.Marshal(part)
+		if err != nil {
+			return nil, err
 		}
-		visit(t)
+		rows, err := s.rd.QueryContext(ctx, "SELECT "+trackCols+" WHERE path IN (SELECT value FROM json_each(?))", string(list))
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var t TrackRow
+			if err := scanTrack(rows, &t); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, t)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	return rows.Err()
+	return out, nil
 }
 
+// FeiniuCueChanges is applied in one transaction: Drop removes numbers that must
+// not pass to the song now at their path, Moves renames, then Refs are repaired.
 type FeiniuCueChanges struct {
 	Files map[string]FeiniuCueFile
+	Drop  map[string]bool
 	Moves map[string]string
 	Refs  map[string]FeiniuCueRef
 }
 
+// FeiniuCueRef says what the entries of a former path mean now. A target without
+// a title is a missing song, which keeps the words of the entry.
 type FeiniuCueRef struct {
 	ID     int64 // previously indexed virtual track, if any
 	Target TrackRow
@@ -86,12 +104,16 @@ func repairFeiniuRefs(ctx context.Context, tx *sql.Tx, refs map[string]FeiniuCue
 	for from, r := range refs {
 		t := r.Target
 		replace[from] = []TrackRow{t}
-		if r.ID == 0 {
+		if r.ID == 0 || t.Title == "" {
 			continue
 		}
-		// A path rename retained the original number.
-		if t.ID == 0 {
-			t.ID = r.ID
+		// Numbers are settled by now: a rename kept the old one, a new row has its own.
+		err := tx.QueryRowContext(ctx, "SELECT id FROM tracks WHERE path=?", t.Path).Scan(&t.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
 		}
 		if r.ID != t.ID {
 			if _, err := tx.ExecContext(ctx, "UPDATE playlist_progress SET track_id=? WHERE track_id=?", t.ID, r.ID); err != nil {

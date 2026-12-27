@@ -234,7 +234,7 @@ func (s *Service) listOn(ctx context.Context, id string) (library.Server, string
 // server belong to whichever is on.
 func (s *Service) copyOn(r library.Server, id int64) (store.TrackRow, bool) {
 	if t, ok := s.Lib.CopyOn(id, r.Kind()); ok {
-		return t, true
+		return t, !s.Lib.FeiniuLent(t.Path)
 	}
 	t, ok := s.Lib.Track(id)
 	return t, ok && r.Kind() == library.KindFeiniu && t.GUID != "" && s.Lib.ServerOf(t.Path) == nil
@@ -387,7 +387,7 @@ func (s *Service) markLocal(ctx context.Context) error {
 func (s *Service) resolve(it store.ListItem) Entry {
 	e := Entry{Ref: it.Ref, Title: it.Title, Artist: it.Artist, Album: it.Album, DurationMS: it.DurationMS, State: StateMissing, saved: it.Song}
 	if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
-		target, recovered := s.Lib.FeiniuListRef(p)
+		target, recovered := s.Lib.LocalListRef(p)
 		if recovered && target == "" {
 			return e
 		}

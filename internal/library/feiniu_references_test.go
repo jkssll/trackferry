@@ -1,7 +1,6 @@
 package library
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +48,8 @@ func TestFeiniuSingleSwitchAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	alarm := setCueAlarm(t, f, before)
+	// g2 is a cut without a certain song. Lending its GUID to the file must not
+	// turn the entry into this song.
 	check := func(guid string, original bool) {
 		t.Helper()
 		got, ok := f.Track(before.ID)
@@ -56,8 +57,11 @@ func TestFeiniuSingleSwitchAndRemoval(t *testing.T) {
 			t.Fatal(got, guid)
 		}
 		items, err := f.st.ListItems(ctx, pl.ID)
-		if err != nil || len(items) != 1 || items[0].Ref != "lib:"+got.Path || items[0].Title != got.Title {
+		if err != nil || len(items) != 2 || items[0].Ref != "lib:"+got.Path || items[0].Title != got.Title {
 			t.Fatal(items, err)
+		}
+		if ref, _ := f.LocalListRef(strings.TrimPrefix(items[1].Ref, "lib:")); ref == got.Path {
+			t.Fatal(items)
 		}
 		if p, err := f.st.PlaylistProgress(ctx, "long"); err != nil || p.TrackID != got.ID || p.Position != 42000 {
 			t.Fatal(p, err)
@@ -125,13 +129,9 @@ func TestFeiniuThirdTrackRecovery(t *testing.T) {
 					singles = append(singles, s)
 				}
 				songs := slices.Concat(group, singles)
-				head := flac("潮声", "山雀", 263)
-				binary.BigEndian.PutUint64(head[18:], 44100<<44|1<<41|15<<36|uint64(44100*2632/10))
+				head := flacHead("潮声", 263200)
 				if mode == "track number" {
-					tag := "TRACKNUMBER=3"
-					head[45] += byte(4 + len(tag))
-					head[51]++
-					head = append(binary.LittleEndian.AppendUint32(head, uint32(len(tag))), tag...)
+					head = flacHead("潮声", 263200, "TRACKNUMBER=3")
 				}
 				f := newRecoveryNAS(t, head)
 				var alarm int64
@@ -240,12 +240,7 @@ func TestFeiniuRecoveredSingleRejoinsAlbum(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	head := flac("潮声", "山雀", 260)
-	tag := "ALBUM=霜桥"
-	head[45] += byte(4 + len(tag))
-	head[51]++
-	head = append(binary.LittleEndian.AppendUint32(head, uint32(len(tag))), tag...)
-	f := newRecoveryNAS(t, head)
+	f := newRecoveryNAS(t, flacHead("潮声", 260000, "ALBUM=霜桥"))
 	f.sync(t, songs)
 	if _, tracks := f.AlbumTracks("real"); len(tracks) != 2 {
 		t.Fatal(tracks)
