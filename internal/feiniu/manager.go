@@ -434,6 +434,12 @@ func (m *Manager) Cover(ctx context.Context, id string, size string) (*http.Resp
 var ErrCue = errors.New("飞牛分轨和 DTS 歌曲只能播放核对过的 MP3")
 
 func (m *Manager) markCue(c *client, songs []Song) {
+	m.recordCues(c, songs, true)
+}
+
+// Favorites and playlists can omit audioSpec, isCue and createdAt. They can
+// guard an unknown GUID, but cannot replace or remove the library's file key.
+func (m *Manager) recordCues(c *client, songs []Song, full bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cl != c {
@@ -447,9 +453,13 @@ func (m *Manager) markCue(c *client, songs []Song) {
 			if m.cue == nil {
 				m.cue = make(map[string]string)
 			}
-			m.cue[s.GUID] = s.CueFileKey()
+			if full {
+				m.cue[s.GUID] = s.CueFileKey()
+			} else if _, known := m.cue[s.GUID]; !known {
+				m.cue[s.GUID] = ""
+			}
 			delete(m.lyrics, s.GUID)
-		} else {
+		} else if full {
 			delete(m.cue, s.GUID)
 		}
 	}

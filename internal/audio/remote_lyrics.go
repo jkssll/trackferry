@@ -1,12 +1,15 @@
 package audio
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"trackferry/internal/media"
 )
 
 // LyricsWithRemoteTags 只在缺少同步歌词时探测原文件。读取失败或只有纯文本时保留已有歌词。
@@ -140,6 +143,22 @@ func RemoteMeta(ctx context.Context, format string, size int64, open func(contex
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	r := &tagRanges{ctx: ctx, open: open, left: 2 << 20}
+	switch format {
+	case "wav":
+		// The generic tag reader tolerates truncated data. Only trust complete
+		// PCM/float headers, including the DTS-CD check, within the first window.
+		var first [1]byte
+		if _, err := r.ReadAt(first[:], 0); err != nil {
+			return Meta{}, false
+		}
+		w, err := media.ReadWAV(bytes.NewReader(r.buf), size)
+		if err != nil {
+			return Meta{}, false
+		}
+		return Meta{Duration: time.Duration(float64(w.Samples) / float64(w.Rate) * float64(time.Second)), SampleRate: w.Rate, Bits: w.Bits}, true
+	case "alac", "mp4":
+		format = "m4a"
+	}
 	m, err := ReadMeta(io.NewSectionReader(r, 0, size), "."+format, size)
 	if err != nil || r.failed || m.Duration <= 0 {
 		return Meta{}, false

@@ -313,7 +313,7 @@ func writeCueList(ctx context.Context, tx *sql.Tx, id int64, items []ListItem) e
 
 // CueAlbums reads only descriptions, never the frame blobs.
 func (s *Store) CueAlbums(ctx context.Context) ([]CueAsset, error) {
-	rows, err := s.rd.QueryContext(ctx, "SELECT description FROM cue_assets")
+	rows, err := s.rd.QueryContext(ctx, "SELECT description FROM cue_assets WHERE substr(scope,1,3) <> 'fn:'")
 	if err != nil {
 		return nil, err
 	}

@@ -41,7 +41,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 	b := cueListing(11, "别册/03. 溪谷 - 夜渡.flac", 426, 231000, 499000, 818000)
 	pair := cueListing(21, "双曲/同路.flac", 0, 231000)
 	pair[1].Duration = 268000
-	short := cueListing(31, "短碟/白帆.flac", 0, 231000, 499000, 818000, 1082000)
+	short := cueListing(31, "短碟/白帆.flac", 0, 231000, 499000, 518000, 522000)
 	single := song(41, a[1].Title, "岸边", "唱片/真单曲.flac")
 	single.Duration = a[1].Duration + 2000
 	duplicate := song(42, a[2].Title, "重名", "唱片/甲.flac")

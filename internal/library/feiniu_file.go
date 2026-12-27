@@ -16,8 +16,8 @@ type cueHeaderReader interface {
 	CueHeader(context.Context, string, string, int64) (audio.Meta, bool)
 }
 
-// A start offset isn't listed. The sum of the first two durations is a
-// lower bound on the second end, even when track one has a pregap.
+// A pregap or an unknown final duration only lowers the sum. Give every
+// listed cut room to have been rounded to the nearest second.
 func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old store.FeiniuCueFile) store.FeiniuCueFile {
 	if len(group) < 2 || reader == nil {
 		return store.FeiniuCueFile{}
@@ -27,17 +27,25 @@ func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old stor
 	})
 	first, second := group[0].Track, group[1].Track
 	src := first.Cue.Source
-	if first.TrackNo <= 0 || second.TrackNo != first.TrackNo+1 || first.DurationMS <= 0 || second.DurationMS <= 0 || src.Size <= 0 {
+	if first.TrackNo <= 0 || second.TrackNo != first.TrackNo+1 || src.Size <= 0 {
 		return store.FeiniuCueFile{}
 	}
+	var listed, tolerance int64
 	for i, row := range group {
+		if ms := row.Track.DurationMS; ms > 0 {
+			listed += ms
+			tolerance += 500
+		}
 		if row.cueKey == "" || row.Track.Cue.Source.Size != src.Size || i > 0 && row.Track.TrackNo == group[i-1].Track.TrackNo {
 			return store.FeiniuCueFile{}
 		}
 	}
+	if listed == 0 {
+		return store.FeiniuCueFile{}
+	}
 	// The MP3 reader can only estimate the length of some variable-rate files.
 	switch src.Format {
-	case "flac", "wav", "m4a":
+	case "flac", "wav", "m4a", "alac":
 	default:
 		return store.FeiniuCueFile{}
 	}
@@ -49,8 +57,7 @@ func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old stor
 		}
 		file.Meta = m
 	}
-	// Allow the same clock tolerance as the per-track verifier.
-	if file.Meta.Duration.Milliseconds()+250 >= first.DurationMS+second.DurationMS {
+	if file.Meta.Duration.Milliseconds()+tolerance >= listed {
 		return file
 	}
 	file.Single = first.GUID
@@ -64,8 +71,11 @@ func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old stor
 func originalSong(t store.TrackRow, m audio.Meta) store.TrackRow {
 	src := t.Cue.Source
 	t.Cue = nil
-	t.Format, t.Size, t.SampleRate, t.Bits = src.Format, src.Size, m.SampleRate, m.Bits
+	t.Format, t.Size, t.SampleRate, t.Bits = src.Format, src.Size, cmp.Or(m.SampleRate, src.Rate), cmp.Or(m.Bits, src.Bits)
 	t.DurationMS = m.Duration.Round(time.Millisecond).Milliseconds()
+	if m.Album == "" || m.Album != t.Album {
+		t.AlbumID = ""
+	}
 	title, artist := audio.FromName(t.FilePath)
 	t.Title, t.Artist, t.Album = cmp.Or(m.Title, title, path.Base(t.FilePath)), cmp.Or(m.Artist, artist), m.Album
 	t.Tagged, t.TrackNo, t.DiscNo = m.Title != "", m.TrackNo, m.DiscNo
