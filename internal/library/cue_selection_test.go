@@ -97,3 +97,54 @@ func TestCueRestoresEachListSelection(t *testing.T) {
 		}
 	}
 }
+
+// 首轨是实体单曲时，退回整轨借用的是第二首的编号。恢复时不能给首轨。
+func TestCueRestoresNumberAfterPhysicalSingle(t *testing.T) {
+	l, dir := newLib(t, map[string][]byte{"disc.wav": wave(3), "disc.cue": []byte(sheet), "01 - 日出.wav": wave(1)})
+	scan(t, l, 2)
+	original := l.AllTracks()
+	if err := os.Remove(filepath.Join(dir, "disc.cue")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 2)
+	put(t, dir, "disc.cue", []byte(sheet))
+	scan(t, l, 2)
+	for _, song := range original {
+		if got, ok := l.Track(song.ID); !ok || got.Path != song.Path || got.Title != song.Title {
+			t.Fatalf("track %d %q became %+v", song.ID, song.Title, got)
+		}
+	}
+}
+
+func TestCueRestoresAfterWholeMoved(t *testing.T) {
+	ctx := t.Context()
+	l, dir := newLib(t, map[string][]byte{"a/disc.wav": wave(3), "a/disc.cue": []byte(sheet)})
+	scan(t, l, 2)
+	original := l.AllTracks()
+	fav, err := l.st.Favorites(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "lib:" + original[1].ListPath()
+	if _, err := l.st.AddListItems(ctx, fav.ID, []store.ListItem{{Ref: ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "a/disc.cue")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	if err := os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "b/disc.cue", []byte(sheet))
+	scan(t, l, 2)
+	for _, song := range original {
+		if got, ok := l.Track(song.ID); !ok || got.Path != song.Path || got.Title != song.Title {
+			t.Fatalf("track %d %q became %+v", song.ID, song.Title, got)
+		}
+	}
+	items, err := l.st.ListItems(ctx, fav.ID)
+	if err != nil || len(items) != 1 || items[0].Ref != ref {
+		t.Fatal(items, err)
+	}
+}

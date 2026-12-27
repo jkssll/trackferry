@@ -20,7 +20,7 @@ import (
 )
 
 func TestCueSongReferences(t *testing.T) {
-	for _, edit := range []string{"rename", "insert"} {
+	for _, edit := range []string{"rename", "insert", "restore"} {
 		t.Run(edit, func(t *testing.T) { checkCueSongReferences(t, edit) })
 	}
 }
@@ -123,6 +123,23 @@ func checkCueSongReferences(t *testing.T, edit string) {
 	check(15)
 	write(20, "落日", false)
 	check(20)
+	if edit == "restore" {
+		for range 2 {
+			must(os.Remove(file))
+			must(lib.Scan(ctx))
+			if lib.Size() != 1 {
+				t.Fatal("expected the whole recording")
+			}
+			must(service.View(ctx, owner, id, func(state sessions.State, _ *playlist.List) {
+				if state.Current.Song.ID != song.ID {
+					t.Fatalf("session moved to %d", state.Current.Song.ID)
+				}
+			}))
+			write(20, "落日", false)
+			check(20)
+		}
+		return
+	}
 	write(20, "晚霞", edit == "insert")
 	check(20)
 }

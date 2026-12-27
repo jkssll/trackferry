@@ -535,6 +535,10 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	}
 	old := s.previous[a.Path]
 	prior := s.known[rel]
+	// 唯一指纹认回了搬走的专辑时，旧目录的临时整轨可能还占着原编号。
+	if prior.ID == 0 && a.Path != "" && a.Path != rel {
+		prior = s.known[a.Path]
+	}
 	_, _ = f.Seek(0, io.SeekStart)
 	meta, _ := audio.ReadMeta(f, ext, fi.Size())
 	album := cmp.Or(g.Album, meta.Album, path.Base(path.Dir(rel)))
@@ -608,13 +612,30 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		used[p] = true
 	}
 	if prior.ID > 0 {
-		if members[0].Cue != nil && s.known[members[0].Path].ID == 0 {
-			c.From, c.To = rel, members[0].Path
+		// 旧版整轨的编号交给首轨。临时整轨借来的编号只还给原来的单曲，
+		// 前面可能有实体单曲，也可能在缺少 CUE 期间补入了新歌。
+		var dest string
+		if len(a.TrackIDs) == 0 && members[0].Cue != nil {
+			dest = members[0].Path
+		}
+		for _, r := range c.Rows {
+			if a.TrackIDs[r.Path] == prior.ID {
+				dest = r.Path
+				break
+			}
+		}
+		if dest != "" && s.known[dest].ID == 0 {
+			c.From, c.To = prior.Path, dest
 		} else {
 			c.Drop = append(c.Drop, prior.ID)
 		}
 	}
 	c.Replace[whole.ListPath()] = members
+	if a.Path != "" && a.Path != rel && len(a.Selections) > 0 {
+		previousWhole := store.TrackRow{Path: a.Path}
+		s.l.scopeLocal(&previousWhole)
+		c.Replace[previousWhole.ListPath()] = members
+	}
 	for _, t := range old {
 		if !used[t.Path] {
 			c.Drop = append(c.Drop, t.ID)
@@ -730,7 +751,10 @@ func (s *cueScan) finish() error {
 			return err
 		}
 		c := store.CueChange{Asset: &a, Collapse: true, From: rows[0].Path, To: t.Path, Replace: map[string][]store.TrackRow{}}
+		// 1.32.0 已经拆好的专辑描述里还没有编号，退回整轨时从现有记录补齐。
+		a.TrackIDs = make(map[string]int64, len(rows))
 		for i, r := range rows {
+			a.TrackIDs[r.Path] = r.ID
 			if i > 0 {
 				c.Drop = append(c.Drop, r.ID)
 			}

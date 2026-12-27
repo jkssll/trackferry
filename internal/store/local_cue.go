@@ -17,6 +17,7 @@ type CueAsset struct {
 	Size, Modified               int64
 	Members                      []string
 	Starts                       []int64
+	TrackIDs                     map[string]int64     `json:",omitempty"`
 	Selections                   map[int64][]ListItem `json:",omitempty"`
 }
 
@@ -71,7 +72,16 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 			return err
 		}
 	}
-	if err = saveTracks(ctx, tx, scanID, c.Rows, nil); err != nil {
+	// 只给仍是同一路径的虚拟单曲带回编号。实体单曲和整轨照常由 SQLite 分配。
+	var ids map[string]int64
+	if a := c.Asset; a != nil && !c.Collapse {
+		ids = make(map[string]int64, len(c.Rows))
+		for _, t := range c.Rows {
+			ids[t.Path] = a.TrackIDs[t.Path]
+		}
+		a.TrackIDs = ids
+	}
+	if err = saveTracks(ctx, tx, scanID, c.Rows, nil, ids); err != nil {
 		return err
 	}
 	for _, id := range c.Drop {
