@@ -24,7 +24,7 @@ export function useListsChanged(f: () => void) {
 let dismissHeartError: (() => void) | undefined;
 
 /** Puts a song into the favourites: one of the library (trackID), or an online one (online, its key). */
-export function Heart({ trackID, online, title, on, inline }: { trackID?: number; online?: string; title: string; on?: boolean; inline?: boolean }) {
+export function Heart({ trackID, online, title, on, inline, onChange, onError }: { trackID?: number; online?: string; title: string; on?: boolean; inline?: boolean; onChange?: (favorite: boolean) => void; onError?: (message: string | null) => void }) {
   const [now, setNow] = useState(!!on);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; toast?: Element; dismiss: () => void } | null>(null);
@@ -61,6 +61,17 @@ export function Heart({ trackID, online, title, on, inline }: { trackID?: number
     if (result) listsChanged();
   };
   const setBad = (message: string) => {
+    const modal = (removing || result) && !sheetClosed.current;
+    if (!modal && !inline && onError) {
+      dismissHeartError?.();
+      const dismiss = () => {
+        if (dismissHeartError === dismiss) dismissHeartError = undefined;
+        onError(null);
+      };
+      dismissHeartError = dismiss;
+      onError(message);
+      return;
+    }
     if (!button.current) return;
     dismissHeartError?.();
     const dismiss = () => setError(null);
@@ -77,6 +88,7 @@ export function Heart({ trackID, online, title, on, inline }: { trackID?: number
     try {
       const r = trackID ? await api.favorite(trackID, desired, targets) : await api.favoriteOnline(online!, desired, targets);
       if (current.current !== mine) { listsChanged(); return; }
+      onChange?.(r.favorite);
       setNow(r.favorite);
       setRemoving(null);
       if (r.targets?.some((t) => t.status === 'queued')) acquireChanged();

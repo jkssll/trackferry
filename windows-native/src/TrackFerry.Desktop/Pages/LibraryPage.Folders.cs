@@ -156,7 +156,8 @@ public sealed partial class LibraryPage
     private void ExpandAncestorsInTree(string activeId)
     {
         if (_treeIndex == null) return;
-        _expandedFolders.Add(_treeIndex.Tree.RootId);
+        if (!string.IsNullOrWhiteSpace(_treeIndex.Tree.RootId))
+            _expandedFolders.Add(_treeIndex.Tree.RootId);
         _treeIndex.AddPath(activeId, _expandedFolders, includeSelf: false);
     }
 

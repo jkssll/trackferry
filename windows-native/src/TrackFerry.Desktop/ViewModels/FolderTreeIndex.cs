@@ -7,7 +7,9 @@ internal sealed class FolderTreeIndex(FolderTreePayload tree)
 {
     internal FolderTreePayload Tree { get; } = tree;
     private readonly Dictionary<string, FolderNodeItem> _nodes = tree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-    private readonly ILookup<string, FolderNodeItem> _children = tree.Nodes.ToLookup(n => n.ParentId, StringComparer.Ordinal);
+    private readonly ILookup<string, FolderNodeItem> _children = tree.Nodes
+        .Where(n => !string.IsNullOrWhiteSpace(n.ParentId))
+        .ToLookup(n => n.ParentId, StringComparer.Ordinal);
 
     internal void AddPath(string id, HashSet<string> path, bool includeSelf = true)
     {
@@ -47,7 +49,7 @@ internal sealed class FolderTreeIndex(FolderTreePayload tree)
             foreach (var child in _children[node.Id]) Collect(child, depth + 1);
             if (allowed != null && rows.Count == index + 1) rows[index] = new Row(node, depth, false, open);
         }
-        if (_nodes.TryGetValue(Tree.RootId, out var root)) Collect(root, 0);
+        if (!string.IsNullOrWhiteSpace(Tree.RootId) && _nodes.TryGetValue(Tree.RootId, out var root)) Collect(root, 0);
         return rows;
     }
 }

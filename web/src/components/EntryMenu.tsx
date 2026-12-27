@@ -42,15 +42,17 @@ function alone(e: ListEntry): Playback | null {
 }
 
 /** What else can be done with a song of a list: play the list from it, put it next or last, keep it. */
-export function EntryMenu({ e, from, devices, navigate, list }: { e: ListEntry; from: Playback | null; devices: Device[]; navigate: (p: Place) => void;
+export function EntryMenu({ e, from, devices, navigate, list, say: externalSay, removing = false, onRemoving }: { e: ListEntry; from: Playback | null; devices: Device[]; navigate: (p: Place) => void;
   /** The playlist the song is shown in, when songs can be taken out of it. */
-  list?: { id: string; name: string } }) {
+  list?: { id: string; name: string }; say?: ReturnType<typeof useToast>[1]; removing?: boolean; onRemoving?: (busy: boolean) => void }) {
   const said = useServersSaid();
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const { overview: acq } = useAcquire(open && !localPlayer() && !e.track);
   const [target, setTarget] = useTarget(devices);
-  const [toast, say] = useToast();
+  const [ownToast, ownSay] = useToast();
+  const say = externalSay ?? ownSay;
+  const toast = externalSay ? null : ownToast;
   const tvs = useTVOutputs();
   const one = alone(e);
   const song = e.track ? { track_id: e.track.id } : e.key && e.state === 'online' ? { key: e.key, title: e.title, artist: e.artist, album: e.album } : null;
@@ -65,14 +67,16 @@ export function EntryMenu({ e, from, devices, navigate, list }: { e: ListEntry; 
     } catch (x) { say({ tone: 'bad', text: (x as Error).message }); }
   };
   const drop = async () => {
-    if (!list) return;
+    if (!list || removing) return;
     setOpen(false);
+    onRemoving?.(true);
     say({ tone: 'busy', text: `正在从「${list.name}」里移除` });
     try {
       const r = await api.removeFromList(list.id, e.ref);
       say({ tone: 'ok', text: r.changed ? `已从「${list.name}」里移除《${e.title}》` : `「${list.name}」里已经没有这首了` });
       listsChanged();
     } catch (x) { say({ tone: 'bad', text: (x as Error).message }); }
+    finally { onRemoving?.(false); }
   };
   const look = () => { setOpen(false); lookFor(`${e.title} ${e.artist}`.trim()); navigate({ page: 'search' }); };
   const download = async () => {
@@ -111,7 +115,7 @@ export function EntryMenu({ e, from, devices, navigate, list }: { e: ListEntry; 
             {!localPlayer() && !e.track && acq?.status.ready && <button type="button" onClick={() => void download()}><i>{downloadIcon}</i><span><b>转存到曲库</b><small>经{said}转存进曲库</small></span></button>}
             {e.track?.album_id && <button type="button" onClick={() => { setOpen(false); navigate({ page: 'library', kind: 'album', id: e.track!.album_id! }); }}><i>{icon('M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM12 9.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8z')}</i><span><b>看专辑</b><small>{e.track.album}</small></span></button>}
             {e.track && singers(e.artist).map((a) => <button key={a} type="button" onClick={() => { setOpen(false); navigate({ page: 'library', kind: 'artist', id: a }); }}><i>{icon('M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4.5 20c1-4.4 4-6 7.5-6s6.5 1.6 7.5 6')}</i><span><b>看歌手</b><small>{a}</small></span></button>)}
-            {list && <button type="button" className="pick-danger" onClick={drop}><i>{icon('M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5')}</i><span><b>从这个歌单移除</b><small>{list.name}</small></span></button>}
+            {list && <button type="button" className="pick-danger" disabled={removing} onClick={drop}><i>{icon('M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5')}</i><span><b>从这个歌单移除</b><small>{list.name}</small></span></button>}
             {!e.track && <button type="button" onClick={look}><i>{icon('M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20')}</i><span><b>去搜一下</b><small>{e.state === 'missing' ? '在线的平台都没找到能放的' : '换个版本'}</small></span></button>}
           </div>
         </Sheet>

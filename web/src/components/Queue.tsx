@@ -59,13 +59,16 @@ function End({ onSeen }: { onSeen: () => void }) {
 }
 
 function Songs({ rows, busy, onPlay, onRemove, order, onMore }: { rows: Row[]; onMore?: () => void; busy: string; onPlay: (r: Row) => void; onRemove: (r: Row) => void; order?: (row: Row) => ReactNode }) {
-  return <WindowedList className="q-songs" items={onMore ? [...rows, null] : rows}>{r => r ? (
-    <li key={r.key} className={[busy === r.key && 'q-busy', (r.why || r.prep?.state === 'dead') && 'q-dead'].filter(Boolean).join(' ')}>
-      <button type="button" className="q-song" disabled={!!busy} onClick={() => onPlay(r)} aria-label={`现在放${r.title}`}><Cover cover={r.cover} title={r.title} artist={r.artist} /><span><b>{r.title}</b><Line r={r} text={[r.artist, length(r.duration_ms), r.automatic && '随机接上', r.why].filter(Boolean).join('　')} /></span></button>
-      {order?.(r)}
-      <button type="button" className="q-x" disabled={!!busy} onClick={() => onRemove(r)} aria-label={`移出${r.title}`}>{busy === r.key ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>
-    </li>
-  ) : <End key="end" onSeen={onMore!} />}</WindowedList>;
+  return <>
+    <WindowedList className="q-songs" items={rows}>{(r, _, aria) => (
+      <li key={r.key} {...aria} className={[busy === r.key && 'q-busy', (r.why || r.prep?.state === 'dead') && 'q-dead'].filter(Boolean).join(' ')}>
+        <button type="button" className="q-song" disabled={!!busy} onClick={() => onPlay(r)} aria-label={`现在放${r.title}`}><Cover cover={r.cover} title={r.title} artist={r.artist} /><span><b>{r.title}</b><Line r={r} text={[r.artist, length(r.duration_ms), r.automatic && '随机接上', r.why].filter(Boolean).join('　')} /></span></button>
+        {order?.(r)}
+        <button type="button" className="q-x" disabled={!!busy} onClick={() => onRemove(r)} aria-label={`移出${r.title}`}>{busy === r.key ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>
+      </li>
+    )}</WindowedList>
+    {onMore && <ol className="q-more"><End key={rows.length} onSeen={onMore} /></ol>}
+  </>;
 }
 
 /** What is on, what comes, and the way out of either. */

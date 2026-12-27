@@ -107,7 +107,7 @@ public sealed partial class TrackTableView : UserControl
         if (repository is null) return;
         var generation = ++_pageGeneration;
         _nextPage = null;
-        ViewModel.SetFilter("");
+        ViewModel.Clear();
         if (_query.Length == 0)
         {
             await LoadPageAsync(generation, first: true);
@@ -199,9 +199,11 @@ public sealed partial class TrackTableView : UserControl
     private void OnSortSpecClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.AudioSpec);
     private void OnSortDurationClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.Duration);
 
-    private void ToggleSort(TrackSortColumn col)
+    private async void ToggleSort(TrackSortColumn col)
     {
-        _ = ViewModel.ToggleSort(col);
+        var task = ViewModel.ToggleSort(col);
+        UpdateSortHeaders();
+        await task;
         UpdateSortHeaders();
     }
 

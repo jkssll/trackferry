@@ -51,10 +51,12 @@ async function inOrder(target: string) {
 }
 
 /** Sends something to the output chosen, and says how it went. */
-export function usePlayOn(devices: Device[]) {
+export function usePlayOn(devices: Device[], externalSay?: ReturnType<typeof useToast>[1]) {
   const [target] = useTarget(devices);
   const [busy, setBusy] = useState(false);
-  const [toast, say] = useToast();
+  const [ownToast, ownSay] = useToast();
+  const say = externalSay ?? ownSay;
+  const toast = externalSay ? null : ownToast;
   const speaker = connected(devices).find((d) => d.device_id === target);
   const tv = activeTV(target);
   const output = tv?.name ?? (speaker ? deviceTitle(speaker) : hereName);
@@ -93,8 +95,8 @@ export const playGlyph = (
 
 /** ordered: a list with an order of its own; while the output shuffles, a second button plays it
  *  in that order (and leaves the output so). */
-export function Play({ what, title, devices, label, ordered }: { what: Playback; title: string; devices: Device[]; label?: string; ordered?: string }) {
-  const { target, output, busy, toast, go } = usePlayOn(devices);
+export function Play({ what, title, devices, label, ordered, say }: { what: Playback; title: string; devices: Device[]; label?: string; ordered?: string; say?: ReturnType<typeof useToast>[1] }) {
+  const { target, output, busy, toast, go } = usePlayOn(devices, say);
   const icon = busy ? <span className="spinner spinner-tiny" /> : playGlyph;
   return <span className={`play ${label ? 'play-label' : ''}`}>
     <button type="button" className={label ? 'btn btn-small' : 'play-hit'} disabled={busy} aria-label={`播放${title}，${output}`} title={`播放到${output}`} onClick={() => go(what)}>

@@ -1192,8 +1192,8 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
                     </div>
                   </header>
                   <WindowedList as="ul" items={detail.children} className={`folder-grid ${childLayout === 'list' ? 'is-list' : 'is-gallery'}`}>
-                    {(child) => (
-                      <li key={child.id} className="folder-card">
+                    {(child, _, aria) => (
+                      <li key={child.id} {...aria} className="folder-card">
                         <a
                           className="folder-card-link"
                           href={href({ page: 'library', kind: 'folder', id: child.id })}

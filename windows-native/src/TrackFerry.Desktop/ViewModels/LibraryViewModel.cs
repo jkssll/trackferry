@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using TrackFerry.CoreBridge.Diagnostics;
 using TrackFerry.CoreBridge.Models;
 
 namespace TrackFerry.Desktop.ViewModels;
@@ -70,6 +71,8 @@ public sealed partial class LibraryViewModel : ObservableObject
 
     public Task ToggleSort(TrackSortColumn column)
     {
+        var previousColumn = SortColumn;
+        var previousDescending = SortDescending;
         if (SortColumn == column)
         {
             SortDescending = !SortDescending;
@@ -79,7 +82,16 @@ public sealed partial class LibraryViewModel : ObservableObject
             SortColumn = column;
             SortDescending = false;
         }
-        return SortAsync();
+        return SortAsync(previousColumn, previousDescending);
+    }
+
+    public void Clear(string filter = "")
+    {
+        _revision++;
+        FilterText = filter ?? string.Empty;
+        _sourceTracks = [];
+        _ordered = [];
+        if (_rows.Count != 0) _rows.Clear();
     }
 
     public void SetFilter(string query)
@@ -105,7 +117,7 @@ public sealed partial class LibraryViewModel : ObservableObject
         _rows.Replace(seq);
     }
 
-    private async Task SortAsync()
+    private async Task SortAsync(TrackSortColumn? rollbackColumn = null, bool rollbackDescending = false)
     {
         var revision = ++_revision;
         var column = SortColumn;
@@ -117,7 +129,27 @@ public sealed partial class LibraryViewModel : ObservableObject
             // 翻页会追加，后台只看这一次的快照。切换列表后旧行不能配上新歌单编号。
             if (_ordered.Count == 0 && _rows.Count != 0) _rows.Clear();
             var snapshot = _sourceTracks.ToArray();
-            var sorted = await Task.Run(() => Sort(snapshot, column, descending));
+            IReadOnlyList<TrackItem> sorted;
+            try
+            {
+                sorted = await Task.Run(() => Sort(snapshot, column, descending));
+            }
+            catch (Exception ex)
+            {
+                DiagLog.W("曲库", "后台排序失败，保留当前列表", ex);
+                if (revision != _revision) return;
+                if (rollbackColumn is { } col)
+                {
+                    SortColumn = col;
+                    SortDescending = rollbackDescending;
+                }
+                if (_ordered.Count == 0)
+                {
+                    _ordered = _sourceTracks;
+                    ApplyFilter();
+                }
+                return;
+            }
             if (revision != _revision) return;
             _ordered = sorted;
         }

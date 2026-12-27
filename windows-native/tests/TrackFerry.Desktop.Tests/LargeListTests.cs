@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using TrackFerry.CoreBridge.Data;
+using TrackFerry.CoreBridge.Diagnostics;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.ViewModels;
 using Xunit;
@@ -127,5 +128,53 @@ public sealed class LargeListTests
         Assert.Equal(2500, result.Tracks.Sum(t => t.Duration.TotalHours), 5);
         Assert.Equal(49998, result.IndexFor(result.Resume));
         Assert.Equal(0, context.Calls);
+    }
+
+    [Fact]
+    public async Task ClearingBeforePageResetPreventsStaleBackgroundSortFromOverwriting()
+    {
+        var view = new LibraryViewModel();
+        await view.LoadExplicitTracks(Enumerable.Range(1, 50000).Reverse().Select(Song).ToList());
+        var staleSort = view.ToggleSort(TrackSortColumn.Title);
+        view.Clear();
+        await staleSort;
+        Assert.Empty(view.DisplayedTracks);
+    }
+
+    [Fact]
+    public async Task BackgroundSortExceptionLogsAndKeepsCurrentTracks()
+    {
+        DiagLog.Clear();
+        var view = new LibraryViewModel();
+        var tracks = Enumerable.Range(1, 5000).Select(Song).ToList();
+        tracks[^1] = null!;
+        await view.LoadExplicitTracks(tracks);
+        Assert.Equal(5000, view.DisplayedTracks.Count);
+
+        await view.ToggleSort(TrackSortColumn.Title);
+        Assert.Equal(5000, view.DisplayedTracks.Count);
+        Assert.Equal(TrackSortColumn.Default, view.SortColumn);
+        Assert.Contains(DiagLog.Snapshot(), e => e.Level == DiagLevel.Warn && e.Message.Contains("排序"));
+
+        // 已选中排序列时加载新列表若后台排序抛错，应回退保留原序列表，不能停在空白。
+        await view.LoadExplicitTracks(Enumerable.Range(1, 10).Select(Song).ToList());
+        await view.ToggleSort(TrackSortColumn.Title);
+        Assert.Equal(TrackSortColumn.Title, view.SortColumn);
+        await view.LoadExplicitTracks(tracks);
+        Assert.Equal(5000, view.DisplayedTracks.Count);
+    }
+
+    [Fact]
+    public void TreeIgnoresBlankParentAndRootIdsWithoutInfiniteRecursion()
+    {
+        var nodes = new List<FolderNodeItem>
+        {
+            new("", "", "空根", "", "", "", null, [], 0, 0, 0, 0, false, false),
+            new("a", "", "顶层", "", "", "", null, [], 1, 1, 0, 0, false, false),
+        };
+        var index = new FolderTreeIndex(new FolderTreePayload(true, true, "", false, nodes, []));
+        var rows = index.Rows("", [""], out var hits);
+        Assert.Empty(rows);
+        Assert.Equal(0, hits);
     }
 }

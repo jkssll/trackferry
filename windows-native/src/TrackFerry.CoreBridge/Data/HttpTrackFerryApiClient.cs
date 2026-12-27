@@ -213,12 +213,12 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 CheckTokenRejection(resp, sentToken);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    if (resp.StatusCode == HttpStatusCode.Forbidden) CheckMode(resp, await resp.Content.ReadAsStringAsync(ct));
+                    if (resp.StatusCode == HttpStatusCode.Forbidden) CheckMode(resp, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(!folder));
                     if (folder)
                         resp.EnsureSuccessStatusCode();
                     return null;
                 }
-                var text = await resp.Content.ReadAsStringAsync(ct);
+                var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(!folder);
                 return string.IsNullOrWhiteSpace(text) ? null : JsonDocument.Parse(text);
             }
         }

@@ -5,7 +5,6 @@ import { api, ApiError, type ListInfo, type PlaylistSource, type SongRef, type W
 import { summarizeBatchTargets } from '../batchSelection';
 import { acquireChanged } from './Acquire';
 import { listsChanged } from './Heart';
-import { WindowedList } from './WindowedList';
 import { Sheet } from './Sheet';
 import { useToast } from './Toast';
 import { WriteResults } from './WriteResults';
@@ -155,8 +154,6 @@ export function AddToSheet({ song, songs, title, onClose, onDone, say }: { song?
     if (group) group.push(item);
     else groups.set(key, [item]);
   }
-  // 每张歌单单独一行，同名的保留原来的「全都加」入口。
-  const choices = [...groups.values()].flatMap<ListInfo | ListInfo[]>(items => items.length > 1 ? [...items, items] : items);
   const failed = report?.targets.filter((target) => target.status === 'failed').map((target) => target.id) ?? [];
   const close = () => {
     if (busy && batch) setMinimized(true);
@@ -185,19 +182,20 @@ export function AddToSheet({ song, songs, title, onClose, onDone, say }: { song?
         {(!online || canRemoteAcquire) && locations.length > 1 && !making && <ListSourcePicker sources={[{ id: 'all', name: '全部歌单' }, ...locations]} value={source} onChange={setSource} disabled={busy} />}
         {(data?.unavailable?.length ?? 0) > 0 && <p className="sheet-note">{data!.unavailable!.map((entry) => entry.name).join('、')}的歌单暂时读不到。</p>}
         {!data && !error && <p className="center"><span className="spinner" /></p>}
-        {making ? <NewList busyText="正在新建并加入" sources={online && !canRemoteAcquire ? [local] : locations} initial={source === 'all' ? 'local' : source} onCancel={() => setMaking(false)} onMade={(l) => put(l.name, [l.guid])} /> : data && <WindowedList as="div" className="picks" items={[null, ...choices]}>
-          {item => {
-            if (!item) return <button key="new" type="button" className="pick-new" disabled={busy} onClick={() => setMaking(true)}><i>{plusIcon}</i><span><b>{(online && !canRemoteAcquire) || locations.length < 2 ? '新建本地歌单' : '新建歌单'}</b><small>{batch ? `建好就把这 ${batch.length} 首放进去` : '建好就把这首放进去'}</small></span></button>;
-            if (!Array.isArray(item)) return <button key={item.guid} type="button" disabled={busy} onClick={() => put(item.name, [item.guid])}>
+        {making ? <NewList busyText="正在新建并加入" sources={online && !canRemoteAcquire ? [local] : locations} initial={source === 'all' ? 'local' : source} onCancel={() => setMaking(false)} onMade={(l) => put(l.name, [l.guid])} /> : data && <div className="picks">
+          <button type="button" className="pick-new" disabled={busy} onClick={() => setMaking(true)}><i>{plusIcon}</i><span><b>{(online && !canRemoteAcquire) || locations.length < 2 ? '新建本地歌单' : '新建歌单'}</b><small>{batch ? `建好就把这 ${batch.length} 首放进去` : '建好就把这首放进去'}</small></span></button>
+          {[...groups.values()].flatMap((items) => {
+            // 每张歌单单独一行，点哪张进哪张；几个曲库里有完全同名的，再多给一行「全都加」，要用户明确选。
+            const rows = items.map((item) => <button key={item.guid} type="button" disabled={busy} onClick={() => put(item.name, [item.guid])}>
               <i>{listIcon}</i><span><b>{item.name}</b><small>{`${locations.length > 1 ? `${item.from || local.name} · ` : ''}${item.trackCount} 首`}</small></span>
-            </button>;
-            const items = item;
-            return <button key={`all:${items[0].guid}`} type="button" className="pick-all" disabled={busy} onClick={() => put(items[0].name, items.map((item) => item.guid))}>
+            </button>);
+            if (items.length > 1) rows.push(<button key={`all:${items[0].guid}`} type="button" className="pick-all" disabled={busy} onClick={() => put(items[0].name, items.map((item) => item.guid))}>
               <i>{listIcon}</i><span><b>{items[0].name}（全部 {items.length} 张）</b><small>{items.map((item) => item.from || local.name).join('、')}都加一份</small></span>
-            </button>;
-          }}
-        </WindowedList>}
-        {data && !making && groups.size === 0 && source !== 'all' && source !== 'local' && <p className="sheet-note">这个曲库还没有歌单。</p>}
+            </button>);
+            return rows;
+          })}
+          {groups.size === 0 && source !== 'all' && source !== 'local' && <p className="sheet-note">这个曲库还没有歌单。</p>}
+        </div>}
       </>}
     </Sheet>
   );

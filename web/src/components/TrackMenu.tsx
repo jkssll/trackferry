@@ -18,11 +18,13 @@ import { localPlayer } from '../experience';
 const icon = (d: string) => <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
 /** What else can be done with a song of the library. */
-export function TrackMenu({ track, from, devices, navigate }: { track: Track; from: Playback; devices: Device[]; navigate: (p: Place) => void }) {
+export function TrackMenu({ track, from, devices, navigate, say: externalSay }: { track: Track; from: Playback; devices: Device[]; navigate: (p: Place) => void; say?: ReturnType<typeof useToast>[1] }) {
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [target, setTarget] = useTarget(devices);
-  const [toast, say] = useToast();
+  const [ownToast, ownSay] = useToast();
+  const say = externalSay ?? ownSay;
+  const toast = externalSay ? null : ownToast;
   const list = connected(devices);
   const tvs = useTVOutputs();
   const tv = activeTV(target);
