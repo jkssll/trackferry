@@ -288,7 +288,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 			albums, artists, catalogTag = clientCatalog(view)
 			playlists = s.clientPlaylistSummaries(ctx)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeListJSON(w, r, len(albums)+len(artists)+len(playlists), map[string]any{
 			"version":              latestVersion,
 			"latest_version":       latestVersion,
 			"full_sync":            true,
@@ -381,7 +381,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(deletedPlaylistIDs)
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeListJSON(w, r, len(albums)+len(artists)+len(playlists), map[string]any{
 		"version":              pageVersion,
 		"latest_version":       latestVersion,
 		"full_sync":            false,

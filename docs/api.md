@@ -120,6 +120,8 @@
 
 ## 曲库与音源
 
+目录树、目录详情和整份返回的大列表支持按请求头 `Accept-Encoding: gzip` 压缩，并返回 `Vary: Accept-Encoding`。大目录首批歌曲写完就刷新压缩流和 HTTP 响应。后续每写完一块数据，服务端重新计写入超时。默认期限为 30 秒。
+
 音乐文件夹的 CUE 单曲使用普通曲目的接口和鉴权。原音质、时长、长度、Range 和 media_version 对应独立单曲。配置转码时只将这首的音频送入已有转码器。扫描报告在 skipped_by 和 skipped_some 说明未分轨的原因和示例。
 
 飞牛 CUE 分轨和 DTS 歌曲沿用现有曲目编号、鉴权和取流地址。同步报告的可选字段 `cue_pending` 表示待核验首数，多来源时飞牛的明细在 `parts`。核验失败的原因和例子仍在 `skipped_by`、`skipped_some`。

@@ -13,13 +13,8 @@ import (
 	"trackferry/internal/store"
 )
 
-// Skip pretty printing large directory and queue payloads.
-func writeFolderJSON(w http.ResponseWriter, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		logErr("写入目录响应失败", "folders", err)
-	}
+func writeFolderJSON(w http.ResponseWriter, r *http.Request, value any) {
+	sendList(w, r, func(dst io.Writer, _ func() error) error { return json.NewEncoder(dst).Encode(value) })
 }
 
 type folderTreeNodeView struct {
@@ -64,7 +59,7 @@ func (s *Server) writeFoldersTree(w http.ResponseWriter, r *http.Request) {
 			InheritedExcluded: inherited,
 		})
 	}
-	writeFolderJSON(w, map[string]any{
+	writeFolderJSON(w, r, map[string]any{
 		"enabled":         enabled,
 		"available":       ft.Available,
 		"root_id":         ft.RootID,
@@ -180,22 +175,18 @@ func (s *Server) writeFolderDetail(w http.ResponseWriter, r *http.Request, mapTr
 	}
 	if len(detail.Tracks) <= folderBatchSize {
 		fields["tracks"] = mapTracks(view, detail.Tracks)
-		writeFolderJSON(w, fields)
+		writeFolderJSON(w, r, fields)
 		return
 	}
 	// 整层只取一次快照。tracks 是原来按键名排序的最后一项，分批编码后仍与旧响应逐字节相同。
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := writeFolderBatches(ctx, w, fields, detail.Tracks, func(rows []store.TrackRow) any {
-		return mapTracks(view, rows)
-	}); err != nil && ctx.Err() == nil {
-		logErr("写入目录响应失败", "folders", err)
-	}
+	sendList(w, r, func(dst io.Writer, flush func() error) error {
+		return writeFolderBatches(ctx, dst, flush, fields, detail.Tracks, func(rows []store.TrackRow) any { return mapTracks(view, rows) })
+	})
 }
 
 const folderBatchSize = 256
 
-func writeFolderBatches(ctx context.Context, w http.ResponseWriter, fields map[string]any, rows []store.TrackRow, convert func([]store.TrackRow) any) error {
+func writeFolderBatches(ctx context.Context, w io.Writer, flush func() error, fields map[string]any, rows []store.TrackRow, convert func([]store.TrackRow) any) error {
 	header, err := json.Marshal(fields)
 	if err != nil {
 		return err
@@ -221,7 +212,7 @@ func writeFolderBatches(ctx context.Context, w http.ResponseWriter, fields map[s
 			return err
 		}
 		if first {
-			if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			if err := flush(); err != nil {
 				return err
 			}
 		}
