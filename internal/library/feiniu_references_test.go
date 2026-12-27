@@ -109,7 +109,7 @@ func TestFeiniuThirdTrackRecovery(t *testing.T) {
 		for _, upgrade := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/upgrade=%t", mode, upgrade), func(t *testing.T) {
 				ctx := t.Context()
-				group := cueListing(1, "霜桥/潮声.flac", 426, 209000, 420000, 683000, 916000, 1188000, 1420000, 1690000, 1939000, 2162000)
+				group := cueListing(1, "霜桥/潮声.flac", 426, 209000, 420000, 683195, 916000, 1188000, 1420000, 1690000, 1939000, 2162000)
 				var singles []feiniu.Song
 				for i, name := range []string{"小径", "白桦", "潮声", "钟楼", "远树", "竹影", "流沙", "孤岛", "山风", "归帆"} {
 					group[i].Title = name

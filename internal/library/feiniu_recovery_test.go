@@ -137,6 +137,9 @@ func TestFeiniuCueDurationBounds(t *testing.T) {
 		{"pair rounded", 499, []int{232000, 268000}, "", false},
 		{"short tail", 500, []int{231000, 268000, 1000}, "", false},
 		{"pregap", 500, []int{231000, 268574}, "", false},
+		{"short long pair", 801, []int{800000, 13000}, "", false},
+		{"short unknown end", 898, []int{800000, 100000, 0}, "", false},
+		{"short by five", 1095, []int{900000, 200000, 0}, "", false},
 		{"long album rounded", 4990, slices.Repeat([]int{232000, 268000}, 10), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

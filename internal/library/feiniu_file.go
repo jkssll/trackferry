@@ -38,8 +38,8 @@ type cueGroup struct {
 }
 
 // cueFile tells a leftover sheet from an album. The listed lengths must overrun
-// the file (a pregap or an unknown length only lowers the sum, and each may have
-// been rounded to a second), and the file must be about as long as one cut.
+// the file by far (a real album is at most a little short, and each length may
+// have been rounded to a second), and the file must be about as long as one cut.
 func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old store.FeiniuCueFile) (store.FeiniuCueFile, cueKind) {
 	none := store.FeiniuCueFile{}
 	if len(group) < 2 || reader == nil || group[0].Track.Cue == nil {
@@ -95,7 +95,7 @@ func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old stor
 	}
 	ms := file.Meta.Duration.Milliseconds()
 	switch {
-	case ms+tolerance >= listed:
+	case ms+max(tolerance, ms/20) >= listed:
 		return file, cueWhole
 	case ms <= longest+cueLengthGap:
 		return file, cueSingle
@@ -207,7 +207,7 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 		dir := path.Dir(g.path)
 		tracks, songs := cueTracks(g.rows), append(slices.Clip(dirs[dir]), g.song)
 		g.kind = cueWhole
-		if i := slices.Index(matchCue(g.path, tracks, songs), len(songs)-1); i >= 0 && tracks[i].DurationMS <= 0 {
+		if i := slices.Index(matchCue(tracks, songs), len(songs)-1); i >= 0 && tracks[i].DurationMS <= 0 {
 			g.kind, dirs[dir] = cueSingle, songs
 		}
 	}
@@ -283,7 +283,7 @@ func (l *Library) cueNeighbours(ctx context.Context, dirs map[string][]*store.Tr
 // cut the first one only lends the GUID the file streams by.
 func (l *Library) recoverSingle(g *cueGroup, songs, real []*store.TrackRow) {
 	tracks := cueTracks(g.rows)
-	g.match = matchCue(g.path, tracks, songs)
+	g.match = matchCue(tracks, songs)
 	own := slices.Index(songs, g.song)
 	i := slices.Index(g.match, own)
 	chosen := g.rows[max(i, 0)]
@@ -408,7 +408,7 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 			continue
 		}
 		songs := dirs[path.Dir(p)]
-		for i, j := range matchCue(p, f.Tracks, songs) {
+		for i, j := range matchCue(f.Tracks, songs) {
 			from := RemotePrefix + f.Tracks[i].GUID
 			refs[from] = ""
 			if j >= 0 {
