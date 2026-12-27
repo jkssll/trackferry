@@ -67,3 +67,26 @@ func TestCueUpgradeFrom131(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishCueOnlyReassignsOccupiedID(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	must(t, st.SaveTracks(ctx, 1, []TrackRow{{Path: "other.wav"}, {Path: "gone.wav"}}, nil))
+	old, err := st.Tracks(ctx)
+	must(t, err)
+	must(t, st.DropTracks(ctx, []int64{old[1].ID}))
+	const first, second = "@cue/a/0.wav", "@cue/a/8000.wav"
+	a := CueAsset{ID: "a", Path: "disc.wav", TrackIDs: map[string]int64{first: old[0].ID, second: old[1].ID}}
+	must(t, st.PublishCue(ctx, 2, CueChange{Asset: &a, Rows: []TrackRow{{Path: first}, {Path: second}}}))
+	rows, err := st.Tracks(ctx)
+	must(t, err)
+	ids := map[string]int64{}
+	for _, r := range rows {
+		ids[r.Path] = r.ID
+	}
+	saved, err := st.CueAsset(ctx, "", a.Path, "")
+	must(t, err)
+	if ids["other.wav"] != old[0].ID || ids[second] != old[1].ID || ids[first] <= old[1].ID || saved.TrackIDs[first] != ids[first] || saved.TrackIDs[second] != ids[second] {
+		t.Fatalf("tracks = %v, saved IDs = %v", ids, saved.TrackIDs)
+	}
+}

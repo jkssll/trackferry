@@ -148,3 +148,29 @@ func TestCueRestoresAfterWholeMoved(t *testing.T) {
 		t.Fatal(items, err)
 	}
 }
+
+// 先复制整轨、扫描，再删除旧文件。两处整轨都已入库时也要归还原编号。
+func TestCueRestoresAfterWholeCopiedThenMoved(t *testing.T) {
+	wav := wave(3)
+	l, dir := newLib(t, map[string][]byte{"a/disc.wav": wav, "a/disc.cue": []byte(sheet)})
+	scan(t, l, 2)
+	original := l.AllTracks()
+	if err := os.Remove(filepath.Join(dir, "a/disc.cue")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	put(t, dir, "b/disc.wav", wav)
+	scan(t, l, 2)
+	if err := os.Remove(filepath.Join(dir, "a/disc.wav")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "b/disc.cue", []byte(sheet))
+	for range 3 {
+		scan(t, l, 2)
+		for _, song := range original {
+			if got, ok := l.Track(song.ID); !ok || got.Path != song.Path || got.Cue == nil || got.Cue.Local.Path != "b/disc.wav" {
+				t.Fatalf("track %d became %+v", song.ID, got)
+			}
+		}
+	}
+}

@@ -535,9 +535,12 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	}
 	old := s.previous[a.Path]
 	prior := s.known[rel]
-	// 唯一指纹认回了搬走的专辑时，旧目录的临时整轨可能还占着原编号。
-	if prior.ID == 0 && a.Path != "" && a.Path != rel {
-		prior = s.known[a.Path]
+	// 先复制再删原件时，两处整轨都可能在库里。原编号在旧目录那一份上。
+	if original := s.known[a.Path]; a.Path != rel && original.ID != 0 {
+		if prior.ID != 0 {
+			c.Drop = append(c.Drop, prior.ID)
+		}
+		prior = original
 	}
 	_, _ = f.Seek(0, io.SeekStart)
 	meta, _ := audio.ReadMeta(f, ext, fi.Size())

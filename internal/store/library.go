@@ -192,7 +192,14 @@ func saveTracks(ctx context.Context, tx *sql.Tx, scanID int64, changed []TrackRo
 			}
 			var restore any
 			if old := cueIDs[t.Path]; old > 0 {
-				restore = old
+				// 旧编号若已有别的归属，只让这一首按路径更新或取新号。
+				var occupied bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=? AND path<>?)", old, t.Path).Scan(&occupied); err != nil {
+					return err
+				}
+				if !occupied {
+					restore = old
+				}
 			}
 			if err := upsert.QueryRowContext(ctx,
 				restore, t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo, t.FilePath, cue).Scan(&id); err != nil {
