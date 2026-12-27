@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -125,12 +126,14 @@ internal fun rememberSongArt(nas: NasConnection?, id: String, title: String, art
     var cover by remember(nas, id, title, artist, large) {
         mutableStateOf(nas?.peekSongArt(id, title, artist, album, large, quick))
     }
-    LaunchedEffect(nas, id, title, artist, large) {
+    val offline = LocalCarFrame.current != null && carOffline()
+    LaunchedEffect(nas, id, title, artist, large, offline) {
         if (nas == null) return@LaunchedEffect
         nas.peekSongArt(id, title, artist, album, large, quick)?.let { cover = it; return@LaunchedEffect }
         if (quick) kotlinx.coroutines.delay(45)
         try {
             cover = withContext(ArtIO) {
+                if (offline) return@withContext CarStore.picture(CarStore.artName(id, title, artist, album), if (large) 600 else 160)
                 (if (id.isNotBlank()) nas.artwork(id, large) else null)
                     ?: nas.findArtwork(title, artist, album, large, quick)
             }
@@ -168,6 +171,7 @@ internal fun FerryBrand() {
 internal fun TideBackdrop(tone: Color, playback: Boolean = false) {
     val rich = remember(tone) { enrichStageTone(tone) }
     val washState = animateColorAsState(rich, tween(520), label = "cover tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
     Box(
         Modifier.fillMaxSize().drawWithCache {
             val leftScrim = Brush.horizontalGradient(

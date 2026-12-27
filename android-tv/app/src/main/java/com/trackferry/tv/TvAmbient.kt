@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -149,12 +150,15 @@ private class CachedStageBrushes {
     var color: Color = Color.Unspecified
     var primaryGlow: Brush? = null
     var secondaryGlow: Brush? = null
+    var pulseGlow: Brush? = null
 
-    fun ensure(size: Size, primary: Color) {
+    fun ensure(size: Size, primary: Color, focus: Offset) {
         if (this.size == size && this.color == primary && primaryGlow != null) return
         this.size = size
         this.color = primary
         val secondary = shiftHue(primary, 36f)
+        pulseGlow = Brush.radialGradient(listOf(primary.copy(alpha = .20f), Color.Transparent),
+            Offset(size.width * focus.x, size.height * focus.y), size.width * .44f)
         primaryGlow = Brush.radialGradient(
             listOf(primary.copy(alpha = .78f), primary.copy(alpha = .34f), Color.Transparent),
             center = Offset(size.width * .84f, size.height * .05f),
@@ -180,6 +184,7 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
     val rich = remember(tone) { enrichStageTone(tone) }
     val calm by Motion.calm.collectAsState()
     val washState = animateColorAsState(rich, if (calm) androidx.compose.animation.core.snap() else tween(520), label = "stage tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
 
     val driftState = remember { mutableFloatStateOf(0f) }
     val pulseState = remember { mutableFloatStateOf(0f) }
@@ -232,7 +237,7 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
         }
     }
 
-    val glowCache = remember { CachedStageBrushes() }
+    val glowCache = remember(focus) { CachedStageBrushes() }
     Box(
         modifier.fillMaxSize().drawWithCache {
             val leftScrim = Brush.horizontalGradient(
@@ -253,19 +258,16 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
                 if (cs != null) flow(cs, drift, alpha = .38f * sf)
 
                 val wash = washState.value
-                glowCache.ensure(size, wash)
+                glowCache.ensure(size, wash, focus)
                 glowCache.primaryGlow?.let { drawRect(it) }
                 glowCache.secondaryGlow?.let { drawRect(it) }
 
                 val pulse = pulseState.floatValue
                 if (pulse > 0.02f) {
                     val light = Offset(size.width * focus.x, size.height * focus.y)
-                    val radius = size.width * (.44f + .05f * pulse)
-                    drawCircle(
-                        Brush.radialGradient(listOf(wash.copy(alpha = .20f * pulse), Color.Transparent), light, radius),
-                        radius = radius,
-                        center = light,
-                    )
+                    scale(1f + .05f / .44f * pulse, light) {
+                        glowCache.pulseGlow?.let { drawCircle(it, size.width * .44f, light, alpha = pulse) }
+                    }
                 }
 
                 drawRect(leftScrim)
