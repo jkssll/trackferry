@@ -296,6 +296,24 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 const browser = await launchBrowser();
 
 try {
+  // 没有本机转码器时，收回的单曲直接播原文件，不应一直查询省流副本。
+  {
+    const ctx = await browser.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    await seedHereQueue(page, { song: { key: 't1', n: 1, track_id: 1, title: '潮声', artist: '山雀', duration_ms: 30000 } });
+    await page.addInitScript(() => localStorage.setItem('trackferry.kbps.home', '128'));
+    const queries = [];
+    await page.route('**/api/tech?*', (route) => {
+      queries.push(new URL(route.request().url()).searchParams.get('kbps'));
+      return route.fulfill({ json: { original_only: true, format: 'flac', tier: 'lossless', label: 'FLAC', known: true, origin: 'feiniu', origin_name: '飞牛音乐' } });
+    });
+    await page.goto(base + '/#/home');
+    await page.locator('button.tech-pill').waitFor({ timeout: 6000 });
+    await page.waitForTimeout(3300);
+    assert.deepEqual(queries, ['128']);
+    await ctx.close();
+  }
+
   // 飞牛分轨和 DTS 有固定音质。窄屏仍看得清码率，展开后不会误选其他码率。
   for (const dts of [false, true]) {
     const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, serviceWorkers: 'block' });

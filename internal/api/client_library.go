@@ -558,8 +558,9 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 		}
 
 		local := t.Cue != nil && t.Cue.Local != nil
-		if local && !s.Stream.FFmpeg() || s.Library.OriginalOnly(t.Path) {
-			kbps = 0
+		recovered := s.Library.OriginalOnly(t.Path)
+		if (local || recovered) && !s.Stream.FFmpeg() {
+			kbps, quality, codec = 0, "original", ""
 		}
 		aac := codec == "aac"
 		etag := trackETag(t, quality, codec)
@@ -592,7 +593,7 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 				s.Log.Warn("客户端　转码失败，回退原文件", "歌", label, "码率", kbps, "原因", err)
 			}
 		}
-		if local && download && kbps > 0 {
+		if (local || recovered) && download && kbps > 0 {
 			fname := safeDownloadFilename(t, 0, false)
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", fname, url.PathEscape(fname)))
 		}

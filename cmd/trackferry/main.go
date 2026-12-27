@@ -1214,7 +1214,8 @@ func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Man
 		format := all[0].t.Format
 		all = slices.DeleteFunc(all, func(c copyAt) bool { return c.t.Format != format })
 		ext := format
-		if ext == "alac" {
+		// Preserve ALAC for the local lossless-to-MP3 decision.
+		if ext == "alac" && !lib.OriginalOnly(rel) {
 			ext = "m4a"
 		}
 		return func(ctx context.Context, rng string) (resp *http.Response, err error) {

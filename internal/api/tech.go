@@ -24,6 +24,7 @@ type techView struct {
 	From          string `json:"from,omitempty"`
 	DTS           bool   `json:"dts,omitempty"`
 	Cue           bool   `json:"cue,omitempty"`
+	OriginalOnly  bool   `json:"original_only,omitempty"`
 	MissingTailMS int64  `json:"missing_tail_ms,omitempty"`
 	// Where a library song is kept: folder | feiniu | server; Brand is the server's software.
 	Origin     string `json:"origin,omitempty"`
@@ -88,6 +89,7 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v := s.trackTech(t)
+		v.OriginalOnly = s.Library.OriginalOnly(t.Path) && (s.Stream == nil || !s.Stream.FFmpeg())
 		// ?kbps: what a browser that asked for that rate plays, once the copy is made.
 		aac := q.Get("codec") == "aac"
 		if kbps, _ := strconv.Atoi(q.Get("kbps")); kbps > 0 && s.smaller(t, kbps) && s.Stream.HasAt(t.Path, kbps, aac) {

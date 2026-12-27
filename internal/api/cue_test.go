@@ -18,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"trackferry/internal/audio"
 	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
 	"trackferry/internal/media/flac"
+	"trackferry/internal/store"
 	"trackferry/internal/stream"
 	"trackferry/internal/takeover"
 )
@@ -518,5 +520,96 @@ func TestLocalCueFLACStreamDownloadAndWebKitMP4(t *testing.T) {
 	s.Stream.ServeHTTP(spRec, httptest.NewRequest("GET", sh.URL, nil))
 	if spRec.Code != 200 || !bytes.Equal(spRec.Body.Bytes(), singleFLAC) {
 		t.Fatalf("speaker serve: code=%d len=%d", spRec.Code, spRec.Body.Len())
+	}
+}
+
+type recoveredCache struct{ library.CueCache }
+
+func (recoveredCache) Scope() string { return "fixture" }
+
+type recoveredServer struct{ library.FeiniuAPI }
+
+func (recoveredServer) Ready() bool  { return true }
+func (recoveredServer) Linked() bool { return true }
+
+func TestFeiniuRecoveredPlayback(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := setupClientTestServer(t)
+	lib := s.Library
+	lib.Servers = []library.Server{library.Feiniu{FeiniuAPI: recoveredServer{}}}
+	lib.CueCache = recoveredCache{}
+	row := store.TrackRow{GUID: "whole", Path: "fn:whole", FilePath: "霜桥/潮声.flac", Title: "潮声", Format: "flac", DurationMS: 263200, Size: 28 << 20}
+	file := store.FeiniuCueFile{Key: "header", Single: row.GUID, Meta: audio.Meta{Duration: 263200 * time.Millisecond}, Tracks: []store.FeiniuCueTrack{{GUID: "part"}}}
+	if err := s.Store.SaveFeiniuCues(ctx, 1, lib.CueCache.Scope(), store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{row.FilePath: file}}, []store.TrackRow{row}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !lib.OriginalOnly(row.Path) {
+		t.Fatal("not recovered")
+	}
+	got, _ := lib.ByPath(row.Path)
+	id := strconv.FormatInt(got.ID, 10)
+	s.Stream.OriginalOnly = lib.OriginalOnly
+	s.Stream.RemotePrefixes = []string{library.RemotePrefix}
+	s.Stream.Remote = func(string) (stream.Opener, string) {
+		return func(context.Context, string) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"audio/flac"}}, Body: io.NopCloser(strings.NewReader("whole")), ContentLength: 5}, nil
+		}, ".flac"
+	}
+	s.Stream.Transcode = func(context.Context, string, int, io.Writer) error {
+		t.Error("requested cut")
+		return errors.New("cut")
+	}
+	tool := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nfor out do :; done\n{ printf 'converted:'; cat; } > \"$out\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../native-core/testdata/feiniu_recovered.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		FFmpeg                 bool
+		Quality, Codec, Format string
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		bin := ""
+		if tc.FFmpeg {
+			bin = tool
+		}
+		s.Stream.MP3 = stream.NewMP3(bin, t.TempDir(), 1<<20)
+		query := "?track=" + id + "&quality=" + tc.Quality + "&kbps=" + tc.Quality + "&codec=" + tc.Codec
+		want, ext := "converted:whole", ".mp3"
+		if tc.Format == "flac" {
+			want, ext = "whole", ".flac"
+		} else if tc.Format == "aac" {
+			ext = ".m4a"
+		}
+		for _, handler := range []http.HandlerFunc{s.hereAudio, s.clientStream(true)} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/"+query, nil)
+			r.SetPathValue("ref", id)
+			handler(w, r)
+			if w.Code != 200 || w.Body.String() != want {
+				t.Errorf("%v: %d %q", tc, w.Code, w.Body.String())
+			}
+			if name := w.Header().Get("Content-Disposition"); name != "" && !strings.Contains(name, ext) {
+				t.Error(tc, name)
+			}
+		}
+		w := httptest.NewRecorder()
+		s.tech(w, httptest.NewRequest("GET", "/api/tech"+query, nil))
+		var v struct {
+			Format       string
+			OriginalOnly bool `json:"original_only"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Format != tc.Format || v.OriginalOnly == tc.FFmpeg {
+			t.Error(tc, w.Body.String(), err)
+		}
 	}
 }

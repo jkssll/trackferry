@@ -149,7 +149,7 @@ func (s *Server) smaller(t store.TrackRow, kbps int) bool {
 	if t.Cue != nil && t.Cue.Local == nil || !stream.Rate(kbps) {
 		return false
 	}
-	if s.Library != nil && s.Library.OriginalOnly(t.Path) {
+	if s.Library != nil && s.Library.OriginalOnly(t.Path) && (s.Stream == nil || !s.Stream.FFmpeg()) {
 		return false
 	}
 	if lossless[t.Format] || stream.Lossless(filepath.Ext(t.Path)) {

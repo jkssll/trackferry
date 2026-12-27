@@ -84,7 +84,7 @@ export function Quality({ song, onPick, rate, source, onFrom }: { song: QualityR
       setTech(x);
       // An online song's bit rate is known once its stream has been fetched; a smaller copy
       // once it has been made, a few seconds after the song is asked for.
-      const making = kbps && !x.cue && !x.from && (x.tier === 'hires' || x.tier === 'lossless' || (x.kbps ?? 0) > kbps * 1.1);
+      const making = kbps && !x.original_only && !x.cue && !x.from && (x.tier === 'hires' || x.tier === 'lossless' || (x.kbps ?? 0) > kbps * 1.1);
       if ((!x.known && song.online || making) && ++tries < 6) t = setTimeout(read, 3000);
     }, () => {});
     read();

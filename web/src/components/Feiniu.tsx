@@ -229,18 +229,24 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
 }
 
 const skipWhy: Record<string, string> = {
-  cue: '上次同步跳过了 CUE 分轨。再同步一次，飞牛能提供完整单曲的歌会自动加入曲库',
+  cue: 'CUE 分轨暂不支持',
+  dts: 'DTS 编码，音箱放不出声',
   format: '格式不支持：只收 mp3、flac、m4a、aac、ogg、wav',
+};
+const feiniuSkipWhy: Record<string, string> = {
+  ...skipWhy,
+  cue: '上次同步跳过了 CUE 分轨。再同步一次，飞牛能提供完整单曲的歌会自动加入曲库',
   dts: '上次同步跳过了 DTS 歌曲。再同步一次，飞牛能转成完整 MP3 的歌会自动加入曲库',
 };
 const broken = (who: string) => `${who}没给出这首歌的文件和歌名，在${who}里重新扫描一次再同步`;
 
 /** Why songs of a server were left out, with a few of each. */
 export function Skipped({ by, some, who = '飞牛' }: { by: Record<string, number>; some?: Record<string, string[]>; who?: string }) {
+  const reasons = who === '飞牛' ? feiniuSkipWhy : skipWhy;
   return (
     <ul className="skipped">
       {Object.entries(by).map(([why, count]) => (
-        <li key={why}><b className="num">{count} 首</b>{why === 'broken' ? broken(who) : skipWhy[why] ?? why}{some?.[why]?.length ? <small>例如 {some[why].join('、')}</small> : null}</li>
+        <li key={why}><b className="num">{count} 首</b>{why === 'broken' ? broken(who) : reasons[why] ?? why}{some?.[why]?.length ? <small>例如 {some[why].join('、')}</small> : null}</li>
       ))}
     </ul>
   );

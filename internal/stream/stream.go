@@ -624,6 +624,9 @@ func (s *Server) SongContext(ctx context.Context, rel, label string, d time.Dura
 func (s *Server) song(rel, label string, d time.Duration) (*item, string, error) {
 	if s.remote(rel) {
 		open, ext := s.Remote(rel)
+		if ext == ".alac" {
+			ext = ".m4a"
+		}
 		if open == nil {
 			return nil, "", errors.New("song is no longer in the library")
 		}
