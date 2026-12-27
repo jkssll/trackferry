@@ -34,11 +34,13 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.trackferry.nativeapp.MainActivity
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.model.ArtworkPalette
+import com.trackferry.nativeapp.model.RouteKind
 import com.trackferry.nativeapp.model.Track
 import okhttp3.Request
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-// 同一张封面可能属于多首歌。只在媒体元数据的片段里带曲目编号，联网和查 Coil 都用原网址。
+// 同一张封面可能属于多首歌。只在媒体元数据的片段里带曲目编号，联网和查 Coil 时去掉片段。
 private const val TRACK_FRAGMENT = "#tf-track="
 private const val MAX_ARTWORK_DIMENSION = 1024
 
@@ -211,12 +213,17 @@ class TrackFerryPlaybackService : MediaLibraryService() {
     /**
      * 锁屏与通知栏高清封面加载器：
      * - 真实 HTTP(S) 封面自动附带 `Authorization: Bearer <token>` 并按原有上限采样解码；
-     * - 请求失败先读应用封面缓存和音频内嵌图片，最后用请求曲目的配色画底图。
+     * - 离线或请求失败先读应用封面缓存和音频内嵌图片，最后用请求曲目的配色画底图。
      */
     internal class TrackFerryArtworkBitmapLoader(
         private val app: TrackFerryApp,
         private val executor: ListeningExecutorService,
     ) : BitmapLoader {
+
+        // 封面在单线程里排队，限制一次请求的总耗时，不改变播放和同步的超时。
+        private val artworkClient = app.apiService.okHttpClient().newBuilder()
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
 
         override fun supportsMimeType(mimeType: String): Boolean = true
 
@@ -236,7 +243,9 @@ class TrackFerryPlaybackService : MediaLibraryService() {
                         val raw = uri.toString()
                         url = raw.substringBeforeLast(TRACK_FRAGMENT)
                         trackId = if (url == raw) null else Uri.decode(raw.substringAfterLast(TRACK_FRAGMENT))
-                        fetchRemoteBitmap(url)?.let { return@submit it }
+                        if (app.routeStatus.value.kind != RouteKind.Offline) {
+                            fetchRemoteBitmap(url)?.let { return@submit it }
+                        }
                         cachedBitmap(url)?.let { return@submit it }
                     }
                     "trackferry" -> {
@@ -247,29 +256,48 @@ class TrackFerryPlaybackService : MediaLibraryService() {
                     else -> return@submit renderFallbackArtwork(null)
                 }
                 val state = app.playbackStore.state.value
-                fun matches(t: Track) = (trackId == null || t.id == trackId) &&
-                    (url == null || t.coverUrl == url)
+                fun matches(t: Track) = if (trackId != null) t.id == trackId else t.coverUrl == url
                 val track = state.currentTrack?.takeIf(::matches) ?: state.queue.firstOrNull(::matches)
-                    ?: app.repository.library.value.tracks.firstOrNull(::matches)
-                track?.id?.let { embeddedBitmap(it) } ?: renderFallbackArtwork(track?.artwork)
+                    ?: if (trackId != null) app.repository.getTrack(trackId)
+                    else app.repository.library.value.tracks.firstOrNull(::matches)
+                // 曲库里已找不到的歌，仍可能有完整下载。
+                (trackId ?: track?.id)?.let { embeddedBitmap(it) } ?: renderFallbackArtwork(track?.artwork)
             }
         }
 
-        private fun cachedBitmap(url: String): Bitmap? = runCatching {
-            val loader = app.imageLoader
-            val bitmap = loader.memoryCache?.get(MemoryCache.Key(url))?.bitmap
-            if (bitmap != null && !bitmap.isRecycled) {
-                val longest = maxOf(bitmap.width, bitmap.height)
-                if (longest > MAX_ARTWORK_DIMENSION) {
-                    val scale = MAX_ARTWORK_DIMENSION.toFloat() / longest
-                    return Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
-                        (bitmap.height * scale).toInt().coerceAtLeast(1), true)
-                }
-                return if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
+        private fun cachedBitmap(url: String): Bitmap? {
+            val config = app.serverConfig.value
+            val lan = config.lanUrl.trimEnd('/')
+            val wan = config.wanUrl.trimEnd('/')
+            val alternate = when {
+                lan.isBlank() || wan.isBlank() || lan == wan -> null
+                url.startsWith("$lan/api/client/v1/cover/") -> wan + url.removePrefix(lan)
+                url.startsWith("$wan/api/client/v1/cover/") -> lan + url.removePrefix(wan)
+                else -> null
             }
-            loader.diskCache?.openSnapshot(url)?.use { snapshot ->
+            // Coil 的内存键可能对应列表缩略图，两条线路都先找磁盘原图。
+            val keys = listOfNotNull(url, alternate)
+            return keys.firstNotNullOfOrNull(::diskBitmap) ?: keys.firstNotNullOfOrNull(::memoryBitmap)
+        }
+
+        @kotlin.OptIn(coil.annotation.ExperimentalCoilApi::class)
+        private fun diskBitmap(url: String): Bitmap? = runCatching {
+            app.imageLoader.diskCache?.openSnapshot(url)?.use { snapshot ->
                 decodeBounded { options -> BitmapFactory.decodeFile(snapshot.data.toString(), options) }
             }
+        }.getOrNull()
+
+        private fun memoryBitmap(url: String): Bitmap? = runCatching {
+            val cached = app.imageLoader.memoryCache?.get(MemoryCache.Key(url))?.bitmap ?: return null
+            if (cached.isRecycled) return null
+            val bitmap = if (cached.config == Bitmap.Config.HARDWARE) {
+                cached.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            } else cached
+            val longest = maxOf(bitmap.width, bitmap.height)
+            if (longest <= MAX_ARTWORK_DIMENSION) return bitmap
+            val scale = MAX_ARTWORK_DIMENSION.toFloat() / longest
+            Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1), true)
         }.getOrNull()
 
         private fun embeddedBitmap(trackId: String): Bitmap? =
@@ -292,7 +320,7 @@ class TrackFerryPlaybackService : MediaLibraryService() {
             if (token.isNotBlank()) {
                 reqBuilder.header("Authorization", "Bearer $token")
             }
-            app.apiService.okHttpClient().newCall(reqBuilder.build()).execute().use { resp ->
+            artworkClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val bytes = resp.body?.bytes() ?: return null
                 decodeBoundedBitmap(bytes)
