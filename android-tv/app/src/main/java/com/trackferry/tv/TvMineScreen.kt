@@ -609,7 +609,7 @@ internal fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, o
             onClick = { onChoose(false) },
         )
     }
-    PaneTitle("画面动效", short, "系统关闭动画时，动效会简化")
+    PaneTitle("画面动效", short, LocalFrames.current?.motion?.status ?: "系统关闭动画时，动效会简化")
     Column {
         MotionMode.entries.forEach { option ->
             OptionRow(option.label, option.description, mode == option, short) { ScreenSettings.choose(context, option) }

@@ -5,14 +5,16 @@ import android.app.ActivityManager
 import android.os.Build
 import android.hardware.display.DisplayManager
 import android.util.Log
+import android.view.Display
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +27,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 
 internal enum class MotionMode(val label: String, val description: String) {
     Auto("自动", "根据流畅度调整，优先保留画面效果"),
@@ -44,25 +47,55 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
         private set
     var style = StageStyle()
     private var automatic = true
-    private var period = 16_666_667L
+    var period = 16_666_667L
+        private set
+    private var reason by mutableStateOf("")
+    val status get() = reason.ifEmpty {
+        when (tier) {
+            MotionTier.Full -> "当前动效完整"
+            MotionTier.Reduced -> "当前已降低动效帧率，保留全部效果"
+            MotionTier.Simple -> "播放不够流畅，当前已简化动效"
+        }
+    }
+    private var recoveryWait = 0L
+    private var triedFull = false
+    private var retryAfter = 0L
     private var warmup = 4_500_000_000L
     private var frames = 0
     private var total = 0L
     private var slow = 0
     private var smooth = 0
 
+    val sampling get() = automatic && tier != MotionTier.Simple
+
     fun configure(mode: MotionMode, lowRam: Boolean, animations: Boolean, refresh: Float) {
         hz = refresh.takeIf { it.isFinite() && it > 0f } ?: 60f
         period = (1e9 / hz).toLong()
         val simple = !animations || mode == MotionMode.Simple || (mode == MotionMode.Auto && lowRam)
-        automatic = mode == MotionMode.Auto && !simple
-        change(if (simple) MotionTier.Simple else MotionTier.Full)
+        reason = when {
+            !animations -> "系统已关闭动画，当前动效已简化"
+            mode == MotionMode.Simple -> "当前动效已简化"
+            mode == MotionMode.Auto && lowRam -> "这台设备内存较小，当前动效已简化"
+            else -> ""
+        }
+        val auto = mode == MotionMode.Auto && !simple
+        // 输出模式切换只作废旧采样，不抹掉自动判断和退避记录。
+        if (!auto || !automatic) {
+            recoveryWait = 0L
+            triedFull = false
+            retryAfter = 0L
+            change(if (simple) MotionTier.Simple else MotionTier.Full)
+        }
+        automatic = auto
         interrupt()
     }
 
     /** 换曲或重进播放页给自动简化的设备一次重试。面板和暂停只隔离采样。 */
-    fun interrupt(retry: Boolean = false) {
-        if (retry && automatic && tier == MotionTier.Simple) change(MotionTier.Reduced)
+    fun interrupt(retry: Boolean = false, now: Long = System.nanoTime()) {
+        if (retry && automatic && tier == MotionTier.Simple && now >= retryAfter) {
+            retryAfter = now + 30_000_000_000L
+            change(MotionTier.Reduced)
+        }
         warmup = maxOf(warmup, 2_000_000_000L)
         frames = 0
         total = 0L
@@ -79,8 +112,9 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
     }
 
     fun frame(ns: Long) {
-        if (!automatic || tier == MotionTier.Simple) return
+        if (!sampling) return
         if (ns !in 1..250_000_000L) { interrupt(); return }
+        if (tier == MotionTier.Reduced && recoveryWait > 0) recoveryWait -= ns
         if (warmup > 0L) { warmup -= ns; return }
         frames++
         total += ns
@@ -89,16 +123,25 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
         frames = 0
         total = 0L
         // 降频后，只有持续低于约 12 fps、且确实落后于屏幕很多，才停掉装饰动效。
-        val limit = if (tier == MotionTier.Full) period * 17 / 10 else maxOf(83_000_000L, period * 5 / 2)
+        val limit = if (tier == MotionTier.Full) maxOf(28_000_000L, period * 17 / 10) else maxOf(83_000_000L, period * 5 / 2)
         slow = if (averageNs > limit) slow + 1 else 0
-        smooth = if (averageNs < period * 12 / 10) smooth + 1 else 0
+        smooth = if (averageNs < maxOf(22_000_000L, period * 12 / 10)) smooth + 1 else 0
         if (slow >= 3) change(if (tier == MotionTier.Full) MotionTier.Reduced else MotionTier.Simple)
-        if (smooth >= 5) change(MotionTier.Full)
+        // 试升后又慢，下次等 90 秒，再失败等 5 分钟。退避跨曲累计，避免短歌一直等不到恢复。
+        if (tier == MotionTier.Reduced && smooth >= 5 && recoveryWait <= 0) {
+            recoveryWait = if (triedFull) 300_000_000_000L else 90_000_000_000L
+            triedFull = true
+            change(MotionTier.Full)
+        }
+        if (tier == MotionTier.Full && smooth >= 15) {
+            recoveryWait = 0L
+            triedFull = false
+        }
     }
 
     fun interval(normal: Long): Long = when (tier) {
         MotionTier.Full -> normal
-        MotionTier.Reduced -> maxOf(normal * 2, 63_000_000L, period * 19 / 10)
+        MotionTier.Reduced -> maxOf(normal * 2, period * 19 / 10)
         MotionTier.Simple -> 120_000_000L
     }
 }
@@ -106,14 +149,24 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
 /** 一个窗口仅申请一次帧回调。按需读取同一份频谱，绘制频率与采样频率分开。 */
 internal class MotionFrames(val motion: Motion) {
     fun interface Draw { fun MotionFrames.render(dt: Float) }
-    class Tick(val interval: Long, val sample: Boolean, val media: Boolean = false, val draw: Draw) {
+    class Tick(val interval: Long, val sample: Boolean, val media: Boolean = false,
+               val maxStep: Long = 50_000_000L, val draw: Draw) {
         var last = 0L
     }
 
     private val listeners = ArrayList<Tick>()
     private var samplers = 0
-    private var alternate = false
-    var dialogs by mutableIntStateOf(0)
+    private var measureNext = false
+    var focused = true
+        set(value) {
+            if (field != value) motion.interrupt()
+            field = value
+        }
+    var dialogs = 0
+        set(value) {
+            if (field != value) motion.interrupt()
+            field = value
+        }
     var active by mutableStateOf(false)
         private set
     var now = 0L
@@ -134,7 +187,7 @@ internal class MotionFrames(val motion: Motion) {
     }
 
     fun remove(tick: Tick) {
-        listeners.remove(tick)
+        if (!listeners.remove(tick)) return
         active = listeners.isNotEmpty()
         if (tick.sample) {
             samplers--
@@ -145,29 +198,42 @@ internal class MotionFrames(val motion: Motion) {
     fun pause() {
         motion.interrupt()
         last = 0L
+        measureNext = false
         listeners.forEach { it.last = 0L }
     }
 
-    fun frame(time: Long) {
+    /** 只在发出绘制请求后的紧邻一帧测耗时。其余时候可睡到下一次绘制前。 */
+    fun frame(time: Long): Long {
         if (last != 0L && time - last !in 1..250_000_000L) pause()
-        if (last != 0L && samplers > 0) motion.frame(time - last)
-        alternate = last != 0L && motion.tier == MotionTier.Reduced && !alternate
+        val sample = focused && dialogs == 0 && samplers > 0 && motion.sampling
+        if (measureNext && sample) motion.frame(time - last)
         last = time
         sampled = false
         now = time
+        measureNext = false
+        var wait = 200_000_000L
         for (i in listeners.indices) {
             val tick = listeners[i]
-            if (tick.last == 0L) { tick.last = time; continue }
-            val dt = time - tick.last
-            // 媒体位置和歌词始终沿用约 33ms 的精度。
-            if (alternate && !tick.media) continue
             val interval = if (tick.media) tick.interval else motion.interval(tick.interval)
-            if (dt < interval) continue
+            if (tick.last == 0L) tick.last = time
+            val dt = time - tick.last
+            if (dt == 0L || dt < interval) {
+                wait = minOf(wait, interval - dt)
+                continue
+            }
             tick.last = time
-            with(tick.draw) { render(dt / 1e9f) }
+            wait = minOf(wait, interval)
+            measureNext = sample
+            // 给主动降频留一帧取整余量，卡住时仍限制单步；媒体位置读播放器的真时间。
+            val limit = maxOf(tick.maxStep, interval + maxOf(motion.period, 20_000_000L))
+            with(tick.draw) { render(minOf(dt, limit) / 1e9f) }
         }
+        return if (measureNext || wait <= motion.period) 0 else (wait - motion.period / 2) / 1_000_000L
     }
 }
+
+internal fun View.motionRefresh(): Float = (display ?: context.getSystemService(DisplayManager::class.java)
+    .getDisplay(Display.DEFAULT_DISPLAY))?.refreshRate ?: 60f
 
 internal val LocalFrames = staticCompositionLocalOf<MotionFrames?> { null }
 
@@ -185,20 +251,20 @@ internal fun MotionHost(content: @Composable () -> Unit) {
     val mode by ScreenSettings.motion.collectAsState()
     val lowRam = remember(view) { context.getSystemService(ActivityManager::class.java).isLowRamDevice }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val resumed = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
-    var refresh by remember(view) { mutableFloatStateOf(view.display?.refreshRate ?: 60f) }
-    DisposableEffect(view, resumed) {
+    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    SideEffect { frames.focused = lifecycle.isAtLeast(Lifecycle.State.RESUMED) }
+    var refresh by remember(view) { mutableFloatStateOf(view.motionRefresh()) }
+    DisposableEffect(view, visible) {
         val displays = context.getSystemService(DisplayManager::class.java)
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(id: Int) {}
             override fun onDisplayRemoved(id: Int) {}
             override fun onDisplayChanged(id: Int) {
-                val display = view.display ?: return
-                if (display.displayId == id) refresh = display.refreshRate
+                if ((view.display?.displayId ?: Display.DEFAULT_DISPLAY) == id) refresh = view.motionRefresh()
             }
         }
         displays.registerDisplayListener(listener, null)
-        view.display?.let { refresh = it.refreshRate }
+        refresh = view.motionRefresh()
         onDispose { displays.unregisterDisplayListener(listener) }
     }
     LaunchedEffect(frames, mode, refresh) {
@@ -208,11 +274,14 @@ internal fun MotionHost(content: @Composable () -> Unit) {
             frames.motion.configure(mode, lowRam, enabled && system, refresh)
         }
     }
-    val running = resumed && frames.active && frames.dialogs == 0
+    val running = visible && frames.active
     LaunchedEffect(frames, running) {
         frames.pause()
         val advance = frames::frame
-        if (running) while (true) withFrameNanos(advance)
+        if (running) while (true) {
+            val sleep = withFrameNanos(advance)
+            if (sleep > 0) delay(sleep)
+        }
     }
     val effects by remember(frames) { derivedStateOf { frames.motion.tier != MotionTier.Simple } }
     CompositionLocalProvider(LocalFrames provides frames, LocalGlassEffects provides effects, content = content)
@@ -221,14 +290,23 @@ internal fun MotionHost(content: @Composable () -> Unit) {
 @Composable
 internal fun MotionTick(
     running: Boolean, interval: Long = 0L, sample: Boolean = false, video: Boolean = false,
-    media: Boolean = false, draw: MotionFrames.Draw,
+    media: Boolean = false, maxStep: Long = 50_000_000L, draw: MotionFrames.Draw,
 ) {
     val frames = LocalFrames.current ?: return
     if (!running || (!video && LocalMvHost.current?.show != null)) return
     val latest by rememberUpdatedState(draw)
-    DisposableEffect(frames, interval, sample, media) {
-        val tick = MotionFrames.Tick(interval, sample, media) { dt -> with(latest) { render(dt) } }
+    DisposableEffect(frames, interval, sample, media, maxStep) {
+        val tick = MotionFrames.Tick(interval, sample, media, maxStep) { dt -> with(latest) { render(dt) } }
         frames.add(tick)
         onDispose { frames.remove(tick) }
+    }
+}
+
+/** 只在可见页换歌时重试。换音波、开关菜单不会解除降频。 */
+@Composable
+internal fun RetryMotion(song: Any?, index: Int = 0) {
+    val motion = LocalFrames.current?.motion ?: return
+    LaunchedEffect(motion, song, index) {
+        if (song != null) motion.interrupt(retry = true)
     }
 }

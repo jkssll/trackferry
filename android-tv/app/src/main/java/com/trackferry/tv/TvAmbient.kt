@@ -120,6 +120,7 @@ private class CachedStageBrushes {
     var pulseGlow: Brush? = null
 
     fun ensure(size: Size, primary: Color, focus: Offset) {
+        if (size.isEmpty()) return
         if (this.size == size && this.color == primary && primaryGlow != null) return
         this.size = size
         this.color = primary
@@ -184,7 +185,7 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
     }
 
     LaunchedEffect(playing, calm) { if (calm || !playing) pulseState.floatValue = 0f }
-    MotionTick(playing && !calm, interval = 40_000_000L, sample = sample) { dt ->
+    MotionTick(playing && !calm, interval = 40_000_000L, sample = sample, maxStep = 80_000_000L) { dt ->
         driftState.floatValue += dt
         val low = spectrum()?.let { (it[0] + it[1] + it[2] + it[3]) / 4f } ?: 0f
         val p = pulseState.floatValue
@@ -204,6 +205,7 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
                 startY = size.height * .55f,
             )
             onDrawBehind {
+                if (size.isEmpty()) return@onDrawBehind
                 drawRect(StageVoid)
                 val sf = softFade.value
                 val ps = prevSoft.value
@@ -270,19 +272,18 @@ internal fun GlowCover(seed: String, bitmap: Bitmap?, tone: Color, modifier: Mod
 @Composable
 internal fun BassDot(modifier: Modifier, playing: Boolean) {
     val level = remember { mutableFloatStateOf(0f) }
-    val full = LocalGlassEffects.current
-    var fading by remember(playing, full) { mutableStateOf(!playing && level.floatValue > .01f) }
-    MotionTick(full && (playing || fading)) { dt ->
+    var fading by remember(playing) { mutableStateOf(!playing && level.floatValue > .01f) }
+    MotionTick(playing || fading) { dt ->
         val low = if (playing) spectrum()?.let { (it[0] + it[1] + it[2]) / 3f } ?: 0f else 0f
         val blend = if (low > level.floatValue) .4f else .08f
-        level.floatValue += (low - level.floatValue) * if (motion.tier == MotionTier.Reduced) 1f - (1f - blend).pow(dt * motion.hz) else blend
+        level.floatValue += (low - level.floatValue) * if (motion.tier != MotionTier.Full) 1f - (1f - blend).pow(dt * motion.hz) else blend
         if (!playing && level.floatValue <= .01f) { level.floatValue = 0f; fading = false }
     }
     Box(modifier.drawWithCache {
         val r = size.minDimension / 2
         val light = Brush.radialGradient(listOf(Accent, Color.Transparent), Offset(size.width / 2, size.height / 2), r.coerceAtLeast(1f))
         onDrawBehind {
-            val l = if (full) level.floatValue else 0f
+            val l = level.floatValue
             scale(1f + .9f * l) { drawCircle(light, r, alpha = .30f + .45f * l) }
             drawCircle(if (playing) Accent else Muted, r * .34f)
         }

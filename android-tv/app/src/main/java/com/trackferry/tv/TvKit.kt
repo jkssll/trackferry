@@ -90,12 +90,11 @@ internal fun rememberPlayback(player: Player, withItems: Boolean = true): Playba
 @Composable
 internal fun rememberPosition(player: Player, playback: Playback, every: Long): LongState {
     val position = remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0)) }
-    LaunchedEffect(player, playback) { position.longValue = player.currentPosition.coerceAtLeast(0) }
-    LaunchedEffect(player, playback.playing) {
-        while (playback.playing) {
+    if (stageVisible(LocalMvHost.current?.show != null)) LaunchedEffect(player, playback, every) {
+        do {
             position.longValue = player.currentPosition.coerceAtLeast(0)
-            delay(every)
-        }
+            if (playback.playing) delay(every)
+        } while (playback.playing)
     }
     return position
 }
@@ -129,7 +128,7 @@ internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, 
 internal fun FishSeekBar(
     position: LongState, duration: Long, seekable: Boolean, modifier: Modifier,
     currentPosition: () -> Long, seek: (Long) -> Unit, playing: Boolean, buffering: Boolean = false, lit: Boolean = false,
-    drag: ((Long) -> Unit)? = seek.takeIf { seekable },
+    drag: ((Long) -> Unit)? = seek.takeIf { seekable }, video: Boolean = false,
 ) {
     val (focused, light) = rememberFocusLight()
     var aim by remember { mutableStateOf<Long?>(null) }
@@ -138,11 +137,11 @@ internal fun FishSeekBar(
     LaunchedEffect(aim, pressed) { if (aim != null && !pressed) { delay(900); aim = null } }
     val hand = Modifier.dragToSeek(duration, drag, { pressed = it }) { aim = it }
     val grow by animateFloatAsState(if (focused || lit || pressed) 1f else 0f, tween(220), label = "fish focus")
-    val shimmerClock = rememberClock(buffering)
+    val shimmerClock = rememberClock(buffering, video = video)
     val calm = !LocalGlassEffects.current
     val brand by TvBrand.state.collectAsState()
     val anchor = if (brand.preset == "koi") .72f else .5f
-    val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null)
+    val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null, video = video)
     val measurer = rememberTextMeasurer()
     Box(modifier.height(64.dp).onFocusChanged { light(it.isFocused) }
         .onKeyEvent {
@@ -251,7 +250,9 @@ internal fun bandOf(frame: FloatArray, i: Int, bars: Int): Float {
 internal fun StageClock(size: Int = 14) {
     fun now() = android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()).toString()
     var time by remember { mutableStateOf(now()) }
-    LaunchedEffect(Unit) { while (true) { time = now(); delay(5_000) } }
+    if (stageVisible(LocalMvHost.current?.show != null)) LaunchedEffect(Unit) {
+        while (true) { time = now(); delay(5_000) }
+    }
     Text(time, color = Ink.copy(alpha = .84f), fontSize = size.sp)
 }
 
@@ -276,12 +277,14 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
         val heard = frame != null
         val steps = if (motion.tier == MotionTier.Full) 1f else (dt * motion.hz).coerceAtLeast(1f)
         val attack = 1f - .3f.pow(steps)
+        val rise = if (steps == 1f) .004f else 1f - .996f.pow(steps)
+        val fall = if (steps == 1f) .006f else 1f - .994f.pow(steps)
         var moving = false
         for (i in 0 until points) {
             val raw = if (frame != null) bandOf(frame, i, points) else 0f
             if (heard) {
-                floor[i] = if (raw < floor[i]) raw else floor[i] + (raw - floor[i]) * .004f
-                ceil[i] = if (raw > ceil[i]) raw else ceil[i] - (ceil[i] - raw) * .006f
+                floor[i] = if (raw < floor[i]) raw else floor[i] + (raw - floor[i]) * rise
+                ceil[i] = if (raw > ceil[i]) raw else ceil[i] - (ceil[i] - raw) * fall
             }
             val span = max(.12f, ceil[i] - floor[i])
             val lift = ((raw - floor[i]) / span).coerceIn(0f, 1f)

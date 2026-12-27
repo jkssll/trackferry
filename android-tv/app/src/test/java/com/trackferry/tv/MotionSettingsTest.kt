@@ -60,13 +60,15 @@ class MotionSettingsTest {
         val host = StageHost()
         val memory = shadowOf(host.activity.getSystemService(ActivityManager::class.java))
         memory.setIsLowRamDevice(true)
-        host.show {}
+        host.show { Column { ScreenPane(true, false, remember { FocusRequester() }) {} } }
         try {
             host.advance()
+            val simple = CarPageKit.texts(host)
             assertEquals(MotionTier.Simple, host.motion.tier)
             ScreenSettings.choose(host.activity, MotionMode.Full)
             host.advance()
             repeat(500) { host.motion.frame(120_000_000L) }
+            assertTrue(CarPageKit.texts(host).any { it !in simple })
             assertEquals(MotionTier.Full, host.motion.tier)
         } finally {
             memory.setIsLowRamDevice(false)

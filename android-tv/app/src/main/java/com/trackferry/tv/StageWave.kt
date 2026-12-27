@@ -1,5 +1,7 @@
 package com.trackferry.tv
 
+import android.graphics.Bitmap
+import android.graphics.Rect
 import androidx.core.graphics.createBitmap
 import android.graphics.BitmapShader
 import android.graphics.Matrix
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
@@ -44,6 +47,7 @@ internal fun PlayerWave(
         StageWave.Off -> return
         StageWave.Ridge -> SpectrumWave(modifier, playing, originalTone, points, animate)
         else -> Box(modifier.graphicsLayer().drawWithCache {
+            if (size.isEmpty()) return@drawWithCache onDrawBehind {}
             // 进度条上方原有的 72% 高度。其余的空间留给小鱼，短屏也不侵占歌词。
             val width = size.width.coerceAtLeast(1f)
             val height = (size.height * .72f).coerceAtLeast(1f)
@@ -87,101 +91,97 @@ private fun columns(style: StageWave, w: Float, h: Float, dp: Float, tone: Color
     }
 }
 
-/** 每格一个颜色值，最近邻采样。轮廓仍用原尺寸的矢量，整排共用一次绘制。 */
-private class Grid(val width: Int, height: Int, dx: Float, dy: Float, top: Float = 0f) {
-    private val pixels = IntArray(width * height)
-    private val bitmap = createBitmap(width, height)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = Paint.Cap.ROUND
-        isFilterBitmap = false
-        shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-            setLocalMatrix(Matrix().apply { setScale(dx, dy); postTranslate(0f, top) })
-        }
+/** 每列一个固定颜色。创建着色器后不再碰像素，亮度和点径随绘制命令送给渲染线程。 */
+private fun columnPaint(colors: IntArray, step: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    strokeCap = Paint.Cap.ROUND
+    isFilterBitmap = false
+    val strip = Bitmap.createBitmap(colors, colors.size, 1, Bitmap.Config.ARGB_8888)
+    shader = BitmapShader(strip, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+        setLocalMatrix(Matrix().apply { setScale(step, 1f) })
     }
-
-    fun set(x: Int, y: Int, color: Int, alpha: Float) {
-        pixels[y * width + x] = (color and 0xffffff) or ((alpha * 255f + .5f).toInt() shl 24)
-    }
-
-    fun upload() = bitmap.setPixels(pixels, 0, width, 0, 0, width, bitmap.height)
 }
 
 private fun mirror(count: Int, step: Float, h: Float, dp: Float, colors: IntArray, s: StageMotion): DrawScope.() -> Unit {
     val radius = minOf(step * .18f, 1.75f * dp)
     val rows = (h / (radius * 5.2f)).toInt().coerceIn(1, 14)
     val pitch = minOf(radius * 2.6f, h / (2 * rows + 1))
-    val grid = Grid(count, rows * 2 + 1, step, pitch, h / 2 - (rows + .5f) * pitch)
-    val pts = Array(rows + 1) { FloatArray(count * 4) }
-    val sizes = IntArray(rows + 1)
-    for (i in 0 until count) {
-        grid.set(i, rows, colors[i], .9f)
-        pts[0][i * 2] = step * (i + .5f)
-        pts[0][i * 2 + 1] = h / 2
-    }
+    val paint = columnPaint(colors, step)
+    val levels = FloatArray(count)
+    val points = FloatArray(count * 2)
     return {
-        sizes.fill(0)
-        sizes[0] = count * 2
-        for (i in 0 until count) {
-            val x = step * (i + .5f)
-            val lit = s.band(abs(2 * (i / (count - 1f)) - 1)) * rows
-            for (k in 1..rows) {
-                val on = (lit - k + 1).coerceIn(0f, 1f)
-                if (on <= .02f) break
-                val fall = 1 - k * .7f / rows
-                grid.set(i, rows - k, colors[i], on * fall)
-                grid.set(i, rows + k, colors[i], on * fall * .8f)
-                val a = pts[k]
-                val p = sizes[k]
-                a[p] = x; a[p + 1] = h / 2 - k * pitch
-                a[p + 2] = x; a[p + 3] = h / 2 + k * pitch
-                sizes[k] += 4
+        val canvas = drawContext.canvas.nativeCanvas
+        for (i in levels.indices) levels[i] = s.band(abs(2 * (i / (count - 1f)) - 1)) * rows
+        for (k in -rows..rows) {
+            val row = abs(k)
+            val fall = 1 - row * .7f / rows
+            val alpha = when { k == 0 -> .9f; k < 0 -> fall; else -> fall * .8f }
+            val y = h / 2 + k * pitch
+            paint.strokeWidth = radius * 2 * (.55f + .45f * fall)
+            var n = 0
+            for (i in levels.indices) {
+                val on = levels[i] - row + 1
+                if (on <= .02f) continue
+                val x = step * (i + .5f)
+                if (on < 1f) {
+                    paint.alpha = (255 * alpha * on).roundToInt()
+                    canvas.drawPoint(x, y, paint)
+                } else {
+                    points[n++] = x
+                    points[n++] = y
+                }
             }
-        }
-        grid.upload()
-        for (k in 0..rows) {
-            if (sizes[k] == 0) break
-            grid.paint.strokeWidth = radius * 2 * (.55f + .45f * (1 - k * .7f / rows))
-            drawContext.canvas.nativeCanvas.drawPoints(pts[k], 0, sizes[k], grid.paint)
+            if (n > 0) {
+                paint.alpha = (255 * alpha).roundToInt()
+                canvas.drawPoints(points, 0, n, paint)
+            }
         }
     }
 }
 
 private fun dots(count: Int, step: Float, h: Float, colors: IntArray, s: StageMotion): DrawScope.() -> Unit {
     val dot = minOf(step, h / 8) * .36f
-    val grid = Grid(count, 8, step, h / 8)
+    val paint = columnPaint(colors, step).apply { strokeWidth = dot * 2 }
+    val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Ink.toArgb()
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = dot * .64f
+    }
     val lit = FloatArray(count * 16)
     val dim = FloatArray(lit.size)
-    val partial = android.graphics.Path()
     return {
+        val canvas = drawContext.canvas.nativeCanvas
         var n = 0
         var m = 0
-        partial.rewind()
         val sweep = s.time * .35f % 1f
         for (i in 0 until count) {
             val x = step * (i + .5f)
             val t = i / (count - 1f)
             val level = s.band(t) * 8
             val shine = (1 - abs(t - sweep) * 9).coerceAtLeast(0f) * .25f * (s.energy * 10).coerceAtMost(1f)
+            val start = m
             for (k in 0..7) {
-                val on = (level - k).coerceIn(0f, 1f)
+                val on = level - k
                 val y = h - h / 8 * (k + .5f)
-                if (on <= .04f) {
-                    grid.set(i, 7 - k, Ink.toArgb(), .035f + shine)
-                    dim[m++] = x; dim[m++] = y
-                } else {
-                    grid.set(i, 7 - k, colors[i], .4f + .6f * on)
-                    if (on == 1f) { lit[n++] = x; lit[n++] = y }
-                    else partial.addCircle(x, y, dot * (.55f + .45f * on), android.graphics.Path.Direction.CW)
+                when {
+                    on <= .04f -> { dim[m++] = x; dim[m++] = y }
+                    on >= 1f -> { lit[n++] = x; lit[n++] = y }
+                    else -> {
+                        paint.alpha = ((.4f + .6f * on) * 255).roundToInt()
+                        canvas.drawCircle(x, y, dot * (.55f + .45f * on), paint)
+                    }
                 }
             }
+            // 只有扫光经过的几列需要不同的亮度。其余暗点留到最后一次画。
+            if (shine > 0 && m > start) {
+                background.alpha = ((.035f + shine) * 255).roundToInt()
+                canvas.drawPoints(dim, start, m - start, background)
+                m = start
+            }
         }
-        grid.upload()
-        val canvas = drawContext.canvas.nativeCanvas
-        grid.paint.strokeWidth = dot * 2
-        if (n > 0) canvas.drawPoints(lit, 0, n, grid.paint)
-        grid.paint.strokeWidth = dot * .64f
-        if (m > 0) canvas.drawPoints(dim, 0, m, grid.paint)
-        if (!partial.isEmpty) canvas.drawPath(partial, grid.paint)
+        paint.alpha = 255
+        if (n > 0) canvas.drawPoints(lit, 0, n, paint)
+        background.alpha = (.035f * 255).roundToInt()
+        if (m > 0) canvas.drawPoints(dim, 0, m, background)
     }
 }
 
@@ -190,30 +190,49 @@ private fun blocks(count: Int, step: Float, h: Float, dp: Float, tone: Color, s:
     val bw = minOf(11 * dp, step * .65f)
     val bh = h / 9f * .68f
     val corner = minOf(2.2f * dp, bw / 2, bh / 2)
-    val grid = Grid(count, 9, step, h / 9)
+    // 按实际像素缓存一次圆角轮廓，每像素一个字节。每帧只贴亮格，同行连续亮格合成一次。
+    val mask = createBitmap((count * step).roundToInt(), h.roundToInt(), Bitmap.Config.ALPHA_8)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     val cells = android.graphics.Path()
     for (i in 0 until count) for (k in 0..8) {
         val x = step * (i + .5f) - bw / 2
         val y = h - h / 9 * (k + .5f) - bh / 2
         cells.addRoundRect(x, y, x + bw, y + bh, corner, corner, android.graphics.Path.Direction.CW)
     }
+    android.graphics.Canvas(mask).drawPath(cells, paint)
+    val rect = Rect()
+    val levels = FloatArray(count)
+    val peaks = IntArray(count)
     return {
-        for (i in 0 until count) {
+        val canvas = drawContext.canvas.nativeCanvas
+        for (i in levels.indices) {
             val t = i / (count - 1f)
-            val lit = s.band(t) * 9
-            val peak = minOf(8, (s.peak(t) * 9).toInt())
-            for (k in 0..8) {
-                val on = (lit - k).coerceIn(0f, 1f)
+            levels[i] = s.band(t) * 9
+            peaks[i] = minOf(8, (s.peak(t) * 9).toInt())
+        }
+        for (k in colors.indices) {
+            val top = (h - h / 9 * (k + 1)).roundToInt()
+            val bottom = (h - h / 9 * k).roundToInt()
+            var i = 0
+            while (i < count) {
+                val start = i++
+                val on = levels[start] - k
+                paint.color = colors[k]
                 when {
-                    on > .05f -> grid.set(i, 8 - k, colors[k], .35f + .65f * on)
-                    k == peak && k > 0 -> grid.set(i, 8 - k, -1, .75f)
-                    k == 0 && s.energy == 0f -> grid.set(i, 8, colors[0], .24f)
-                    else -> grid.set(i, 8 - k, 0, 0f)
+                    on >= 1 -> while (i < count && levels[i] - k >= 1) i++
+                    on > .05f -> paint.alpha = ((.35f + .65f * on) * 255).roundToInt()
+                    k > 0 && k == peaks[start] -> {
+                        paint.color = android.graphics.Color.WHITE
+                        paint.alpha = (.75f * 255).roundToInt()
+                        while (i < count && peaks[i] == k && levels[i] - k <= .05f) i++
+                    }
+                    k == 0 && s.energy == 0f -> { paint.alpha = (.24f * 255).roundToInt(); i = count }
+                    else -> continue
                 }
+                rect.set((step * start).roundToInt(), top, (step * i).roundToInt(), bottom)
+                canvas.drawBitmap(mask, rect, rect, paint)
             }
         }
-        grid.upload()
-        drawContext.canvas.nativeCanvas.drawPath(cells, grid.paint)
     }
 }
 

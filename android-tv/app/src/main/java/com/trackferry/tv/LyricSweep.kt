@@ -3,6 +3,7 @@ package com.trackferry.tv
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Shader
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.toArgb
@@ -83,6 +84,34 @@ internal class SweepInk(sung: Color) {
         matrix.postTranslate(start, 0f)
         shader.setLocalMatrix(matrix)
         return gradient
+    }
+}
+
+/** 首页单行扫色。前沿贴近首尾时，两侧过渡带各自收窄到文字边界。 */
+internal class HeroInk(sung: Color, waiting: Color) {
+    private val left = LinearGradient(0f, 0f, 1f, 0f, sung.toArgb(), Color.White.toArgb(), Shader.TileMode.CLAMP)
+    private val right = LinearGradient(0f, 0f, 1f, 0f, Color.White.toArgb(), waiting.toArgb(), Shader.TileMode.CLAMP)
+    private val past = ShaderBrush(left)
+    private val next = ShaderBrush(right)
+    private val matrix = Matrix()
+
+    fun draw(scope: DrawScope, progress: Float) = with(scope) {
+        val w = size.width
+        val front = w * progress.coerceIn(0f, 1f)
+        val soft = w * .08f + 22f
+        if (front > 0f) {
+            val span = minOf(front, soft * 2.2f)
+            matrix.setScale(span, 1f)
+            matrix.postTranslate(front - span, 0f)
+            left.setLocalMatrix(matrix)
+            clipRect(right = front) { drawRect(past, blendMode = BlendMode.SrcIn) }
+        }
+        if (front < w) {
+            matrix.setScale(minOf(w - front, soft), 1f)
+            matrix.postTranslate(front, 0f)
+            right.setLocalMatrix(matrix)
+            clipRect(left = front) { drawRect(next, blendMode = BlendMode.SrcIn) }
+        }
     }
 }
 

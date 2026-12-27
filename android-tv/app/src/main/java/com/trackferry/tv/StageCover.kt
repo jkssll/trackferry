@@ -66,10 +66,11 @@ internal fun PlayerCover(
     val moving = LocalGlassEffects.current
     val cover = if (moving) motion else remember { StageMotion() }
     val side = if (style == StageCover.Vinyl) 400f else 380f
+    val record = if (style == StageCover.Vinyl) remember { VinylBody() } else null
     Box(modifier.graphicsLayer().drawWithCache {
         val halo = Brush.radialGradient(.55f to tone, 1f to Color.Transparent, center = Offset.Zero, radius = side / 2)
         val drawArt = when (style) {
-            StageCover.Vinyl -> vinyl(tone, cover, if (moving) size.minDimension.roundToInt() else 0)
+            StageCover.Vinyl -> vinyl(tone, cover, checkNotNull(record).forSize(if (moving) size.minDimension.roundToInt() else 0))
             StageCover.Pulse -> pulse(tone, cover)
             StageCover.Ripple -> ripple(tone, cover)
             else -> null
@@ -134,7 +135,20 @@ private fun Modifier.crystal(motion: StageMotion) = drawWithCache {
     }
 }
 
-/** 只缓存不转的唱片底和沟槽，像素与封面槽一一对应。静态或超过 4 MiB 时直接画矢量。 */
+/** 沟槽与曲目和封面色无关。只保留当前尺寸，4K 的 1080 像素唱片也按原分辨率缓存。 */
+private class VinylBody {
+    private var side = -1
+    private lateinit var disc: DrawScope.() -> Unit
+
+    fun forSize(pixels: Int): DrawScope.() -> Unit {
+        if (side != pixels) {
+            side = pixels
+            disc = vinylBody(pixels)
+        }
+        return disc
+    }
+}
+
 private fun vinylBody(pixels: Int): DrawScope.() -> Unit {
     val body = Brush.radialGradient(listOf(Color(0xFF1E1E22), Color(0xFF121215), Color(0xFF08080A)), Offset.Zero, 180f)
     val thin = Stroke(.65f)
@@ -146,7 +160,7 @@ private fun vinylBody(pixels: Int): DrawScope.() -> Unit {
         drawCircle(Color.Black.copy(.24f), 132f, Offset.Zero, style = track)
         drawCircle(Color.Black.copy(.24f), 157f, Offset.Zero, style = track)
     }
-    if (pixels !in 1..1024) return draw
+    if (pixels !in 1..1080) return draw
     val disc = ImageBitmap(pixels, pixels)
     val side = pixels.toFloat()
     CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(disc), Size(side, side)) {
@@ -155,8 +169,7 @@ private fun vinylBody(pixels: Int): DrawScope.() -> Unit {
     return { scale(400f / side, Offset.Zero) { drawImage(disc, Offset(-side / 2, -side / 2)) } }
 }
 
-private fun vinyl(tone: Color, s: StageMotion, pixels: Int): DrawScope.() -> Unit {
-    val disc = vinylBody(pixels)
+private fun vinyl(tone: Color, s: StageMotion, disc: DrawScope.() -> Unit): DrawScope.() -> Unit {
     val sheen = Brush.radialGradient(.3f to Color.Transparent, .75f to spectral(tone, .72f).copy(.21f), 1f to Color.White.copy(.024f), center = Offset.Zero, radius = 180f)
     val rim = Stroke(1.2f)
     val track = Stroke(2.4f)

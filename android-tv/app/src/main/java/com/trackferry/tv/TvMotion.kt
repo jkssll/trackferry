@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,10 +57,10 @@ internal fun reverseTween(t: Float, duration: Float): Float {
 
 /** Seconds since this was first shown, ticking every frame while [running]; still otherwise. */
 @Composable
-internal fun rememberClock(running: Boolean): MutableFloatState {
+internal fun rememberClock(running: Boolean, video: Boolean = false, indicator: Boolean = false): MutableFloatState {
     val t = remember { mutableFloatStateOf(0f) }
     val calm = !LocalGlassEffects.current
-    MotionTick(running && !calm) { dt -> t.floatValue += dt }
+    MotionTick(running && (!calm || indicator), video = video) { dt -> t.floatValue += dt }
     return t
 }
 
@@ -76,16 +78,21 @@ internal fun LivingBrand(mark: Int = 39, text: Int = 21, running: Boolean = true
             translationX = sin(s * 2f * PI.toFloat() / 7.2f) * 1.2.dp.toPx()
             rotationZ = cos(s * 2f * PI.toFloat() / 3.6f) * 4f
         })
-        Text("TrackFerry", Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-            drawContent()
-            // A glint every nine seconds, a little over half a second long.
-            val phase = (t.floatValue % 9f) / .7f
-            if (phase in 0f..1f) {
-                val x = -size.width * .4f + size.width * 1.8f * phase
-                drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = .85f), Color.Transparent),
-                    Offset(x - size.width * .22f, 0f), Offset(x + size.width * .22f, size.height)), blendMode = BlendMode.SrcAtop)
+        // 只有扫光经过的 0.7 秒需要隔离文字。其余时间鱼在动，文字不订阅每一帧。
+        val glint by remember(t) { derivedStateOf { t.floatValue % 9f < .7f } }
+        val shine = if (running && LocalGlassEffects.current && glint) {
+            Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+                val w = size.width
+                val beam = Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = .85f), Color.Transparent),
+                    Offset(-w * .22f, 0f), Offset(w * .22f, size.height))
+                onDrawWithContent {
+                    drawContent()
+                    val x = -w * .4f + w * 1.8f * ((t.floatValue % 9f) / .7f)
+                    translate(x) { drawRect(beam, Offset(-x, 0f), size, blendMode = BlendMode.SrcAtop) }
+                }
             }
-        }, color = Ink, fontSize = text.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.55).sp)
+        } else Modifier
+        Text("TrackFerry", shine, color = Ink, fontSize = text.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.55).sp)
     }
 }
 

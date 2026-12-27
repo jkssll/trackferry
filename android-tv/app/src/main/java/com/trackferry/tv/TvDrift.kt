@@ -113,7 +113,7 @@ internal fun CommentDrift(items: List<TvComment>, still: Boolean, controls: Bool
         val width = maxWidth
         val lanes = if (tall) 3 else 2
         val run = remember(items, width, lanes, stay) { DriftRun(items, width.value, lanes, stay) }
-        MotionTick(!still, interval = if (stay) 50_000_000L else 0L, sample = true, video = true) { dt ->
+        MotionTick(!still, interval = if (stay) 50_000_000L else 0L, sample = true, video = true, maxStep = 100_000_000L) { dt ->
             run.tick(dt * 1000f)
         }
         val top = animateFloatAsState(if (tall) 72f else if (controls) 62f else 27f, if (stay) snap() else tween(500, easing = Settle), label = "drift top")

@@ -413,6 +413,7 @@ private fun LibraryAmbientBackdrop(
     }
     val spotArt = rememberArtwork(nas, if (selected == null && section == TvSection.Home) spotCover else "", large = false)
     val heard = rememberPlayback(player, withItems = false)
+    RetryMotion(heard.mediaId, heard.itemIndex)
     val playingArt = rememberSongArt(nas, heard.cover, heard.title, heard.artist, heard.album, large = false, quick = false)
     // 柔光模糊底层只跟歌单详情或正在播放的歌走，避免首页切卡时频繁重算 64×64 模糊图
     val coverBackdrop = when {
@@ -739,8 +740,9 @@ private fun ShelfHeading(title: String, note: String, size: androidx.compose.ui.
 @Composable
 private fun HeroProgressBar(position: LongState, duration: Long, playing: Boolean, short: Boolean, modifier: Modifier = Modifier) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        val seconds by remember(position) { derivedStateOf { position.longValue / 1000 } }
         Text(
-            clock(position.longValue),
+            clock(seconds * 1000),
             color = Ink.copy(alpha = .66f),
             fontSize = if (short) 11.5.sp else 13.sp,
             fontFamily = FontFamily.Monospace,
@@ -862,25 +864,11 @@ private fun HeroLyricsStrip(
         // 当前句按文字真实宽度居中包裹（不填满空边），扫字进度 0..1 严格贴合首字到末字
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val sweepMod = if (activeLine != null && currText.isNotEmpty()) {
-                Modifier
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                val ink = remember(sungTint, unsungTint) { HeroInk(sungTint, unsungTint) }
+                Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
-                        val w = size.width
-                        if (w <= 0f) return@drawWithContent
-                        val p = progressOf(lines, activeIdx, position.longValue + offset)
-                        val front = w * p
-                        val soft = w * 0.08f + 22f
-                        drawRect(
-                            Brush.horizontalGradient(
-                                0f to sungTint,
-                                ((front - soft * 2.2f) / w).coerceIn(0f, 1f) to sungTint,
-                                (front / w).coerceIn(0f, 1f) to Color.White,
-                                ((front + soft) / w).coerceIn(0f, 1f) to unsungTint,
-                                1f to unsungTint,
-                            ),
-                            blendMode = BlendMode.SrcIn,
-                        )
+                        ink.draw(this, progressOf(lines, activeIdx, position.longValue + offset))
                     }
             } else {
                 Modifier
