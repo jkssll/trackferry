@@ -634,7 +634,8 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		}
 	}
 	c.Replace[whole.ListPath()] = members
-	if a.Path != "" && a.Path != rel && len(a.Selections) > 0 {
+	// 退回期间新加的整轨没有暂存的单曲，也要从旧路径展开。
+	if a.Path != "" && a.Path != rel {
 		previousWhole := store.TrackRow{Path: a.Path}
 		s.l.scopeLocal(&previousWhole)
 		c.Replace[previousWhole.ListPath()] = members

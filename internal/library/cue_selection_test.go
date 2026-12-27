@@ -311,3 +311,34 @@ func TestCueFirstPregapWithTrackCountChange(t *testing.T) {
 		})
 	}
 }
+
+func TestCueWholeAddedDuringGapThenMoved(t *testing.T) {
+	ctx := t.Context()
+	l, dir := newLib(t, map[string][]byte{"a/disc.wav": wave(3), "a/disc.cue": []byte(sheet)})
+	scan(t, l, 2)
+	if err := os.Remove(filepath.Join(dir, "a/disc.cue")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	pl, err := l.st.CreateList(ctx, "退回期间新加")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.st.AddListItems(ctx, pl.ID, []store.ListItem{{Ref: "lib:a/disc.wav"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "b/disc.cue", []byte(sheet))
+	scan(t, l, 2)
+	items, err := l.st.ListItems(ctx, pl.ID)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	for _, r := range l.AllTracks() {
+		if items[r.TrackNo-1].Ref != "lib:"+r.ListPath() {
+			t.Fatalf("items = %+v, missing track %d", items, r.TrackNo)
+		}
+	}
+}
