@@ -390,7 +390,7 @@ private fun CarFaultSheet(close: () -> Unit) {
             TvButton("关闭", glyph = TvGlyph.Close, onClick = close)
         }
         LazyColumn(Modifier.weight(1f, fill = false)) {
-            keyedItemsIndexed(list.orEmpty(), "fault", { it.song.identity }) { _, fault ->
+            keyedItems(list.orEmpty(), key = { it.song.id }) { fault ->
                 FerryTile(Modifier.fillMaxWidth(), onClick = { CarPicks.retry(fault.song.id) }) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

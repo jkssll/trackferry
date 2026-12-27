@@ -18,6 +18,27 @@ class LazyKeysTest {
                 return "暮色回声"
             }
         }
+        val rowKey = captureKey { keyedItemsIndexed(songs, "song", { it }) { _, _ -> } }
+        assertTrue(reads.isEmpty())
+        val last = rowKey(4999)
+        assertTrue(last != rowKey(0))
+        assertEquals(last, rowKey(4999))
+        assertEquals(listOf(4999, 0, 4999), reads)
+    }
+
+    @Test fun insertingOrRemovingFirstSongKeepsOtherKeysStableAndUnique() {
+        fun keys(songs: List<String>): List<Any> {
+            val cached = distinctKeys(songs) { _, song -> song }
+            val rowKey = captureKey { keyedItemsIndexed(songs, keys = cached) { _, _ -> } }
+            return songs.indices.map(rowKey)
+        }
+        val songs = listOf("a", "b", "a")
+        val withFirst = keys(listOf("c") + songs)
+        assertEquals(keys(songs), withFirst.drop(1))
+        assertEquals(withFirst.size, withFirst.toSet().size)
+    }
+
+    private fun captureKey(content: LazyListScope.() -> Unit): (Int) -> Any {
         lateinit var rowKey: (Int) -> Any
         val scope = object : LazyListScope {
             override fun items(count: Int, key: ((Int) -> Any)?, contentType: (Int) -> Any?,
@@ -25,12 +46,8 @@ class LazyKeysTest {
                 rowKey = checkNotNull(key)
             }
         }
-        scope.keyedItemsIndexed(songs, "song", { it }) { _, _ -> }
-        assertTrue(reads.isEmpty())
-        val last = rowKey(4999)
-        assertTrue(last != rowKey(0))
-        assertEquals(last, rowKey(4999))
-        assertEquals(listOf(4999, 0, 4999), reads)
+        scope.content()
+        return rowKey
     }
 
     @Test fun duplicatesGetSuffixAndFirstKeepsOriginal() {
