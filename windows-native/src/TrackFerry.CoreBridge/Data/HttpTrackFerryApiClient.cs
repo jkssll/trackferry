@@ -823,6 +823,22 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         return res.Ok ? new ApiActionResult(true, enabled ? "闹钟已开启。" : "闹钟已关闭。") : res;
     }
 
+    public async Task<ApiActionResult> PrepareAlarmAsync(string sourceRef, CancellationToken ct = default)
+    {
+        // 服务器核验和缓存最多需要 45 秒，超过普通请求的超时。
+        var (ok, doc, error) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/alarms/prepare",
+            new { source_kind = "online", source_ref = sourceRef }, ct, TimeSpan.FromSeconds(50));
+        using (doc)
+        {
+            if (!ok) return new(false, error);
+            if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new(false, "服务器没有返回音源准备结果");
+            var root = doc.RootElement;
+            var ready = GetBool(root, "ok") && GetString(root, "state") is "cached" or "verified" or "ready";
+            return new(ready, GetString(root, "detail") ?? (ready ? "音源已就绪" : "音源尚未准备好"));
+        }
+    }
+
     public Task<ApiActionResult> CreateAlarmAsync(string name, string deviceId, int hour, int minute, string repeatKind, string sourceLabel, int volume, CancellationToken ct = default, int weekdaysMask = 0b0111110, string sourceKind = "favorites", bool shuffle = true, string endMode = "duration", int endValue = 30, bool restoreVolume = true, bool fallbackTone = true, string conflictMode = "interrupt", string sourceRef = "")
         => SendJsonAsync(HttpMethod.Post, "/api/alarms", new
         {
