@@ -1,5 +1,10 @@
 package com.trackferry.tv
 
+import androidx.core.graphics.createBitmap
+import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -14,6 +19,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -58,67 +65,155 @@ private fun columns(style: StageWave, w: Float, h: Float, dp: Float, tone: Color
         else -> (w / dp / 7).toInt().coerceIn(64, 220)
     }
     val step = w / count
-    val colors = Array(count) { spectral(tone, it / (count - 1f)) }
-    val blocks = Array(9) { spectral(tone, .05f + it / 8f * .9f) }
-    val bar = minOf(step * .21f, 2.4f * dp)
-    val bw = minOf(11 * dp, step * .65f)
-    val bh = h / 9f * .68f
-    val corner = CornerRadius(minOf(2.2f * dp, bw / 2, bh / 2))
-    val dot = minOf(step, h / 8) * .36f
+    fun colors() = IntArray(count) { spectral(tone, it / (count - 1f)).toArgb() }
+    return when (style) {
+        StageWave.Mirror -> mirror(count, step, h, dp, colors(), s)
+        StageWave.Dots -> dots(count, step, h, colors(), s)
+        StageWave.Blocks -> blocks(count, step, h, dp, tone, s)
+        else -> {
+            val colors = Array(count) { spectral(tone, it / (count - 1f)) }
+            val bar = minOf(step * .21f, 2.4f * dp)
+            val round = CornerRadius(bar)
+            val draw: DrawScope.() -> Unit = {
+                for (i in 0 until count) {
+                    val level = sqrt(s.band(i / (count - 1f)))
+                    val y = if (s.energy == 0f) minOf(2 * bar, h) else h * level
+                    if (y >= 1f) drawRoundRect(colors[i], Offset(step * (i + .5f) - bar, h - y),
+                        Size(2 * bar, y), round, alpha = .38f + .6f * level)
+                }
+            }
+            draw
+        }
+    }
+}
+
+/** 每格一个颜色值，最近邻采样。轮廓仍用原尺寸的矢量，整排共用一次绘制。 */
+private class Grid(val width: Int, height: Int, dx: Float, dy: Float, top: Float = 0f) {
+    private val pixels = IntArray(width * height)
+    private val bitmap = createBitmap(width, height)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        isFilterBitmap = false
+        shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(Matrix().apply { setScale(dx, dy); postTranslate(0f, top) })
+        }
+    }
+
+    fun set(x: Int, y: Int, color: Int, alpha: Float) {
+        pixels[y * width + x] = (color and 0xffffff) or ((alpha * 255f + .5f).toInt() shl 24)
+    }
+
+    fun upload() = bitmap.setPixels(pixels, 0, width, 0, 0, width, bitmap.height)
+}
+
+private fun mirror(count: Int, step: Float, h: Float, dp: Float, colors: IntArray, s: StageMotion): DrawScope.() -> Unit {
     val radius = minOf(step * .18f, 1.75f * dp)
     val rows = (h / (radius * 5.2f)).toInt().coerceIn(1, 14)
     val pitch = minOf(radius * 2.6f, h / (2 * rows + 1))
+    val grid = Grid(count, rows * 2 + 1, step, pitch, h / 2 - (rows + .5f) * pitch)
+    val pts = Array(rows + 1) { FloatArray(count * 4) }
+    val sizes = IntArray(rows + 1)
+    for (i in 0 until count) {
+        grid.set(i, rows, colors[i], .9f)
+        pts[0][i * 2] = step * (i + .5f)
+        pts[0][i * 2 + 1] = h / 2
+    }
     return {
-        val sweep = s.time * .35f % 1f
+        sizes.fill(0)
+        sizes[0] = count * 2
         for (i in 0 until count) {
-            val t = i / (count - 1f)
             val x = step * (i + .5f)
-            val color = colors[i]
-            when (style) {
-                StageWave.Bars -> {
-                    val level = sqrt(s.band(t))
-                    val y = if (s.energy == 0f) minOf(2 * bar, h) else h * level
-                    if (y >= 1f) drawRoundRect(color, Offset(x - bar, h - y), Size(2 * bar, y), CornerRadius(bar), alpha = .38f + .6f * level)
-                }
-                StageWave.Blocks -> {
-                    val lit = s.band(t) * 9
-                    val peak = minOf(8, (s.peak(t) * 9).toInt())
-                    for (k in 0..8) {
-                        val on = (lit - k).coerceIn(0f, 1f)
-                        val fill = when {
-                            on > .05f -> blocks[k].copy(.35f + .65f * on)
-                            k == peak && k > 0 -> Color.White.copy(.75f)
-                            k == 0 && s.energy == 0f -> blocks[0].copy(.24f)
-                            else -> continue
-                        }
-                        drawRoundRect(fill, Offset(x - bw / 2, h - h / 9 * (k + .5f) - bh / 2), Size(bw, bh), corner)
-                    }
-                }
-                StageWave.Mirror -> {
-                    val lit = s.band(abs(2 * t - 1)) * rows
-                    drawCircle(color, radius, Offset(x, h / 2), .9f)
-                    for (k in 1..rows) {
-                        val on = (lit - k + 1).coerceIn(0f, 1f)
-                        if (on <= .02f) break
-                        val fall = 1 - k * .7f / rows
-                        val r = radius * (.55f + .45f * fall)
-                        drawCircle(color, r, Offset(x, h / 2 - k * pitch), on * fall)
-                        drawCircle(color, r, Offset(x, h / 2 + k * pitch), on * fall * .8f)
-                    }
-                }
-                StageWave.Dots -> {
-                    val lit = s.band(t) * 8
-                    val shine = (1 - abs(t - sweep) * 9).coerceAtLeast(0f) * .25f * (s.energy * 10).coerceAtMost(1f)
-                    for (k in 0..7) {
-                        val on = (lit - k).coerceIn(0f, 1f)
-                        val p = Offset(x, h - h / 8 * (k + .5f))
-                        if (on > .04f) drawCircle(color, dot * (.55f + .45f * on), p, .4f + .6f * on)
-                        else drawCircle(Ink, dot * .32f, p, .035f + shine)
-                    }
-                }
-                else -> Unit
+            val lit = s.band(abs(2 * (i / (count - 1f)) - 1)) * rows
+            for (k in 1..rows) {
+                val on = (lit - k + 1).coerceIn(0f, 1f)
+                if (on <= .02f) break
+                val fall = 1 - k * .7f / rows
+                grid.set(i, rows - k, colors[i], on * fall)
+                grid.set(i, rows + k, colors[i], on * fall * .8f)
+                val a = pts[k]
+                val p = sizes[k]
+                a[p] = x; a[p + 1] = h / 2 - k * pitch
+                a[p + 2] = x; a[p + 3] = h / 2 + k * pitch
+                sizes[k] += 4
             }
         }
+        grid.upload()
+        for (k in 0..rows) {
+            if (sizes[k] == 0) break
+            grid.paint.strokeWidth = radius * 2 * (.55f + .45f * (1 - k * .7f / rows))
+            drawContext.canvas.nativeCanvas.drawPoints(pts[k], 0, sizes[k], grid.paint)
+        }
+    }
+}
+
+private fun dots(count: Int, step: Float, h: Float, colors: IntArray, s: StageMotion): DrawScope.() -> Unit {
+    val dot = minOf(step, h / 8) * .36f
+    val grid = Grid(count, 8, step, h / 8)
+    val lit = FloatArray(count * 16)
+    val dim = FloatArray(lit.size)
+    val partial = android.graphics.Path()
+    return {
+        var n = 0
+        var m = 0
+        partial.rewind()
+        val sweep = s.time * .35f % 1f
+        for (i in 0 until count) {
+            val x = step * (i + .5f)
+            val t = i / (count - 1f)
+            val level = s.band(t) * 8
+            val shine = (1 - abs(t - sweep) * 9).coerceAtLeast(0f) * .25f * (s.energy * 10).coerceAtMost(1f)
+            for (k in 0..7) {
+                val on = (level - k).coerceIn(0f, 1f)
+                val y = h - h / 8 * (k + .5f)
+                if (on <= .04f) {
+                    grid.set(i, 7 - k, Ink.toArgb(), .035f + shine)
+                    dim[m++] = x; dim[m++] = y
+                } else {
+                    grid.set(i, 7 - k, colors[i], .4f + .6f * on)
+                    if (on == 1f) { lit[n++] = x; lit[n++] = y }
+                    else partial.addCircle(x, y, dot * (.55f + .45f * on), android.graphics.Path.Direction.CW)
+                }
+            }
+        }
+        grid.upload()
+        val canvas = drawContext.canvas.nativeCanvas
+        grid.paint.strokeWidth = dot * 2
+        if (n > 0) canvas.drawPoints(lit, 0, n, grid.paint)
+        grid.paint.strokeWidth = dot * .64f
+        if (m > 0) canvas.drawPoints(dim, 0, m, grid.paint)
+        if (!partial.isEmpty) canvas.drawPath(partial, grid.paint)
+    }
+}
+
+private fun blocks(count: Int, step: Float, h: Float, dp: Float, tone: Color, s: StageMotion): DrawScope.() -> Unit {
+    val colors = IntArray(9) { spectral(tone, .05f + it / 8f * .9f).toArgb() }
+    val bw = minOf(11 * dp, step * .65f)
+    val bh = h / 9f * .68f
+    val corner = minOf(2.2f * dp, bw / 2, bh / 2)
+    val grid = Grid(count, 9, step, h / 9)
+    val cells = android.graphics.Path()
+    for (i in 0 until count) for (k in 0..8) {
+        val x = step * (i + .5f) - bw / 2
+        val y = h - h / 9 * (k + .5f) - bh / 2
+        cells.addRoundRect(x, y, x + bw, y + bh, corner, corner, android.graphics.Path.Direction.CW)
+    }
+    return {
+        for (i in 0 until count) {
+            val t = i / (count - 1f)
+            val lit = s.band(t) * 9
+            val peak = minOf(8, (s.peak(t) * 9).toInt())
+            for (k in 0..8) {
+                val on = (lit - k).coerceIn(0f, 1f)
+                when {
+                    on > .05f -> grid.set(i, 8 - k, colors[k], .35f + .65f * on)
+                    k == peak && k > 0 -> grid.set(i, 8 - k, -1, .75f)
+                    k == 0 && s.energy == 0f -> grid.set(i, 8, colors[0], .24f)
+                    else -> grid.set(i, 8 - k, 0, 0f)
+                }
+            }
+        }
+        grid.upload()
+        drawContext.canvas.nativeCanvas.drawPath(cells, grid.paint)
     }
 }
 
@@ -155,8 +250,8 @@ private fun ribbons(w: Float, h: Float, dp: Float, tone: Color, s: StageMotion):
         if (reverse) path.lineTo(w, y[i]) else path.moveTo(0f, y[i])
         repeat(POINTS - 1) {
             val j = i + step
-            path.cubicTo(dx * (i + step / 3f), y[i] + (y[j] - y[(i - step).coerceIn(y.indices)]) / 6,
-                dx * (j - step / 3f), y[j] - (y[(j + step).coerceIn(y.indices)] - y[i]) / 6, dx * j, y[j])
+            path.cubicTo(dx * (i + step / 3f), y[i] + (y[j] - y[(i - step).coerceIn(0, y.lastIndex)]) / 6,
+                dx * (j - step / 3f), y[j] - (y[(j + step).coerceIn(0, y.lastIndex)] - y[i]) / 6, dx * j, y[j])
             i = j
         }
     }

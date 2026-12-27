@@ -3,12 +3,6 @@ package com.trackferry.tv
 import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
-import androidx.compose.animation.core.StartOffsetType
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -69,10 +63,7 @@ internal fun TrackTitle(title: String, current: Boolean, playing: Boolean, size:
 
 @Composable
 private fun TrackSoundBars() {
-    val animation = rememberInfiniteTransition(label = "current track")
-    val first by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "first bar")
-    val middle by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(780), RepeatMode.Reverse), label = "middle bar")
-    val last by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(940), RepeatMode.Reverse, StartOffset(400, StartOffsetType.FastForward)), label = "last bar")
+    val elapsed = rememberClock(true)
     Canvas(Modifier.size(width = 11.dp, height = 12.dp)) {
         val width = 2.5.dp.toPx()
         fun bar(x: Float, level: Float) {
@@ -80,9 +71,10 @@ private fun TrackSoundBars() {
             drawRect(CurrentTrackInk, Offset(x, size.height - height), Size(width, height))
         }
         val end = size.width - width
-        bar(0f, first)
-        bar(end / 2, middle)
-        bar(end, last)
+        val t = elapsed.floatValue
+        bar(0f, .2f + .8f * reverseTween(t, 1.1f))
+        bar(end / 2, .2f + .8f * reverseTween(t, .78f))
+        bar(end, .2f + .8f * reverseTween(t + .4f, .94f))
     }
 }
 

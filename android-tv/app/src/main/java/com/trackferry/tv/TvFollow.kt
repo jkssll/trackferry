@@ -350,7 +350,7 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                                 GlowCover(seed, art, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
                                     val b = breath.floatValue; scaleX = b; scaleY = b
                                 }, radius = 20, glow = if (short) 22.dp else 40.dp)
-                                if (!short) CommentBubbles(talk.items, Modifier.matchParentSize())
+                                if (!short) CommentBubbles(talk.items, Modifier.matchParentSize(), d.playing)
                             }
                         }
                         val words: @Composable (Modifier) -> Unit = { room ->
@@ -366,7 +366,7 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                                     from?.let { SourceTag(it.source, it.origin, size = if (short) 16.dp else 20.dp, text = if (short) 12.sp else 14.sp, color = Ink.copy(alpha = .72f), brand = it.brand, label = it.label) }
                                 }
                                 LyricFlow(lines, index, position, offset, reading, tone, Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp),
-                                    size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f)
+                                    size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f, playing = d.playing)
                             }
                         }
                         val stage = Modifier.fillMaxSize().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp)

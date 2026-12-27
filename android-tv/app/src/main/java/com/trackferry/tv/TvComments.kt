@@ -1,9 +1,8 @@
 package com.trackferry.tv
 
 import android.content.Context
-import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,7 +43,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -146,14 +144,16 @@ private val Rise = CubicBezierEasing(.3f, .1f, .5f, 1f)
  * 底和弹窗、胶囊同一种玻璃，压在封面上也读得清；只看不按，不抢遥控器的焦点。
  */
 @Composable
-internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
+internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier, playing: Boolean) {
     if (items.isEmpty()) return
-    val up = remember(items) { mutableStateListOf<Floating>() }
-    LaunchedEffect(items) {
+    val still = !LocalGlassEffects.current
+    val up = remember(items, still) { mutableStateListOf<Floating>() }
+    LaunchedEffect(items, playing, still) {
+        if (!playing) return@LaunchedEffect
         // 短的先上，读起来轻；长的也会轮到，只是收成三行
         val order = items.sortedBy { if (it.text.length <= 60) 0 else 1 }
         val lanes = floatArrayOf(.04f, .20f, .08f, .16f, 0f, .24f)
-        var n = 0L
+        var n = (up.lastOrNull()?.n ?: -1L) + 1L
         while (true) {
             val last = up.lastOrNull()
             if (up.size < 3 && (last == null || last.clear)) {
@@ -171,19 +171,21 @@ internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
         val gap = with(LocalDensity.current) { 14.dp.toPx() }
         up.forEach { f ->
             key(f.n) {
-                val t = remember { Animatable(0f) }
-                LaunchedEffect(Unit) {
-                    launch { snapshotFlow { t.value }.first { f.height > 0 && rise * it > f.height + gap }; f.clear = true }
-                    t.animateTo(1f, tween(f.life, easing = Rise))
-                    f.clear = true
-                    up.remove(f)
+                val t = remember { mutableFloatStateOf(0f) }
+                MotionTick(playing) { dt ->
+                    t.floatValue = (t.floatValue + dt * 1000f / f.life).coerceAtMost(1f)
+                    if (!still && f.height > 0 && rise * Rise.transform(t.floatValue) > f.height + gap) f.clear = true
+                    if (t.floatValue >= 1f) up.remove(f)
                 }
-                val v = t.value
                 // 只在封面这一列里：靠右的那条就窄一点，不伸进歌词
                 Bubble(f.c, Modifier.align(Alignment.BottomStart).widthIn(max = maxWidth * (1f - f.lane))
                     .onSizeChanged { f.height = it.height }
-                    .offset(x = maxWidth * f.lane, y = -(h * .78f) * v)
-                    .graphicsLayer { alpha = when { v < .1f -> v / .1f; v > .72f -> ((1f - v) / .28f).coerceAtLeast(0f); else -> 1f } })
+                    .offset(x = maxWidth * f.lane)
+                    .graphicsLayer {
+                        val v = if (still) .35f else Rise.transform(t.floatValue)
+                        translationY = -(h * .78f * v).roundToPx().toFloat()
+                        alpha = when { v < .1f -> v / .1f; v > .72f -> ((1f - v) / .28f).coerceAtLeast(0f); else -> 1f }
+                    })
             }
         }
     }
