@@ -15,8 +15,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"trackferry/internal/feiniu"
+	"trackferry/internal/store"
 )
 
 // Two songs per page, with a single 32 KiB header window per file. Favorites
@@ -256,5 +258,44 @@ func TestFeiniuPartialListsKeepHeader(t *testing.T) {
 	}
 	if albums, err := f.st.CueAlbums(ctx); err != nil || len(albums) != 0 {
 		t.Error(albums, err)
+	}
+}
+
+func TestFeiniuWAVBeforeStrictHeaderCheck(t *testing.T) {
+	ctx := t.Context()
+	const size = 260 * 176400
+	f := newRecoveryNAS(t, recoveryWAV(size, []byte{0x7f, 0xfe, 0x80, 0x01}))
+	songs := cueListing(1, "霜桥/潮声.wav", 0, 231000, 499000)
+	for i := range songs {
+		songs[i].Audio.Size, songs[i].Audio.Codec = 44+size, "pcm_s16le"
+	}
+	f.list.Store(songs)
+	// A cached duration from the permissive tag reader cannot prove this is PCM.
+	row := store.TrackRow{Path: "fn:g1", GUID: "g1", Title: "潮声", Format: "wav", FilePath: songs[0].Audio.Path, DurationMS: 260000}
+	old := store.FeiniuCueFile{Key: songs[0].CueFileKey(), Single: row.GUID, Tracks: []store.FeiniuCueTrack{{GUID: "g2"}, {GUID: "g3"}}}
+	old.Meta.Duration = 260 * time.Second
+	if err := f.st.SaveFeiniuCues(ctx, 1, f.CueCache.Scope(), store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{row.FilePath: old}}, []store.TrackRow{row}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		for _, s := range songs {
+			resp, err := f.manager.Open(ctx, s.GUID, "")
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if !errors.Is(err, feiniu.ErrCue) || f.OriginalOnly("fn:"+s.GUID) {
+				t.Error("unsafe cached WAV", s.GUID, err)
+			}
+		}
+	}
+	check()
+	f.sync(t, songs)
+	check()
+	if f.probes.Load() != 1 {
+		t.Fatal(f.probes.Load())
 	}
 }

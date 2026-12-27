@@ -63,8 +63,8 @@ func cueFile(ctx context.Context, reader cueHeaderReader, group []*Row, old stor
 			break
 		}
 	}
-	file := store.FeiniuCueFile{Key: probe.cueKey, Meta: old.Meta}
-	if file.Key != old.Key {
+	file := store.FeiniuCueFile{Key: probe.cueKey, Meta: old.Meta, WAVChecked: src.Format == "wav"}
+	if file.Key != old.Key || file.WAVChecked != old.WAVChecked {
 		m, ok := reader.CueHeader(ctx, probe.GUID, src.Format, src.Size)
 		if !ok || m.Duration <= 0 {
 			return store.FeiniuCueFile{}
@@ -251,7 +251,7 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 				r.Track.Path = ""
 			}
 		}
-		changed := file.Key != old.Key || file.Single != old.Single || !slices.Equal(file.Tracks, old.Tracks)
+		changed := file.Key != old.Key || file.WAVChecked != old.WAVChecked || file.Single != old.Single || !slices.Equal(file.Tracks, old.Tracks)
 		if changed {
 			change.Files[p] = file
 		}
@@ -306,6 +306,15 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 			continue
 		}
 		if file := files[t.FilePath]; file.Single == t.GUID && file.Meta.Duration.Round(time.Millisecond).Milliseconds() == t.DurationMS {
+			// Before the first rescan, never grant a WAV exception based on the
+			// old tag reader, which accepted truncated data and DTS-CD headers.
+			if t.Format == "wav" && !file.WAVChecked {
+				refs[t.Path] = ""
+				for _, cut := range file.Tracks {
+					refs[RemotePrefix+cut.GUID] = ""
+				}
+				continue
+			}
 			singles[t.GUID] = file.Key
 		}
 		dir := path.Dir(t.FilePath)

@@ -530,10 +530,22 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 
 	// In-place edits and re-rips keep their identity. After a confirmed
 	// deletion the path alone no longer proves this is the same album.
-	if a.ID != "" && a.Fingerprint != key && len(s.previous[rel]) == 0 && s.known[rel].ID == 0 {
-		displaced := a
-		c.Displaced = &displaced
-		a = store.CueAsset{}
+	if a.ID != "" && a.Fingerprint != key && len(s.previous[rel]) == 0 {
+		// A whole file can also be a newly arrived disc awaiting its sheet.
+		// Only a whole that borrowed a member's ID belongs to this description.
+		wholeID := s.known[rel].ID
+		borrowed := false
+		for _, id := range a.TrackIDs {
+			if id > 0 && id == wholeID {
+				borrowed = true
+				break
+			}
+		}
+		if !borrowed {
+			displaced := a
+			c.Displaced = &displaced
+			a = store.CueAsset{}
+		}
 	}
 	if a.ID == "" {
 		moved, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, "", key)

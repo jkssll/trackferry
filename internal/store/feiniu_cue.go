@@ -14,10 +14,11 @@ import (
 // FeiniuCueFile shares cue_assets with folder scans in a separate account
 // namespace. Only confirmed singles have list references. No frame data.
 type FeiniuCueFile struct {
-	Key    string
-	Meta   audio.Meta
-	Single string           `json:",omitempty"`
-	Tracks []FeiniuCueTrack `json:",omitempty"`
+	Key        string
+	Meta       audio.Meta
+	WAVChecked bool             `json:",omitempty"`
+	Single     string           `json:",omitempty"`
+	Tracks     []FeiniuCueTrack `json:",omitempty"`
 }
 
 type FeiniuCueTrack struct {

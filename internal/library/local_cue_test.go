@@ -937,7 +937,7 @@ func TestLocalCueFavoritesExpandReversedOrder(t *testing.T) {
 }
 
 func TestLocalCueVacatedPath(t *testing.T) {
-	for _, mode := range []string{"new", "move", "return", "rerip"} {
+	for _, mode := range []string{"new", "whole first", "move", "return", "rerip"} {
 		t.Run(mode, func(t *testing.T) {
 			l, d := newLib(t, map[string][]byte{"other/anchor.mp3": id3("路标", "林原")})
 			album := func(folder, title string, seed byte) {
@@ -979,6 +979,12 @@ func TestLocalCueVacatedPath(t *testing.T) {
 				if err := os.Rename(filepath.Join(d, "CD2"), filepath.Join(d, "CD1")); err != nil {
 					t.Fatal(err)
 				}
+			case "whole first":
+				audio := wave(3)
+				audio[80] = 2
+				put(t, d, "CD1/disc.wav", audio)
+				scan(t, l, 2)
+				fallthrough
 			case "new":
 				album("CD1", "山雨", 2)
 			case "return":
