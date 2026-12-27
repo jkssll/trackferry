@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -551,30 +550,21 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	c.Replace = map[string][]store.TrackRow{}
 	var members []store.TrackRow
 	used := map[string]bool{}
-	oldStarts := a.Starts
-	if len(oldStarts) > len(a.Members) {
-		oldStarts = oldStarts[:len(a.Members)]
-	}
-	newStarts := starts[:len(g.Tracks)]
-	basePaths := make([]string, len(g.Tracks))
-	baseSet := make(map[string]bool, len(g.Tracks))
-	for i := range g.Tracks {
-		bp := path.Join(parent, "@cue", a.ID, fmt.Sprintf("%d%s", starts[i], ext))
-		basePaths[i] = bp
-		baseSet[bp] = true
-	}
-	picked := make(map[string]bool, len(g.Tracks))
+	matched := cueMatches(a, starts)
 	for i, tr := range g.Tracks {
 		start, end := starts[i], starts[i+1]
-		p := basePaths[i]
-		// Keep a corrected cut's identity when the same ordinal is unambiguous.
-		// 若旧路径恰好等于某首新曲的真实起点路径，优先让起点等于该路径的那首使用，避免同一张专辑里路径重复覆盖。
-		if len(a.Members) == len(g.Tracks) && len(oldStarts) == len(g.Tracks) && virtual(a.Members[i]) && !slices.Contains(oldStarts, start) && !slices.Contains(newStarts, oldStarts[i]) {
-			if cand := a.Members[i]; !baseSet[cand] && !picked[cand] {
-				p = cand
+		p := matched[i]
+		if !virtual(p) {
+			// 初次拆分仍以采样号命名。后来补入的歌不能复用曾经分配过的路径，
+			// 即使原来的歌已改过起点或已经从这份 CUE 里删掉。
+			name := fmt.Sprintf("%d%s", start, ext)
+			if len(a.Members) > 0 {
+				var id [16]byte
+				rand.Read(id[:])
+				name = fmt.Sprintf("%x%s", id, ext)
 			}
+			p = path.Join(parent, "@cue", a.ID, name)
 		}
-		picked[p] = true
 		title := cmp.Or(tr.Title, fmt.Sprintf("第 %02d 轨", tr.No))
 		artist := cmp.Or(tr.Artist, g.Artist, meta.Artist)
 		t := store.TrackRow{Path: p, Root: whole.Root, Format: formats[ext], Title: title, Artist: artist, Album: album, TrackNo: tr.No, DiscNo: cmp.Or(g.Disc, meta.DiscNo), Tagged: tr.Title != "", Cover: cover, SampleRate: rate, Bits: bits, DurationMS: ((end-start)*1000 + int64(rate)/2) / int64(rate), MTimeMS: fi.ModTime().UnixMilli(), AddedMS: min(fi.ModTime().UnixMilli(), time.Now().UnixMilli())}
@@ -628,16 +618,15 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	for _, t := range old {
 		if !used[t.Path] {
 			c.Drop = append(c.Drop, t.ID)
-			var target []store.TrackRow
-			if len(a.Members) == len(members) {
-				if idx := slices.Index(a.Members, t.Path); idx >= 0 {
-					target = members[idx : idx+1]
+			if idx := slices.Index(matched, t.Path); idx >= 0 {
+				// 同一首改用实体单曲。
+				c.Replace[t.ListPath()] = members[idx : idx+1]
+			} else if len(a.Members) != len(members) {
+				// 增删曲目仍按旧起点转移列表，但不挤占已经认出的歌。
+				if idx := cueTrackAt(starts, a.Starts, t.Cue.Local.Start); idx >= 0 && matched[idx] == "" {
+					c.Replace[t.ListPath()] = members[idx : idx+1]
 				}
 			}
-			if target == nil {
-				target = cueTrackAt(starts, members, cueOldStart(t))
-			}
-			c.Replace[t.ListPath()] = target
 		}
 	}
 	a.Path, a.Scope, a.Size, a.Modified, a.Fingerprint = rel, whole.ListRoot, fi.Size(), fi.ModTime().UnixNano(), key
@@ -684,29 +673,48 @@ func (s *cueScan) single(t store.TrackRow, rel string, candidates []string, grou
 	}
 	return match, match.Path != ""
 }
-func cueOldStart(t store.TrackRow) int64 {
-	if t.Cue != nil && t.Cue.Local != nil {
-		return t.Cue.Local.Start
-	}
-	base := strings.TrimSuffix(path.Base(t.Path), path.Ext(t.Path))
-	n, _ := strconv.ParseInt(base, 10, 64)
-	return n
-}
 
-// cueTrackAt 返回新切法中包含旧起点的那一首；越界时就近指到首首或末首。
-func cueTrackAt(starts []int64, members []store.TrackRow, start int64) []store.TrackRow {
-	if len(members) == 0 {
-		return nil
+// Starts 末项是整轨终点。虚拟路径是身份，路径里的采样号可能早已过时。
+func cueMatches(a store.CueAsset, starts []int64) []string {
+	n := len(starts) - 1
+	matched := make([]string, n)
+	if len(a.Starts) != len(a.Members)+1 {
+		return matched
 	}
-	for i := range members {
-		if starts[i] <= start && start < starts[i+1] {
-			return members[i : i+1]
+	old := a.Starts[:len(a.Members)]
+	for i, start := range starts[:n] {
+		if j, ok := slices.BinarySearch(old, start); ok {
+			matched[i] = a.Members[j]
 		}
 	}
-	if start >= starts[len(members)] {
-		return members[len(members)-1:]
+	// 数量相同且新旧切点都没有碰到相邻轨的起点，才按原序号认作校正。
+	if len(old) == n {
+		for i, start := range starts[:n] {
+			if matched[i] != "" || start >= a.Starts[i+1] || old[i] >= starts[i+1] {
+				continue
+			}
+			if i > 0 && (start <= old[i-1] || old[i] <= starts[i-1]) {
+				continue
+			}
+			matched[i] = a.Members[i]
+		}
 	}
-	return members[:1]
+	return matched
+}
+
+// 新区间内只有这一个旧起点时才有唯一的列表去向。
+func cueTrackAt(starts, previous []int64, start int64) int {
+	i, exact := slices.BinarySearch(starts, start)
+	if exact || i == 0 || i == len(starts) || len(previous) == 0 {
+		return -1
+	}
+	previous = previous[:len(previous)-1] // 不计整轨终点
+	a, _ := slices.BinarySearch(previous, starts[i-1])
+	b, _ := slices.BinarySearch(previous, starts[i])
+	if b-a != 1 {
+		return -1
+	}
+	return i - 1
 }
 
 func (s *cueScan) finish() error {

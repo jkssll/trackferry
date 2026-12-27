@@ -535,7 +535,7 @@ func TestLocalCueFLACCreditedTitleOpens(t *testing.T) {
 }
 
 // 2. 连续微调起点（[0,100,200,300] -> [0,110,200,300] -> [0,90,100,200]）不得产出重复虚拟路径；
-// 冲突时，起点真正等于该路径的那首优先使用它。
+// 补入的歌不能因为起点碰巧与旧路径相同就接管别人的引用。
 func TestLocalCueNoDuplicateVirtualPaths(t *testing.T) {
 	makeSheet := func(t1, t2, t3, t4 string) []byte {
 		return []byte(fmt.Sprintf(
@@ -553,8 +553,8 @@ func TestLocalCueNoDuplicateVirtualPaths(t *testing.T) {
 	put(t, d, "A/disc.cue", makeSheet("00:00:00", "00:01:10", "00:02:00", "00:03:00"))
 	scan(t, l, 4)
 
-	// 第三轮改为 [00:00:00, 00:00:65, 00:01:00, 00:02:00]：第 3 首真实起点就是 00:01:00（8000 采样），
-	// 第 2 首不得再沿用 @8000.wav 造成与第 3 首冲突覆盖。
+	oldTwo, oldThree := l.index().rows[1], l.index().rows[2]
+	// 第三轮第 3 首占用第 2 首的旧切点。第 4 首仍从原第 3 首的真实起点开始。
 	put(t, d, "A/disc.cue", makeSheet("00:00:00", "00:00:65", "00:01:00", "00:02:00"))
 	scan(t, l, 4)
 
@@ -563,18 +563,23 @@ func TestLocalCueNoDuplicateVirtualPaths(t *testing.T) {
 		t.Fatalf("expected 4 tracks without overwrite, got %d: %+v", len(rows), rows)
 	}
 	seen := map[string]bool{}
-	var thirdPath string
+	var third, fourth store.TrackRow
 	for _, r := range rows {
 		if seen[r.Path] {
 			t.Fatalf("duplicate virtual path %q", r.Path)
 		}
 		seen[r.Path] = true
 		if r.TrackNo == 3 {
-			thirdPath = r.Path
+			third = r
+		} else if r.TrackNo == 4 {
+			fourth = r
 		}
 	}
-	if !strings.HasSuffix(thirdPath, "/8000.wav") {
-		t.Fatalf("track 3 with actual start 8000 should own /8000.wav, got %q", thirdPath)
+	if third.Path == oldTwo.Path || third.ID == oldTwo.ID || third.Cue.Local.Start != 8000 {
+		t.Fatalf("new track inherited a corrected cut: %+v", third)
+	}
+	if fourth.Path != oldThree.Path || fourth.ID != oldThree.ID {
+		t.Fatalf("unchanged start lost identity: %+v", fourth)
 	}
 }
 
