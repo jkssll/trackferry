@@ -20,7 +20,9 @@ import com.trackferry.nativeapp.model.Playlist
 import com.trackferry.nativeapp.model.PlaylistSource
 import com.trackferry.nativeapp.model.SyncedPlaylistSummary
 import com.trackferry.nativeapp.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -156,6 +158,7 @@ data class FolderDetailPayload(
     val resume: FolderResumePayload? = null,
     val playbackId: String = "",
     val about: ListAbout? = null,
+    val preview: Boolean = false,
 ) {
     val durationMs = tracks.sumOf { it.durationMs }
 
@@ -954,6 +957,14 @@ class ClientApiService(
         }
     }
 
+    // 调用方已切到 IO。等待响应头和读响应体期间都必须能从取消线程关闭连接。
+    private suspend fun <T> readDirectory(request: Request, read: (okhttp3.Response) -> T): T =
+        suspendCancellableCoroutine { pending ->
+            val call = baseClient.newCall(request)
+            pending.invokeOnCancellation { call.cancel() }
+            pending.resumeWith(runCatching { call.execute().use(read) })
+        }
+
     suspend fun getFoldersTree(baseUrl: String, token: String, summary: Boolean = false): Result<FolderTreePayload> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -961,11 +972,11 @@ class ClientApiService(
                     "${baseUrl.trimEnd('/')}/api/client/v1/folders/tree" + if (summary) "?summary=1" else "",
                     token,
                 ).get().build()
-                baseClient.newCall(req).execute().use { resp ->
+                readDirectory(req) { resp ->
                     if (!resp.isSuccessful) throw parseAdminApiException(resp.code, resp.body?.string().orEmpty())
                     checkNotNull(resp.body).charStream().libraryJson { readFolderTree(it, baseUrl) }
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     suspend fun getFolderDetail(
@@ -994,13 +1005,13 @@ class ClientApiService(
             val url = "${baseUrl.trimEnd('/')}/api/client/v1/folders/${encodePath(target)}" +
                 if (query.isNotEmpty()) "?$query" else ""
             val req = authorizedBuilder(url, token).get().build()
-            baseClient.newCall(req).execute().use { resp ->
+            readDirectory(req) { resp ->
                 if (!resp.isSuccessful) throw parseAdminApiException(resp.code, resp.body?.string().orEmpty())
                 checkNotNull(resp.body).charStream().libraryJson {
                     readFolder(it, baseUrl, token, qualityKey, recursive, onPreview)
                 }
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun setListListening(
@@ -1086,6 +1097,7 @@ class ClientApiService(
         val nodes = ArrayList<FolderNodePayload>()
         val obj = input.fields { key, _ ->
             if (key != "nodes") false else {
+                nodes.clear()
                 input.rows { nodes.add(parseFolderNodeJson(it, baseUrl)) }
                 true
             }
@@ -1118,14 +1130,19 @@ class ClientApiService(
         val children = ArrayList<FolderNodePayload>()
         val obj = input.fields { key, header ->
             when (key) {
-                "children" -> input.rows { children.add(parseFolderNodeJson(it, baseUrl)) }
+                "children" -> {
+                    children.clear()
+                    input.rows { children.add(parseFolderNodeJson(it, baseUrl)) }
+                }
                 "tracks" -> {
-                    val count = header.optJSONObject("folder")?.optInt("direct_tracks") ?: 0
+                    tracks.clear()
+                    val folder = header.optJSONObject("folder")
+                    val count = folder?.optInt("direct_tracks") ?: 0
                     input.rows {
                         tracks.add(parseTrackObject(it, baseUrl, token, qualityKey))
                         // 服务端按键名排序，tracks 在最后。其他字段顺序也能读完，只不提前展示。
-                        if (tracks.size == 64 && count > 512 && recursive == null && onPreview != null) {
-                            onPreview(folderDetail(header, baseUrl, children.toList(), tracks.toList()))
+                        if (tracks.size == 64 && count > 512 && folder?.isNull("id") == false && recursive == null && onPreview != null) {
+                            onPreview(folderDetail(header, baseUrl, children.toList(), tracks.toList()).copy(preview = true))
                         }
                     }
                 }
@@ -1136,7 +1153,8 @@ class ClientApiService(
         val node = obj.optJSONObject("folder")
         val expected = node?.optInt("direct_tracks", -1) ?: -1
         // 递归播放去重后可能少于各子目录之和。
-        check(!node?.optString("id").isNullOrBlank() && (recursive == true || expected < 0 || expected == tracks.size)) { "文件夹数据不完整" }
+        check(node != null && !node.isNull("id") && node.optString("id").isNotBlank() &&
+            (recursive == true || expected < 0 || expected == tracks.size)) { "文件夹数据不完整" }
         return folderDetail(obj, baseUrl, children, tracks)
     }
 

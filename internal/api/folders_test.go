@@ -493,12 +493,23 @@ func TestLargeFolderSendsFirstTracksBeforeMappingTheRest(t *testing.T) {
 	early := false
 	s.writeFolderDetail(w, r, func(_ library.SyncSnapshot, batch []store.TrackRow) any {
 		if bytes.Contains(w.Body.Bytes(), []byte("00000")) {
-			early = true
+			early = w.Flushed
 		}
 		return tvTracks(batch)
 	})
 	if !early {
 		t.Error("整份映射完才开始发送")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	batches := 0
+	s.writeFolderDetail(httptest.NewRecorder(), r.WithContext(ctx), func(_ library.SyncSnapshot, batch []store.TrackRow) any {
+		batches++
+		cancel()
+		return tvTracks(batch)
+	})
+	if batches != 1 {
+		t.Errorf("断开后仍映射了 %d 批", batches-1)
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(w.Body.Bytes(), &obj); err != nil {

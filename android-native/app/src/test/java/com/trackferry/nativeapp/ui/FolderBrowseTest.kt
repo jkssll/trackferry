@@ -125,6 +125,140 @@ class FolderBrowseTest {
         rule.onNodeWithText("重试").performClick()
         rule.waitUntil(5000) { rule.onAllNodesWithText("远行").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(2, calls.get())
-        assertTrue(trees.isNotEmpty() && trees.all { it == "1" })
+        assertEquals(listOf("1"), trees.toList())
+    }
+
+    private val rest = CountDownLatch(1)
+    private val calls = AtomicInteger()
+    private val trees = AtomicInteger()
+    private var played: Pair<List<Track>, Int>? = null
+    private val wide = androidx.compose.runtime.mutableStateOf(false)
+
+    @org.junit.After fun release() { rest.countDown() }
+
+    private fun openLarge(failWide: Boolean = false, replaceTracks: Boolean = false) {
+        val songs = (1..600).map { """{"id":$it,"title":"星光第${it}首","duration_ms":180000}""" }
+        val prefix = """{"folder":{"id":"child","name":"星河","direct_tracks":600,"total_tracks":600},"tracks":[""" +
+            songs.take(200).joinToString(",") + ","
+        val tail = songs.drop(200).joinToString(",") + "]" +
+            (if (replaceTracks) ""","tracks":[${songs.reversed().joinToString(",")}]""" else "") + "}"
+        val api = ClientApiService(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = if (request.url.pathSegments.last() == "tree") {
+                if (trees.incrementAndGet() > 1 && failWide) throw java.net.SocketTimeoutException()
+                if (request.url.queryParameter("summary") != null) """{"available":true,"enabled":true}""".toResponseBody()
+                else """{"available":true,"enabled":true,"root_id":"r","nodes":[{"id":"r"}]}""".toResponseBody()
+            } else {
+                calls.incrementAndGet()
+                val suffix = object : ByteArrayInputStream(tail.toByteArray()) {
+                    override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+                        check(rest.await(15, TimeUnit.SECONDS))
+                        return super.read(bytes, off, len)
+                    }
+                }
+                val start = if (request.url.queryParameter("sort") == "title") prefix.replace("星光", "晨光") else prefix
+                SequenceInputStream(start.byteInputStream(), suffix).source().buffer().asResponseBody()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
+        }.build())
+        val repo = NetworkRepository(rule.activity.filesDir, api, RouteSelector(api), {
+            ServerConfig(lanUrl = "http://127.0.0.1", deviceToken = "demo")
+        })
+        rule.setContent {
+            val actual = androidx.compose.ui.platform.LocalWindowInfo.current
+            val window = object : androidx.compose.ui.platform.WindowInfo by actual {
+                override val containerSize get() = androidx.compose.ui.unit.IntSize(if (wide.value) 8000 else 400, 800)
+            }
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalWindowInfo provides window) {
+                TrackFerryTheme(ThemePreset.Mist) {
+                    FolderBrowseScreen(repo, "child", "1", OutputTarget("local", "本机", "", OutputKind.Local), {}, {},
+                        { queue, index, _, _, _ -> played = queue to index }, {})
+                }
+            }
+        }
+        waitFor("本层歌曲")
+    }
+
+    private fun waitFor(text: String) = rule.waitUntil(5000) {
+        rule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test fun playLayerReusesPreviewRequest() {
+        openLarge()
+        rule.onNodeWithText("播放文件夹").performClick()
+        rule.runOnIdle { assertNull(played) }
+        rest.countDown()
+        rule.waitUntil(5000) { played != null }
+        assertEquals(600, played!!.first.size)
+        assertEquals(1, calls.get())
+    }
+
+    @Test fun replacedRowsStillPlayTheTappedId() {
+        openLarge(replaceTracks = true)
+        rule.onNodeWithText("星光第2首").performClick()
+        rest.countDown()
+        rule.waitUntil(5000) { played != null }
+        val (tracks, index) = played!!
+        assertEquals(598, index)
+        assertEquals("2", tracks[index].id)
+    }
+
+    @Test fun changingOrderReplacesTheOldPreview() {
+        openLarge()
+        rule.onNodeWithText("目录原序").performClick()
+        rule.onNodeWithText("按歌名排序").performClick()
+        waitFor("晨光第2首")
+        rule.onNodeWithText("星光第2首").assertDoesNotExist()
+        rule.onNodeWithText("晨光第2首").performClick()
+        rest.countDown()
+        rule.waitUntil(5000) { played != null }
+        assertEquals("2", played!!.first[played!!.second].id)
+    }
+
+    @Test fun previewShowsRemainingCountAndKeepsSongPosition() {
+        openLarge()
+        val list = rule.onNode(hasScrollToIndexAction())
+        val song = rule.onNodeWithText("星光第2首")
+        val top = song.fetchSemanticsNode().boundsInRoot.top
+        list.performScrollToIndex(65)
+        rule.onNodeWithText("正在读取其余 536 首…").assertExists()
+        list.performScrollToIndex(0)
+        rest.countDown()
+        waitFor("定位歌曲，按本层顺序连播")
+        assertEquals(top, song.fetchSemanticsNode().boundsInRoot.top, 1f)
+    }
+
+    @Test fun resizingDoesNotReloadReadySongs() {
+        rest.countDown()
+        openLarge()
+        waitFor("定位歌曲，按本层顺序连播")
+        rule.runOnIdle { wide.value = true }
+        rule.waitForIdle()
+        rule.waitUntil(5000) { trees.get() == 2 }
+        rule.waitForIdle()
+        assertEquals(1, calls.get())
+    }
+
+    @Test fun treeFailureDoesNotUnlockPartialPlayback() {
+        openLarge(failWide = true)
+        rule.runOnIdle { wide.value = true }
+        rule.waitForIdle()
+        rule.waitUntil(5000) { trees.get() == 2 }
+        rule.waitForIdle()
+        rule.onNodeWithText("定位歌曲，按本层顺序连播").assertDoesNotExist()
+        rule.onNodeWithText("星光第2首").performClick()
+        rule.runOnIdle { assertNull(played) }
+        rest.countDown()
+        rule.waitUntil(5000) { played != null }
+        assertEquals(600, played!!.first.size)
+    }
+
+    @Test fun folderLogHasCountTimeAndSourceOnly() {
+        rest.countDown()
+        openLarge()
+        waitFor("定位歌曲，按本层顺序连播")
+        val line = com.trackferry.nativeapp.core.DiagLog.entries.value.last { it.tag == "文件夹" }.message
+        assertTrue("600" in line && "ms" in line && "在线" in line)
+        assertFalse("child" in line || "星河" in line)
     }
 }

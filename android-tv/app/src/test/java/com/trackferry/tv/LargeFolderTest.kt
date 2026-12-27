@@ -1,6 +1,9 @@
 package com.trackferry.tv
 
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import kotlinx.coroutines.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -39,7 +42,7 @@ class LargeFolderTest {
         }.build()
         val nas = NasConnection(TvLink(Server("http://127.0.0.1".toHttpUrl(), "", ""), ""), http)
         var first: TvFolderDetail? = null
-        val detail = nas.folderDetail("f", onPreview = { first = it })
+        val detail = runBlocking { nas.folderDetail("f", onPreview = { first = it }) }
         assertEquals(50000, first?.folder?.directTracks)
         assertTrue(checkNotNull(first).tracks.size in 1 until detail.tracks.size)
         assertEquals(50000, detail.tracks.size)
@@ -60,12 +63,63 @@ class LargeFolderTest {
                 .body(body.toResponseBody()).build()
         }.build()
         val nas = NasConnection(TvLink(Server("http://127.0.0.1".toHttpUrl(), "", ""), ""), http)
-        val queue = nas.listeningQueue(Collection("旅途", "playlist", "p"))
+        val queue = runBlocking { nas.listeningQueue(Collection("旅途", "playlist", "p")) }
         assertEquals(listOf(8L, 0L, 8L), queue.tracks.map { it.id })
         assertTrue(queue.ordered && queue.tracks[1].byName)
         assertEquals(1, queue.resumeIndex)
         assertEquals(321L, queue.resumePosition)
         assertEquals("p", queue.playlist)
         assertEquals(listOf("晨光"), queue.about?.points)
+    }
+
+    private fun folder(body: String) = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+        NasConnection(TvLink(Server("http://127.0.0.1".toHttpUrl(), "", ""), ""), http).folderDetail()
+    }
+
+    @Test fun decimalMillisecondsSurviveStreaming() {
+        val d = folder("""{"folder":{"id":"f"},"tracks":[{"id":8,"title":"晨光","duration_ms":180000.0}]}""")
+        assertEquals(180000L, d.tracks.single().duration)
+    }
+
+    @Test fun nullFolderIdIsIncomplete() {
+        assertTrue(runCatching { folder("""{"folder":{"id":null},"tracks":[]}""") }.isFailure)
+    }
+
+    @Test fun lastArraysReplaceEarlierRows() {
+        val d = folder("""{"folder":{"id":"d","direct_tracks":1},
+            "children":[{"id":"old"}],"children":null,"tracks":[{"id":1,"title":"晨光"}],
+            "tracks":[{"id":2,"title":"晚风"}]}""")
+        assertTrue(d.children.isEmpty())
+        assertEquals("晚风", d.tracks.single().title)
+    }
+
+    @Test fun cancellingBlockedReadsClosesTheCall() = runBlocking {
+        for (detail in listOf(true, false)) {
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            lateinit var call: okhttp3.Call
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                call = chain.call()
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                throw java.io.IOException()
+            }.build()
+            val nas = NasConnection(TvLink(Server("http://127.0.0.1".toHttpUrl(), "", ""), ""), http)
+            val job = launch(Dispatchers.IO) {
+                if (detail) nas.folderDetail() else nas.listeningQueue(Collection("旅途", "playlist", "p"))
+            }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                assertTrue(call.isCanceled())
+            } finally {
+                release.countDown()
+                job.cancelAndJoin()
+            }
+        }
     }
 }

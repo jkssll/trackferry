@@ -2,7 +2,9 @@ package com.trackferry.nativeapp.network
 
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.model.ServerConfig
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -68,5 +70,73 @@ class FolderReadTest {
         val result = service.getFolderDetail(base, "demo", "d", onPreview = { first = it })
         assertTrue(result.isFailure)
         assertEquals("1", first?.tracks?.first()?.id)
+    }
+
+    private fun folder(body: String) = runBlocking { api { body }.getFolderDetail(base, "demo", "d").getOrThrow() }
+
+    @Test fun nullRowsAndReplacedTreeAreIgnored() = runBlocking {
+        val body = """{"available":true,"nodes":[{"id":"a"}],"nodes":[null,{"id":"b"}]}"""
+        assertEquals("b", api { body }.getFoldersTree(base, "demo").getOrThrow().nodes.single().id)
+    }
+
+    @Test(expected = CancellationException::class)
+    fun cancellationIsNotAReadFailure() {
+        runBlocking {
+            val service = api { throw CancellationException() }
+            service.getFolderDetail(base, "demo", "d")
+        }
+    }
+
+    @Test fun nullFolderIdIsIncomplete() {
+        assertTrue(runCatching { folder("""{"folder":{"id":null},"tracks":[]}""") }.isFailure)
+    }
+
+    @Test fun lastArraysReplaceEarlierRows() {
+        val d = folder("""{"folder":{"id":"d","direct_tracks":1},
+            "children":[{"id":"old"}],"children":null,"tracks":[{"id":1,"title":"晨光"}],
+            "tracks":[{"id":2,"title":"晚风"}]}""")
+        assertTrue(d.children.isEmpty())
+        assertEquals("晚风", d.tracks.single().title)
+    }
+
+    @Test fun cancellingBlockedReadsClosesTheCall() = runBlocking {
+        for (detail in listOf(true, false)) {
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            lateinit var call: okhttp3.Call
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                call = chain.call()
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                throw java.io.IOException()
+            }.build()
+            val service = ClientApiService(http)
+            val repo = NetworkRepository(files.root, service, RouteSelector(service), { ServerConfig(lanUrl = base, deviceToken = "demo") })
+            val job = launch(Dispatchers.IO) {
+                if (detail) repo.loadFolderDetail("d") else repo.loadFoldersTree()
+            }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                assertTrue(call.isCanceled())
+            } finally {
+                release.countDown()
+                job.cancelAndJoin()
+            }
+        }
+    }
+}
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35], application = android.app.Application::class)
+class AndroidFolderJsonTest {
+    @Test fun androidNullIsNotARealFolderId() {
+        val api = ClientApiService(OkHttpClient())
+        val result = runCatching {
+            """{"folder":{"id":null},"tracks":[]}""".reader().libraryJson {
+                api.readFolder(it, "", "", "original", null, null)
+            }
+        }
+        assertTrue(result.isFailure)
     }
 }

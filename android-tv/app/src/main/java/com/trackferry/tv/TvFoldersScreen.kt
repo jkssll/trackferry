@@ -314,10 +314,12 @@ internal fun TvFoldersScreen(
     changed: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var detail by remember { mutableStateOf<TvFolderDetail?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
+    // 每次进入独立持有状态。即使立即返回同一目录，旧任务的 finally 也不会结束新任务的预览。
+    val target = state.activeId
+    var detail by remember(nas, target, reload) { mutableStateOf<TvFolderDetail?>(null) }
+    var loading by remember(nas, target, reload) { mutableStateOf(true) }
+    var error by remember(nas, target, reload) { mutableStateOf("") }
     val crumbListState = rememberLazyListState()
     val listState = rememberLazyListState()
 
@@ -355,23 +357,16 @@ internal fun TvFoldersScreen(
         }
     }
 
-    LaunchedEffect(state.activeId, reload) {
+    LaunchedEffect(nas, target, reload) {
         playbackJob?.cancel()
-        detail = null
-        loading = true
-        error = ""
         playError = ""
         try {
-            val target = state.activeId
-            val showPreview = state.track[target] == null
-            val owner = this
-            detail = withContext(Dispatchers.IO) {
-                nas.folderDetail(target, onPreview = { first ->
-                    if (showPreview) owner.launch {
-                        if (loading && state.activeId == target) detail = first
-                    }
-                })
-            }
+            detail = nas.folderDetail(target, onPreview = { first ->
+                launch {
+                    // 根目录请求用空串，返回定位按响应的实际目录编号记录。
+                    if (loading && state.track[first.folder.id] == null) detail = first
+                }
+            })
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: TvHttpError) {

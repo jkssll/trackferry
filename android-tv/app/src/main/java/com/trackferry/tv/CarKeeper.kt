@@ -370,7 +370,7 @@ internal object CarKeeper {
                 for (list in selected) {
                     if (!isActive || !canRead() || net?.activeNetwork != startedOn) throw CancellationException()
                     val item = Collection(list.name, list.key.type, list.key.id)
-                    val tracks = try { runInterruptible { nas.listeningQueue(item).tracks } }
+                    val tracks = try { nas.listeningQueue(item).tracks }
                     catch (e: CancellationException) { throw e }
                     catch (e: TvHttpError) { if (e.status == 404) readAny = true; continue }
                     catch (_: Exception) { continue }

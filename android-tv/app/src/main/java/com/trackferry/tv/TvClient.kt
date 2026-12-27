@@ -7,7 +7,10 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -440,10 +443,20 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
     }
 
     // 文件夹和播放列表可能超过普通 JSON 响应的上限。只给单行建临时对象，元数据可以在歌曲之后到达。
-    private fun readSongs(
+    private suspend fun readSongs(
         request: Request,
         preview: ((TvFolderDetail) -> Unit)? = null,
-    ): Triple<JSONObject, List<TvFolderNode>, List<NasTrack>> = http.newCall(request).execute().use { response ->
+    ): Triple<JSONObject, List<TvFolderNode>, List<NasTrack>> = withContext(Dispatchers.IO) {
+        val call = http.newCall(request)
+        suspendCancellableCoroutine { pending ->
+            pending.invokeOnCancellation { call.cancel() }
+            pending.resumeWith(runCatching { call.execute().use { readSongs(it, preview) } })
+        }
+    }
+
+    private fun readSongs(
+        response: Response, preview: ((TvFolderDetail) -> Unit)?,
+    ): Triple<JSONObject, List<TvFolderNode>, List<NasTrack>> {
         val tracks = ArrayList<NasTrack>()
         val children = ArrayList<TvFolderNode>()
         val header = JsonObject()
@@ -455,13 +468,16 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
                     header.add(name, JsonParser.parseReader(input))
                     continue
                 }
+                if (name == "children") children.clear() else tracks.clear()
                 if (input.peek() == JsonToken.NULL) {
                     input.skipValue()
                     continue
                 }
                 input.beginArray()
                 while (input.hasNext()) {
-                    if (name == "children") {
+                    if (input.peek() != JsonToken.BEGIN_OBJECT) {
+                        input.skipValue()
+                    } else if (name == "children") {
                         children.add(parseFolderNode(input.readRow()))
                     } else {
                         tracks.add(song(input.readRow()))
@@ -478,17 +494,17 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
             input.endObject()
             check(input.peek() == JsonToken.END_DOCUMENT) { "曲库数据不完整" }
         }
-        Triple(JSONObject(header.toString()), children, tracks)
+        return Triple(JSONObject(header.toString()), children, tracks)
     }
 
-    fun folderDetail(id: String = "", childSort: String = "name", sort: String = "", onPreview: ((TvFolderDetail) -> Unit)? = null): TvFolderDetail {
+    suspend fun folderDetail(id: String = "", childSort: String = "name", sort: String = "", onPreview: ((TvFolderDetail) -> Unit)? = null): TvFolderDetail {
         val url = TvClient.folderUrl(link.server.address, id)
         if (childSort.isNotBlank()) url.addQueryParameter("child_sort", childSort)
         if (sort.isNotBlank()) url.addQueryParameter("sort", sort)
         val (r, children, tracks) = readSongs(Request.Builder().url(url.build())
             .header("Authorization", "Bearer ${link.token}").build(), onPreview)
         val node = r.optJSONObject("folder")
-        check(!node?.optString("id").isNullOrBlank() && node?.optInt("direct_tracks", tracks.size) == tracks.size) { "文件夹数据不完整" }
+        check(node != null && !node.isNull("id") && node.optString("id").isNotBlank() && node.optInt("direct_tracks", tracks.size) == tracks.size) { "文件夹数据不完整" }
         return folder(r, children, tracks)
     }
 
@@ -671,8 +687,8 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
     }
     fun resolve(refs: JSONArray) = post("resolve",JSONObject().put("items",refs)).optJSONArray("tracks").tracks()
     fun pending(id: String) = get("pending", "command" to id).optBoolean("pending")
-    fun queue(item: Collection) = listeningQueue(item).tracks
-    fun listeningQueue(item: Collection, only: String = ""): ListeningQueue {
+    suspend fun queue(item: Collection) = listeningQueue(item).tracks
+    suspend fun listeningQueue(item: Collection, only: String = ""): ListeningQueue {
         val params = mutableListOf("source" to item.source, "id" to item.id, "name" to item.name)
         if (only.isNotBlank()) params += "only" to only
         val (data, _, tracks) = readSongs(TvClient.request(link.server.address, "queue", link.token, params))
@@ -1001,7 +1017,7 @@ private fun JsonReader.readRow(): JSONObject {
         val field = nextName()
         when (peek()) {
             JsonToken.BOOLEAN -> row.put(field, nextBoolean())
-            JsonToken.NUMBER -> row.put(field, nextString().toLongOrNull())
+            JsonToken.NUMBER -> row.put(field, nextString().let { it.toLongOrNull() ?: it.toDouble() })
             JsonToken.STRING -> row.put(field, nextString())
             JsonToken.BEGIN_ARRAY -> if (field == "preview_covers") {
                 val covers = JSONArray()

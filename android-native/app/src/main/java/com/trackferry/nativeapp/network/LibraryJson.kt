@@ -14,7 +14,7 @@ internal fun <T> Reader.libraryJson(mirror: Boolean = false, read: (JsonReader) 
         input.beginObject()
         while (input.hasNext()) when (input.nextName()) {
             "ok" -> ok = input.nextBoolean()
-            "data" -> if (input.peek() == JsonToken.NULL) input.skipValue() else data = read(input)
+            "data" -> data = if (input.peek() == JsonToken.NULL) { input.nextNull(); null } else read(input)
             else -> input.skipValue()
         }
         input.endObject()
@@ -28,7 +28,7 @@ internal fun <T> Reader.libraryJson(mirror: Boolean = false, read: (JsonReader) 
 internal fun JsonReader.rows(consume: (JSONObject) -> Unit) {
     if (peek() == JsonToken.NULL) return skipValue()
     beginArray()
-    while (hasNext()) consume(fields())
+    while (hasNext()) if (peek() == JsonToken.BEGIN_OBJECT) consume(fields()) else skipValue()
     endArray()
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -185,16 +186,16 @@ func (s *Server) writeFolderDetail(w http.ResponseWriter, r *http.Request, mapTr
 	// 整层只取一次快照。tracks 是原来按键名排序的最后一项，分批编码后仍与旧响应逐字节相同。
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := writeFolderBatches(w, fields, detail.Tracks, func(rows []store.TrackRow) any {
+	if err := writeFolderBatches(ctx, w, fields, detail.Tracks, func(rows []store.TrackRow) any {
 		return mapTracks(view, rows)
-	}); err != nil {
+	}); err != nil && ctx.Err() == nil {
 		logErr("写入目录响应失败", "folders", err)
 	}
 }
 
 const folderBatchSize = 256
 
-func writeFolderBatches(w io.Writer, fields map[string]any, rows []store.TrackRow, convert func([]store.TrackRow) any) error {
+func writeFolderBatches(ctx context.Context, w http.ResponseWriter, fields map[string]any, rows []store.TrackRow, convert func([]store.TrackRow) any) error {
 	header, err := json.Marshal(fields)
 	if err != nil {
 		return err
@@ -203,7 +204,10 @@ func writeFolderBatches(w io.Writer, fields map[string]any, rows []store.TrackRo
 	if _, err = w.Write(prefix); err != nil {
 		return err
 	}
-	for len(rows) > 0 {
+	for first := true; len(rows) > 0; first = false {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		size := min(folderBatchSize, len(rows))
 		data, err := json.Marshal(convert(rows[:size]))
 		if err != nil {
@@ -215,6 +219,11 @@ func writeFolderBatches(w io.Writer, fields map[string]any, rows []store.TrackRo
 		}
 		if _, err = w.Write(data[1:]); err != nil {
 			return err
+		}
+		if first {
+			if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				return err
+			}
 		}
 	}
 	_, err = io.WriteString(w, "}\n")

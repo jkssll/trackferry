@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.data
 
 import android.content.Context
 import androidx.compose.ui.graphics.Color
+import com.trackferry.nativeapp.core.DiagLog
 import com.trackferry.nativeapp.core.LyricsParser
 import com.trackferry.nativeapp.core.PinyinSearch
 import com.trackferry.nativeapp.core.SourceCatalog
@@ -208,7 +209,8 @@ class NetworkRepository(
             val handle = sqliteMirror
             if (handle == 0L) null else TfCoreBridge.mirrorJson(handle, command.toString())
         } ?: return null
-        return runCatching { raw.reader().libraryJson(mirror = true, read) }.getOrNull()
+        return runCatching { raw.reader().libraryJson(mirror = true, read) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
     }
 
     private fun mirrorTracks(command: JSONObject): List<Track>? = readMirror(command) { input ->
@@ -232,6 +234,7 @@ class NetworkRepository(
     internal suspend fun loadFoldersTree(summary: Boolean = false): Result<FolderTreePayload> = withContext(Dispatchers.IO) {
         val conn = resolveConnection()
         val online = conn?.let { apiService.getFoldersTree(it.first, it.second, summary) }
+        ensureActive()
         if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext online
         val tree = readMirror(JSONObject().put("op", "folder_tree")) { apiService.readFolderTree(it, conn?.first.orEmpty()) }
             ?: return@withContext online ?: Result.failure(IllegalStateException("离线状态下暂无本地目录树"))
@@ -245,14 +248,25 @@ class NetworkRepository(
         recursive: Boolean? = null,
         onPreview: ((FolderDetailPayload) -> Unit)? = null,
     ): Result<FolderDetailPayload> = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
+        fun logRead(result: Result<FolderDetailPayload>, source: String): Result<FolderDetailPayload> {
+            if (recursive == null) {
+                val count = result.getOrNull()?.tracks?.size?.toString() ?: "未知"
+                val elapsed = (System.nanoTime() - started) / 1_000_000
+                DiagLog.i("文件夹", "$source · $count 首 · ${elapsed}ms" + if (result.isFailure) " · 读取失败" else "")
+            }
+            return result
+        }
         val conn = resolveConnection()
         val quality = activeQualityKey()
         val online = conn?.let { apiService.getFolderDetail(it.first, it.second, folderId, childSort, sort, quality, recursive, onPreview) }
-        if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext online
+        ensureActive()
+        if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext logRead(online, "在线")
         val request = JSONObject().put("op", "folder_detail").put("id", folderId).put("child_sort", childSort).put("sort", sort)
         val detail = readMirror(request) {
             apiService.readFolder(it, mirrorBaseUrl(), conn?.second.orEmpty(), quality, null, if (recursive == null) onPreview else null)
-        } ?: return@withContext online ?: Result.failure(IllegalStateException("找不到这个文件夹"))
+        } ?: return@withContext logRead(online ?: Result.failure(IllegalStateException("找不到这个文件夹")),
+            if (online == null) "离线" else "在线")
         val count = if (recursive == true) detail.folder.totalTracks else detail.folder.directTracks
         if (recursive != null && count > com.trackferry.nativeapp.core.ListRules.MAX_QUEUE) {
             return@withContext Result.failure(IllegalArgumentException("一次最多播放 20,000 首，请选择子目录或较小的歌单"))
@@ -261,7 +275,7 @@ class NetworkRepository(
             mirrorTracks(JSONObject().put("op", "folder_tracks").put("id", folderId).put("recursive", true).put("sort", sort))
                 ?: return@withContext Result.failure(IllegalStateException("离线目录暂不可用"))
         } else detail.tracks
-        Result.success(detail.copy(tracks = tracks, playbackId = detail.listId + if (recursive == true) ":recursive" else ""))
+        logRead(Result.success(detail.copy(tracks = tracks, playbackId = detail.listId + if (recursive == true) ":recursive" else "")), "离线")
     }
 
     internal suspend fun setFolderListening(

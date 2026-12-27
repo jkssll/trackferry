@@ -60,8 +60,10 @@ private val selectionSaver = Saver<TrackSelection, LongArray>(save = { it.save()
 
 /** 在页面持有，标题滚出 LazyColumn 时不能卸掉底栏。换页、切标签和退出动画都要交还播放条。 */
 @Composable
-internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boolean = false): TrackSelection {
+internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boolean = false, ready: Boolean = true): TrackSelection {
     val selection = rememberSaveable(key, saver = selectionSaver) { TrackSelection() }
+    // 首批只供浏览。让恢复的选择继续由 Saver 保存，完整列表到达前不挂底栏、不裁剪。
+    if (!ready) return remember { TrackSelection() }
     val host = LocalBatchBar.current
     val visible = LocalTabActive.current
     // 应用被回收后重建时列表还是空的，等第一批歌到了再剔除已选
@@ -83,7 +85,7 @@ internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boo
 }
 
 @Composable
-internal fun BatchSelectButton(selection: TrackSelection, tracks: List<Track>, paged: Boolean = false, radius: Dp = L.spaceSmDp) {
+internal fun BatchSelectButton(selection: TrackSelection, tracks: List<Track>, paged: Boolean = false, radius: Dp = L.spaceSmDp, enabled: Boolean = true) {
     val context = LocalContext.current
     val active = selection.active
     if (!active && (tracks.isEmpty() || !AdminApiHelper.rememberIsLive(context.applicationContext as? TrackFerryApp))) return
@@ -91,13 +93,13 @@ internal fun BatchSelectButton(selection: TrackSelection, tracks: List<Track>, p
     val fill by animateColorAsState(if (active) palette.stone.copy(alpha = 0.1f) else Color.Transparent,
         if (ValueAnimator.areAnimatorsEnabled()) tween(200) else snap(), label = "BatchToggle")
     Box(Modifier.height(L.chipHeightDp).semantics { selected = active }
-        .clickable(role = Role.Button, indication = null, interactionSource = remember { MutableInteractionSource() }) {
+        .clickable(enabled = enabled, role = Role.Button, indication = null, interactionSource = remember { MutableInteractionSource() }) {
             if (active) selection.exit()
             else if (!selection.enter(tracks, paged)) Toast.makeText(context, "没有可加入的曲库歌曲", Toast.LENGTH_LONG).show()
         }, contentAlignment = Alignment.Center) {
         Box(Modifier.height(L.folderResumeHeightDp).background(fill, RoundedCornerShape(radius))
             .padding(horizontal = L.spaceXlDp), contentAlignment = Alignment.Center) {
-            Text(if (active) "完成" else "多选", color = if (active) palette.stoneHi else palette.ink2,
+            Text(if (active) "完成" else "多选", color = if (active) palette.stoneHi else if (enabled) palette.ink2 else palette.ink3,
                 fontSize = DesignTokens.TypeSize.folderNote, maxLines = 1, softWrap = false)
         }
     }
@@ -261,7 +263,7 @@ private fun BatchAddSheet(songs: List<Track>, onClose: () -> Unit, onDone: () ->
 }
 
 @Composable
-internal fun FolderAddAll(folderId: String, count: Int) {
+internal fun FolderAddAll(folderId: String, count: Int, enabled: Boolean) {
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp ?: return
     if (!AdminApiHelper.rememberIsLive(app) || count <= 0) return
@@ -272,7 +274,7 @@ internal fun FolderAddAll(folderId: String, count: Int) {
     var loading by remember(folderId, session, active) { mutableStateOf(false) }
     fun notify(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     val limitMessage = "一次最多加入 2,000 首，请进入子目录操作"
-    PwaButton(if (loading) "正在读取…" else "加入歌单", small = true, enabled = !loading, onClick = {
+    PwaButton(if (loading) "正在读取…" else "加入歌单", small = true, enabled = enabled && !loading, onClick = {
         if (count > selectionLimit) notify(limitMessage) else {
             loading = true
             scope.launch {
