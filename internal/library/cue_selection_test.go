@@ -342,3 +342,25 @@ func TestCueWholeAddedDuringGapThenMoved(t *testing.T) {
 		}
 	}
 }
+
+func TestCueCollapseWithoutAlbumDescription(t *testing.T) {
+	ctx := t.Context()
+	wav := wave(3)
+	source, _ := newLib(t, map[string][]byte{"disc.wav": wav, "disc.cue": []byte(sheet)})
+	scan(t, source, 2)
+	// 只带回曲目，模拟查不到对应专辑描述。
+	l, _ := newLib(t, map[string][]byte{"disc.wav": wav})
+	if err := l.st.SaveTracks(ctx, 1, source.AllTracks(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	if r, ok := l.ByPath("disc.wav"); !ok || r.Cue != nil {
+		t.Fatalf("whole = %+v, found = %v", r, ok)
+	}
+	if albums, err := l.st.CueAlbums(ctx); err != nil || len(albums) != 0 {
+		t.Fatalf("unexpected albums = %+v, err = %v", albums, err)
+	}
+}

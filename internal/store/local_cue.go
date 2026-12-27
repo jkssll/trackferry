@@ -95,7 +95,8 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 	if err = rewriteCueLists(ctx, tx, c); err != nil {
 		return err
 	}
-	if a := c.Asset; a != nil {
+	// 退回整轨时可能只剩曲目，没有能回写的专辑描述。
+	if a := c.Asset; a != nil && a.ID != "" {
 		raw, err := json.Marshal(a)
 		if err != nil {
 			return err
