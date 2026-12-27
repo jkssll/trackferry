@@ -1135,8 +1135,7 @@ public sealed partial class MainWindow : Window
             if (!targets.Local) return false;
             var lists = (await _services.ActiveRepository.GetPlaylistsAsync()).Where(targets.CanAdd).ToList();
             var choices = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-            foreach (var p in lists) choices.Items.Add($"{p.Name} · {p.DisplayTrackCount} 首");
-            choices.Items.Add("新建本地歌单");
+            choices.ItemsSource = lists.Select(p => $"{p.Name} · {p.DisplayTrackCount} 首").Append("新建本地歌单").ToList();
             var name = new TextBox { PlaceholderText = "歌单名称", MaxLength = 40 };
             var dialog = new ContentDialog
             {
@@ -1698,8 +1697,11 @@ public sealed partial class MainWindow : Window
             var paged = store.HasPreviousQueuePage || store.HasNextQueuePage;
             var coming = ListRules.Upcoming(store.Queue.Count, curIdx, paged || _queueReorderMode ? "order" : store.PlaybackModeWire);
             var shown = Math.Min(coming.Count, _queueShown);
-            for (var k = 0; k < shown; k++)
-                QueueItemsPanel.Children.Add(BuildQueueRow(store.Queue[coming[k]], coming[k], isCurrent: false));
+            if (shown > 0)
+            {
+                var tracks = coming.Take(shown).Select(i => store.Queue[i]).ToArray();
+                VirtualRows.AddTo(QueueItemsPanel, shown, k => BuildQueueRow(tracks[k], coming[k], isCurrent: false));
+            }
             if (coming.Count > shown || store.HasMoreRemoteQueue)
             {
                 var more = new Button { Content = "再显示一些", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 8) };

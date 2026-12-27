@@ -147,6 +147,7 @@ small:has(> .mv-tag) { padding: 13px 0 13px 5px; margin: -13px 0 -13px -5px; }
 
 /* 页面内横过来时，盖在上面的对话框也转过来，靠画面的右边 */
 html[data-turned] .sheet.sheet[open] { inset: 0 auto auto 100vw; width: min(400px, 100dvh - 24px); height: calc(100vw - 24px); max-height: none; margin: 0; border-radius: 28px; transform-origin: 0 0; transform: rotate(90deg) translate(calc(100dvh - 100% - max(12px, env(safe-area-inset-bottom))), 12px); animation: fade .25s both; }
+html[data-turned] .sheet.sheet[open] > .sheet-in { height: 100%; }
 
 /* ---- 改配对话框 ---- */
 .mv-pick h3 { margin: 14px 14px 6px; color: var(--ink2); font-size: 13px; font-weight: 540; } .mv-pick h3:first-child { margin-top: 2px; }

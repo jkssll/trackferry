@@ -37,10 +37,10 @@ import { FoldersPage } from './Folders';
 
 type Nav = (p: Place, from?: Element | null) => void;
 
-export function Library({ place, devices, navigate }: { place: Place; devices: Device[]; navigate: Nav }) {
+export function Library({ place, devices, navigate, folderRows }: { place: Place; devices: Device[]; navigate: Nav; folderRows?: number }) {
   if (place.kind === 'missing' && !localPlayer()) return <MissingPage navigate={navigate} />;
   const props = { devices, navigate };
-  if (place.kind === 'folders' || place.kind === 'folder') return <FoldersPage folderId={place.kind === 'folder' ? place.id : undefined} {...props} />;
+  if (place.kind === 'folders' || place.kind === 'folder') return <FoldersPage folderId={place.kind === 'folder' ? place.id : undefined} initialRows={folderRows} {...props} />;
   if (place.kind === 'artists' || place.kind === 'albums' || place.kind === 'tracks') return <Catalog kind={place.kind} place={place} {...props} />;
   return <>
     {(!localPlayer() || place.kind) && <div className={`library-output ${place.kind ? '' : 'is-front'}`}>{localPlayer() ? <QueueButton /> : <PlaybackTarget devices={devices} />}</div>}
