@@ -2150,7 +2150,7 @@ internal fun PlaylistDetailScreen(
             val baseUrl = app.activeBaseUrl()
             val qualityKey = app.playbackStore.state.value.qualityTier.key
             val (parsedTracks, rows, dead) = withContext(Dispatchers.Default) {
-                val entries = ClientApiService.parsePlaylistEntriesJson(root.toString(), baseUrl = baseUrl, qualityKey = qualityKey)
+                val entries = ClientApiService.parsePlaylistEntries(root, baseUrl = baseUrl, qualityKey = qualityKey)
                 val raw = root.optJSONArray("entries")
                 val byTrack = java.util.IdentityHashMap<Track, ClientApiService.FavoriteRow>()
                 val parsed = entries.mapIndexed { index, (track, ref) ->

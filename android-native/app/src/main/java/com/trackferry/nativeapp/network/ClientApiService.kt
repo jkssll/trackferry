@@ -1,6 +1,7 @@
 package com.trackferry.nativeapp.network
 
 import androidx.compose.ui.graphics.Color
+import com.google.gson.stream.JsonReader
 import com.trackferry.nativeapp.BuildConfig
 import com.trackferry.nativeapp.core.SourceCatalog
 import com.trackferry.nativeapp.core.TfCoreBridge
@@ -156,6 +157,8 @@ data class FolderDetailPayload(
     val playbackId: String = "",
     val about: ListAbout? = null,
 ) {
+    val durationMs = tracks.sumOf { it.durationMs }
+
     fun indexFor(saved: FolderResumePayload?): Int = when {
         saved == null -> if (tracks.isEmpty()) -1 else 0
         saved.trackId.isBlank() -> -1
@@ -959,9 +962,8 @@ class ClientApiService(
                     token,
                 ).get().build()
                 baseClient.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error(extractErrorMessage(body, "获取目录树失败：HTTP ${resp.code}"))
-                    parseFolderTreeJson(JSONObject(body), baseUrl)
+                    if (!resp.isSuccessful) throw parseAdminApiException(resp.code, resp.body?.string().orEmpty())
+                    checkNotNull(resp.body).charStream().libraryJson { readFolderTree(it, baseUrl) }
                 }
             }
         }
@@ -974,6 +976,7 @@ class ClientApiService(
         sort: String = "",
         qualityKey: String = "original",
         recursive: Boolean? = null,
+        onPreview: ((FolderDetailPayload) -> Unit)? = null,
     ): Result<FolderDetailPayload> = withContext(Dispatchers.IO) {
         runCatching {
             val target = folderId.ifBlank { "root" }
@@ -992,9 +995,10 @@ class ClientApiService(
                 if (query.isNotEmpty()) "?$query" else ""
             val req = authorizedBuilder(url, token).get().build()
             baseClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw parseAdminApiException(resp.code, body)
-                parseFolderDetailJson(JSONObject(body), baseUrl, token, qualityKey)
+                if (!resp.isSuccessful) throw parseAdminApiException(resp.code, resp.body?.string().orEmpty())
+                checkNotNull(resp.body).charStream().libraryJson {
+                    readFolder(it, baseUrl, token, qualityKey, recursive, onPreview)
+                }
             }
         }
     }
@@ -1078,16 +1082,15 @@ class ClientApiService(
         )
     }
 
-    internal fun parseFolderTreeJson(obj: JSONObject, baseUrl: String): FolderTreePayload {
-        val nodesArr = obj.optJSONArray("nodes")
-        val nodes = buildList {
-            if (nodesArr != null) {
-                for (i in 0 until nodesArr.length()) {
-                    val item = nodesArr.optJSONObject(i) ?: continue
-                    add(parseFolderNodeJson(item, baseUrl))
-                }
+    internal fun readFolderTree(input: JsonReader, baseUrl: String): FolderTreePayload {
+        val nodes = ArrayList<FolderNodePayload>()
+        val obj = input.fields { key, _ ->
+            if (key != "nodes") false else {
+                input.rows { nodes.add(parseFolderNodeJson(it, baseUrl)) }
+                true
             }
         }
+        check(obj.has("available")) { "目录树数据不完整" }
         val missingArr = obj.optJSONArray("missing_sources")
         val missing = buildList {
             if (missingArr != null) {
@@ -1107,37 +1110,46 @@ class ClientApiService(
         )
     }
 
-    internal fun parseFolderDetailJson(
-        obj: JSONObject,
-        baseUrl: String,
-        token: String,
-        qualityKey: String,
+    internal fun readFolder(
+        input: JsonReader, baseUrl: String, token: String, qualityKey: String,
+        recursive: Boolean?, onPreview: ((FolderDetailPayload) -> Unit)?,
     ): FolderDetailPayload {
-        val folder = parseFolderNodeJson(obj.optJSONObject("folder") ?: JSONObject(), baseUrl)
+        val tracks = ArrayList<Track>()
+        val children = ArrayList<FolderNodePayload>()
+        val obj = input.fields { key, header ->
+            when (key) {
+                "children" -> input.rows { children.add(parseFolderNodeJson(it, baseUrl)) }
+                "tracks" -> {
+                    val count = header.optJSONObject("folder")?.optInt("direct_tracks") ?: 0
+                    input.rows {
+                        tracks.add(parseTrackObject(it, baseUrl, token, qualityKey))
+                        // 服务端按键名排序，tracks 在最后。其他字段顺序也能读完，只不提前展示。
+                        if (tracks.size == 64 && count > 512 && recursive == null && onPreview != null) {
+                            onPreview(folderDetail(header, baseUrl, children.toList(), tracks.toList()))
+                        }
+                    }
+                }
+                else -> return@fields false
+            }
+            true
+        }
+        val node = obj.optJSONObject("folder")
+        val expected = node?.optInt("direct_tracks", -1) ?: -1
+        // 递归播放去重后可能少于各子目录之和。
+        check(!node?.optString("id").isNullOrBlank() && (recursive == true || expected < 0 || expected == tracks.size)) { "文件夹数据不完整" }
+        return folderDetail(obj, baseUrl, children, tracks)
+    }
+
+    private fun folderDetail(
+        obj: JSONObject, baseUrl: String, children: List<FolderNodePayload>, tracks: List<Track>,
+    ): FolderDetailPayload {
+        val folder = parseFolderNodeJson(obj.getJSONObject("folder"), baseUrl)
         val bcArr = obj.optJSONArray("breadcrumbs")
         val breadcrumbs = buildList {
             if (bcArr != null) {
                 for (i in 0 until bcArr.length()) {
                     val b = bcArr.optJSONObject(i) ?: continue
                     add(FolderBreadcrumbPayload(b.optString("id"), b.optString("name")))
-                }
-            }
-        }
-        val childArr = obj.optJSONArray("children")
-        val children = buildList {
-            if (childArr != null) {
-                for (i in 0 until childArr.length()) {
-                    val c = childArr.optJSONObject(i) ?: continue
-                    add(parseFolderNodeJson(c, baseUrl))
-                }
-            }
-        }
-        val tracksArr = obj.optJSONArray("tracks")
-        val tracks = buildList {
-            if (tracksArr != null) {
-                for (i in 0 until tracksArr.length()) {
-                    val t = tracksArr.optJSONObject(i) ?: continue
-                    add(parseTrackObject(t, baseUrl, token, qualityKey))
                 }
             }
         }
@@ -1886,7 +1898,7 @@ class ClientApiService(
             val root = JSONObject(body)
             val entries = root.optJSONArray("entries")
             check(entries != null || root.optJSONArray("tracks") != null) { "收藏清单无效" }
-            val tracks = parsePlaylistEntriesJson(body, baseUrl, token, qualityKey).map { it.first.copy(isFavorite = true) }
+            val tracks = parsePlaylistEntries(root, baseUrl, token, qualityKey).map { it.first.copy(isFavorite = true) }
             fun named(key: String) = root.optJSONArray(key).objects().map { it.optString("id") to it.optString("name") }
             val rows = entries.objects().zip(tracks) { e, track -> entryRow(e, track) }
             return FavoritePage(
@@ -1909,8 +1921,14 @@ class ClientApiService(
             baseUrl: String = "",
             token: String = "",
             qualityKey: String = "original",
+        ): List<Pair<Track, String>> = parsePlaylistEntries(JSONObject(body), baseUrl, token, qualityKey)
+
+        internal fun parsePlaylistEntries(
+            json: JSONObject,
+            baseUrl: String = "",
+            token: String = "",
+            qualityKey: String = "original",
         ): List<Pair<Track, String>> {
-            val json = JSONObject(body)
             val arr = json.optJSONArray("entries")
                 ?: json.optJSONArray("tracks")
                 ?: json.optJSONArray("items")

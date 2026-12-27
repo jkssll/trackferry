@@ -362,14 +362,24 @@ internal fun TvFoldersScreen(
         error = ""
         playError = ""
         try {
-            detail = withContext(Dispatchers.IO) { nas.folderDetail(state.activeId) }
+            val target = state.activeId
+            val showPreview = state.track[target] == null
+            val owner = this
+            detail = withContext(Dispatchers.IO) {
+                nas.folderDetail(target, onPreview = { first ->
+                    if (showPreview) owner.launch {
+                        if (loading && state.activeId == target) detail = first
+                    }
+                })
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: TvHttpError) {
             if (e.handedOver(revoked)) return@LaunchedEffect
             error = e.message ?: "读取文件夹失败"
         } catch (e: Exception) {
-            error = e.message ?: "读取文件夹失败"
+            detail = null
+            error = e.tvMessage("读取文件夹失败，请重试")
         } finally {
             loading = false
         }
@@ -709,7 +719,7 @@ internal fun TvFoldersScreen(
                 if (d.tracks.isNotEmpty()) {
                     item(key = "tv_tracks_head", contentType = "head") {
                         Text(
-                            "本层歌曲（${d.tracks.size}）",
+                            "本层歌曲（${maxOf(folder.directTracks, d.tracks.size)}）",
                             color = Ink,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,

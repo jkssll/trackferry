@@ -29,6 +29,10 @@ import com.trackferry.nativeapp.model.TalkLoadStatus
 import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.ClientApiService
+import com.trackferry.nativeapp.network.FolderDetailPayload
+import com.trackferry.nativeapp.network.FolderTreePayload
+import com.trackferry.nativeapp.network.libraryJson
+import com.trackferry.nativeapp.network.rows
 import com.trackferry.nativeapp.network.FavoriteState
 import com.trackferry.nativeapp.network.WriteResults
 import com.trackferry.nativeapp.network.WriteTarget
@@ -198,57 +202,66 @@ class NetworkRepository(
         (mirrorQuery(JSONObject().put("op", "album").put("id", id)) as? JSONObject)
             ?.let { ClientApiService.parseMirrorAlbum(it, mirrorBaseUrl()) }
 
+    // JNI 返回的字符串已经独立于句柄；释放读锁后逐行转换，避免再同时保留整棵 JSON 树。
+    private fun <T> readMirror(command: JSONObject, read: (com.google.gson.stream.JsonReader) -> T): T? {
+        val raw = mirrorAccess.read {
+            val handle = sqliteMirror
+            if (handle == 0L) null else TfCoreBridge.mirrorJson(handle, command.toString())
+        } ?: return null
+        return runCatching { raw.reader().libraryJson(mirror = true, read) }.getOrNull()
+    }
+
+    private fun mirrorTracks(command: JSONObject): List<Track>? = readMirror(command) { input ->
+        val base = mirrorBaseUrl()
+        val quality = activeQualityKey()
+        val downloaded = _library.value.downloadedTrackIds
+        buildList {
+            input.rows {
+                val track = ClientApiService.parseTrackObject(it, base, "", quality)
+                add(track.copy(isOfflineCached = track.id in downloaded))
+            }
+        }
+    }
+
     internal fun tracksForAlbum(id: String): List<Track>? =
-        (mirrorQuery(JSONObject().put("op", "album_tracks").put("id", id)) as? JSONArray)
-            ?.let { mirrorRows(it, ::mirrorTrack) }
+        mirrorTracks(JSONObject().put("op", "album_tracks").put("id", id))
 
     internal fun favoriteTracks(limit: Int = 0): List<Track>? =
-        (mirrorQuery(JSONObject().put("op", "favorites").put("limit", limit)) as? JSONArray)
-            ?.let { mirrorRows(it, ::mirrorTrack) }
+        mirrorTracks(JSONObject().put("op", "favorites").put("limit", limit))
 
-    internal suspend fun loadFoldersTree(summary: Boolean = false): Result<com.trackferry.nativeapp.network.FolderTreePayload> =
-        withContext(Dispatchers.IO) {
-            val conn = resolveConnection()
-            if (conn != null) {
-                val online = apiService.getFoldersTree(conn.first, conn.second, summary)
-                if (online.isSuccess || online.exceptionOrNull() !is java.io.IOException) return@withContext online
-            }
-            val raw = mirrorQuery(JSONObject().put("op", "folder_tree")) as? JSONObject
-                ?: return@withContext Result.failure(IllegalStateException("离线状态下暂无本地目录树"))
-            val baseUrl = conn?.first.orEmpty()
-            Result.success(apiService.parseFolderTreeJson(raw, baseUrl))
-        }
+    internal suspend fun loadFoldersTree(summary: Boolean = false): Result<FolderTreePayload> = withContext(Dispatchers.IO) {
+        val conn = resolveConnection()
+        val online = conn?.let { apiService.getFoldersTree(it.first, it.second, summary) }
+        if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext online
+        val tree = readMirror(JSONObject().put("op", "folder_tree")) { apiService.readFolderTree(it, conn?.first.orEmpty()) }
+            ?: return@withContext online ?: Result.failure(IllegalStateException("离线状态下暂无本地目录树"))
+        Result.success(tree)
+    }
 
     internal suspend fun loadFolderDetail(
         folderId: String,
         childSort: String = "name",
         sort: String = "",
         recursive: Boolean? = null,
-    ): Result<com.trackferry.nativeapp.network.FolderDetailPayload> = withContext(Dispatchers.IO) {
+        onPreview: ((FolderDetailPayload) -> Unit)? = null,
+    ): Result<FolderDetailPayload> = withContext(Dispatchers.IO) {
         val conn = resolveConnection()
-        if (conn != null) {
-            val online = apiService.getFolderDetail(conn.first, conn.second, folderId, childSort, sort, activeQualityKey(), recursive)
-            if (online.isSuccess || online.exceptionOrNull() !is java.io.IOException) return@withContext online
-        }
-        val raw = mirrorQuery(
-            JSONObject()
-                .put("op", "folder_detail")
-                .put("id", folderId)
-                .put("child_sort", childSort)
-                .put("sort", sort),
-        ) as? JSONObject ?: return@withContext Result.failure(IllegalStateException("找不到这个文件夹"))
-        val count = raw.optJSONObject("folder")?.optInt(if (recursive == true) "total_tracks" else "direct_tracks") ?: 0
+        val quality = activeQualityKey()
+        val online = conn?.let { apiService.getFolderDetail(it.first, it.second, folderId, childSort, sort, quality, recursive, onPreview) }
+        if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext online
+        val request = JSONObject().put("op", "folder_detail").put("id", folderId).put("child_sort", childSort).put("sort", sort)
+        val detail = readMirror(request) {
+            apiService.readFolder(it, mirrorBaseUrl(), conn?.second.orEmpty(), quality, null, if (recursive == null) onPreview else null)
+        } ?: return@withContext online ?: Result.failure(IllegalStateException("找不到这个文件夹"))
+        val count = if (recursive == true) detail.folder.totalTracks else detail.folder.directTracks
         if (recursive != null && count > com.trackferry.nativeapp.core.ListRules.MAX_QUEUE) {
             return@withContext Result.failure(IllegalArgumentException("一次最多播放 20,000 首，请选择子目录或较小的歌单"))
         }
-        if (recursive == true) {
-            val tracks = mirrorQuery(JSONObject().put("op", "folder_tracks").put("id", folderId)
-                .put("recursive", true).put("sort", sort)) as? JSONArray
+        val tracks = if (recursive == true) {
+            mirrorTracks(JSONObject().put("op", "folder_tracks").put("id", folderId).put("recursive", true).put("sort", sort))
                 ?: return@withContext Result.failure(IllegalStateException("离线目录暂不可用"))
-            raw.put("tracks", tracks)
-        }
-        val detail = apiService.parseFolderDetailJson(raw, mirrorBaseUrl(), conn?.second.orEmpty(), activeQualityKey())
-        Result.success(detail.copy(playbackId = detail.listId + if (recursive == true) ":recursive" else ""))
+        } else detail.tracks
+        Result.success(detail.copy(tracks = tracks, playbackId = detail.listId + if (recursive == true) ":recursive" else ""))
     }
 
     internal suspend fun setFolderListening(
@@ -319,8 +332,7 @@ class NetworkRepository(
     internal suspend fun tracksForPlaylist(ids: List<String>): List<Track> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyList()
         val request = JSONObject().put("op", "tracks_by_ids").put("ids", JSONArray(ids))
-        val rows = mirrorQuery(request) as? JSONArray
-        if (rows == null) ids.mapNotNull(::getTrack) else mirrorRows(rows, ::mirrorTrack)
+        mirrorTracks(request) ?: ids.mapNotNull(::getTrack)
     }
 
     private fun publishMirror(stats: JSONObject) {
@@ -386,8 +398,7 @@ class NetworkRepository(
     /** 按歌手查询曲库曲目：优先走 Rust `tf-core` 同源简繁与合唱拆词索引，未命中或无原生库时回退内存过滤。 */
     fun tracksForArtist(artistName: String, artistId: String = ""): List<Track> {
         val snapTracks = _library.value.tracks
-        val indexed = mirrorQuery(JSONObject().put("op", "artist_tracks").put("name", artistName))
-        if (indexed is JSONArray) return mirrorRows(indexed, ::mirrorTrack)
+        mirrorTracks(JSONObject().put("op", "artist_tracks").put("name", artistName))?.let { return it }
         val handle = ensureRustLibraryHandle()
         if (handle != 0L && artistName.isNotBlank()) {
             val res = TfCoreBridge.tracksByArtistJson(handle, artistName)

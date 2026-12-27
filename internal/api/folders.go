@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -164,11 +165,10 @@ func (s *Server) writeFolderDetail(w http.ResponseWriter, r *http.Request, mapTr
 		InheritedExcluded: inheritedFrom != nil,
 	}
 
-	writeFolderJSON(w, map[string]any{
+	fields := map[string]any{
 		"folder":                         folderView,
 		"breadcrumbs":                    detail.Breadcrumbs,
 		"children":                       children,
-		"tracks":                         mapTracks(view, detail.Tracks),
 		"list_id":                        listID,
 		"playback_id":                    lists.FolderPlaybackKey(detail.Folder.ID, playbackRecursive),
 		"listening":                      listening,
@@ -176,7 +176,49 @@ func (s *Server) writeFolderDetail(w http.ResponseWriter, r *http.Request, mapTr
 		"inherited_random_excluded_from": inheritedFrom,
 		"resume":                         resume,
 		"about":                          s.listAbout(ctx, lists.List{ID: listID}, nil, nil),
-	})
+	}
+	if len(detail.Tracks) <= folderBatchSize {
+		fields["tracks"] = mapTracks(view, detail.Tracks)
+		writeFolderJSON(w, fields)
+		return
+	}
+	// 整层只取一次快照。tracks 是原来按键名排序的最后一项，分批编码后仍与旧响应逐字节相同。
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := writeFolderBatches(w, fields, detail.Tracks, func(rows []store.TrackRow) any {
+		return mapTracks(view, rows)
+	}); err != nil {
+		logErr("写入目录响应失败", "folders", err)
+	}
+}
+
+const folderBatchSize = 256
+
+func writeFolderBatches(w io.Writer, fields map[string]any, rows []store.TrackRow, convert func([]store.TrackRow) any) error {
+	header, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	prefix := append(header[:len(header)-1], `,"tracks":[`...)
+	if _, err = w.Write(prefix); err != nil {
+		return err
+	}
+	for len(rows) > 0 {
+		size := min(folderBatchSize, len(rows))
+		data, err := json.Marshal(convert(rows[:size]))
+		if err != nil {
+			return err
+		}
+		rows = rows[size:]
+		if len(rows) > 0 {
+			data[len(data)-1] = ','
+		}
+		if _, err = w.Write(data[1:]); err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(w, "}\n")
+	return err
 }
 
 func (s *Server) libraryFolderDetail(w http.ResponseWriter, r *http.Request) {

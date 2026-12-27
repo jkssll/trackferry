@@ -104,6 +104,7 @@ import com.trackferry.nativeapp.network.FolderNodePayload
 import com.trackferry.nativeapp.network.FolderTreePayload
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.formatDuration
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 private val FolderFallbackArt = ArtworkPalette(DesignTokens.FolderArt.fallbackTop, DesignTokens.FolderArt.fallbackBottom, DesignTokens.FolderArt.fallbackAccent, styleId = 0)
@@ -416,6 +417,15 @@ private data class FlatFolderTreeRow(
     val onActivePath: Boolean,
 )
 
+internal fun Throwable.folderError() = when (this) {
+    is com.trackferry.nativeapp.network.AdminApiException -> message ?: "无法读取文件夹"
+    is java.net.SocketTimeoutException -> "读取文件夹超时，请检查网络后重试"
+    is java.io.EOFException, is com.google.gson.stream.MalformedJsonException,
+    is org.json.JSONException -> "文件夹数据不完整，请重试"
+    is java.io.IOException -> "无法连接曲库服务，请检查网络后重试"
+    else -> "无法读取文件夹，请重试"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FolderBrowseScreen(
@@ -434,7 +444,12 @@ fun FolderBrowseScreen(
     val scope = androidx.compose.runtime.key(activeFolderId, active) { rememberCoroutineScope() }
     var missing by remember(activeFolderId) { mutableStateOf(false) }
     var tree by remember { mutableStateOf<FolderTreePayload?>(null) }
-    var detail by remember { mutableStateOf<FolderDetailPayload?>(null) }
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    val wide = window.containerSize.width >= with(androidx.compose.ui.platform.LocalDensity.current) {
+        DesignTokens.Layout.folderWideDp.roundToPx()
+    }
+    var detailJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var detail by remember { mutableStateOf<FolderDetailPayload?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var childSort by remember { mutableStateOf("name") }
@@ -485,20 +500,20 @@ fun FolderBrowseScreen(
         }
     }
 
-    LaunchedEffect(repository, revision) {
+    LaunchedEffect(repository, revision, wide) {
         if (repository == null) {
             loading = false
             error = "当前未连接到曲库服务"
             return@LaunchedEffect
         }
-        repository.loadFoldersTree().onSuccess { loaded ->
+        repository.loadFoldersTree(summary = !wide).onSuccess { loaded ->
             tree = loaded
             if (activeFolderId.isBlank() && loaded.rootId.isNotBlank()) {
                 activeFolderId = loaded.rootId
             }
             error = null
         }.onFailure { err ->
-            error = err.message ?: "无法读取目录树"
+            error = err.folderError()
             loading = false
         }
     }
@@ -511,15 +526,23 @@ fun FolderBrowseScreen(
         }
         val target = activeFolderId.ifBlank { t.rootId.ifBlank { "root" } }
         loading = true
-        repository?.loadFolderDetail(target, childSort, trackSort)?.onSuccess { loaded ->
-            favorites.clear()
+        missing = false
+        val job = coroutineContext.job
+        detailJob = job
+        val showPreview = detail == null
+        repository?.loadFolderDetail(target, childSort, trackSort, onPreview = { first ->
+            if (showPreview) launch {
+                if (loading && detailJob === job) detail = first
+            }
+        })?.onSuccess { loaded ->
+            if (!showPreview) favorites.clear()
             detail = loaded
             error = null
             loading = false
         }?.onFailure { err ->
-                missing = (err as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode == 404
-                detail = null
-            error = err.message ?: "无法加载文件夹内容"
+            missing = (err as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode == 404
+            detail = null
+            error = err.folderError()
             loading = false
         }
     }
@@ -549,7 +572,7 @@ fun FolderBrowseScreen(
         if (playing.isNotBlank() || !active) return
         playing = "$id:$recursive:$restart"
         playJob?.cancel()
-        val sort = if (id == activeFolderId) trackSort else ""
+        val sort = if (id == detail?.folder?.id) trackSort else ""
         playJob = scope.launch {
             try {
                 val result = repository?.loadFolderDetail(id, sort = sort, recursive = recursive) ?: return@launch
@@ -701,7 +724,7 @@ fun FolderBrowseScreen(
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val isWide = maxWidth >= DesignTokens.Layout.folderWideDp
                 Row(modifier = Modifier.fillMaxSize()) {
-                    if (isWide && currentTree != null) {
+                    if (isWide && currentTree != null && currentTree.nodes.isNotEmpty()) {
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(DesignTokens.Layout.folderPanelRadiusDp),
                             elevation = 0.dp,
@@ -755,8 +778,10 @@ fun FolderBrowseScreen(
                             val isPureCategory = folder.directTracks == 0 && folder.totalTracks > 0
                             val isMixed = folder.directTracks > 0 && folder.childCount > 0
                             val effSort = trackSort.ifBlank { if (d.listening.byTitle) "title" else "source" }
-                            val rows = androidx.compose.runtime.key(d.tracks) {
-                                val all = remember { FolderRows(d.tracks) }
+                            val preview = loading && d.tracks.size < folder.directTracks
+                            // key(List) 每次重组都会遍历所有歌曲计算 hashCode。
+                            val all = remember(d.tracks) { FolderRows(d.tracks) }
+                            val rows = androidx.compose.runtime.key(all) {
                                 androidx.compose.runtime.produceState(all, trackFilter) {
                                     val filter = trackFilter
                                     value = if (filter.isBlank()) all else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -843,7 +868,7 @@ fun FolderBrowseScreen(
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
-                                                    val duration = remember(d.tracks) { totalDurationText(d.tracks.sumOf { it.durationMs }) }
+                                                    val duration = if (preview) "" else totalDurationText(d.durationMs)
                                                     FlowRow(
                                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
                                                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderBarDp),
@@ -1225,11 +1250,11 @@ fun FolderBrowseScreen(
                                 if (d.tracks.isNotEmpty()) {
                                     item(key = "tracks_head") {
                                         Column(Modifier.padding(bottom = DesignTokens.Layout.spaceSmDp)) {
-                                            FolderSectionHead("本层歌曲", filteredTracks.size) {
+                                            FolderSectionHead("本层歌曲", if (preview) folder.directTracks else filteredTracks.size) {
                                                 FolderSortPick(trackSorts, effSort) { trackSort = it }
-                                                BatchSelectButton(selection, filteredTracks, radius = DesignTokens.Layout.dockBottomMarginDp)
+                                                if (!preview) BatchSelectButton(selection, filteredTracks, radius = DesignTokens.Layout.dockBottomMarginDp)
                                             }
-                                            if (d.tracks.size > 8) {
+                                            if (!preview && d.tracks.size > 8) {
                                                 LiquidGlassSurface(
                                                     shape = RoundedCornerShape(DesignTokens.Layout.spaceXlDp),
                                                     elevation = 0.dp,
@@ -1269,8 +1294,19 @@ fun FolderBrowseScreen(
                                             isCurrent = track.id == currentTrackId, showDivider = idx < filteredTracks.lastIndex,
                                             onClick = {
                                                 playJob?.cancel()
-                                                if (d.tracks.size > ListRules.MAX_QUEUE) failed("一次最多播放 20,000 首，请选择较小的歌单")
-                                                else onPlayFolderQueue(d.tracks, rows.sourceIndex(idx), 0L, d.listId, d.listening.ordered)
+                                                val start = rows.sourceIndex(idx)
+                                                if (maxOf(folder.directTracks, d.tracks.size) > ListRules.MAX_QUEUE) {
+                                                    failed("一次最多播放 20,000 首，请选择较小的歌单")
+                                                } else if (preview) {
+                                                    val read = detailJob
+                                                    playJob = scope.launch {
+                                                        read?.join()
+                                                        val full = detail ?: return@launch
+                                                        if (detailJob === read && full.tracks.getOrNull(start) === track) {
+                                                            onPlayFolderQueue(full.tracks, start, 0L, full.listId, full.listening.ordered)
+                                                        } else if (detailJob === read) failed("曲目已移走，请刷新文件夹")
+                                                    }
+                                                } else onPlayFolderQueue(d.tracks, start, 0L, d.listId, d.listening.ordered)
                                             }, onToggleFavorite = { favoriteAction?.invoke(song) }, onOpenMenu = { onOpenTrackMenu(song) })
                                     }
                                 }
@@ -1285,7 +1321,8 @@ fun FolderBrowseScreen(
         val activeTree = tree
         if (treeSheetOpen && activeTree != null) FolderTreeSheet(
             tree = activeTree,
-            activeId = activeFolderId,
+            repository = repository,
+            activeId = activeFolderId.ifBlank { detail?.folder?.id.orEmpty() },
             onDismiss = { treeSheetOpen = false },
             onSelect = navigateFolder,
             onPlay = { playFolder(it.id, it.directTracks == 0) },
@@ -1300,7 +1337,14 @@ internal fun FolderTreeSheet(
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
     onPlay: (FolderNodePayload) -> Unit,
+    repository: NetworkRepository? = null,
 ) {
+    var content by remember(tree) { mutableStateOf(tree.takeIf { it.nodes.isNotEmpty() || repository == null }) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tree, repository, retry) {
+        if (content == null) repository?.loadFoldersTree()?.onSuccess { content = it }?.onFailure { failure = it.folderError() }
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         GlassBottomSheet(visible = true, title = "目录树", onDismiss = onDismiss) {
             Box(
@@ -1308,7 +1352,14 @@ internal fun FolderTreeSheet(
                     .fillMaxWidth()
                     .heightIn(min = DesignTokens.Layout.folderListMinDp, max = DesignTokens.Layout.folderListMaxDp),
             ) {
-                FolderTreeList(tree = tree, activeId = activeId, onSelect = onSelect, onPlay = onPlay)
+                val loaded = content
+                when {
+                    loaded != null -> FolderTreeList(loaded, activeId, onSelect, onPlay)
+                    failure != null -> FolderNotice("无法读取目录树", failure.orEmpty()) {
+                        FolderActionButton("重试", false, onClick = { failure = null; retry++ })
+                    }
+                    else -> FolderSkeleton()
+                }
             }
         }
     }
