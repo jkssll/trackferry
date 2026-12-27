@@ -145,7 +145,7 @@ func originalSong(t store.TrackRow, m audio.Meta, neighbours []*store.TrackRow) 
 func cueTracks(group []*Row) []store.FeiniuCueTrack {
 	var out []store.FeiniuCueTrack
 	for _, r := range group {
-		t := store.FeiniuCueTrack{GUID: r.GUID, DurationMS: r.Track.DurationMS, TrackNo: r.Track.TrackNo, DiscNo: r.Track.DiscNo, Favorite: r.Track.Favorite}
+		t := store.FeiniuCueTrack{GUID: r.GUID, DurationMS: r.Track.DurationMS, TrackNo: r.Track.TrackNo, DiscNo: r.Track.DiscNo}
 		if r.Track.Tagged {
 			t.Title = r.Track.Title // otherwise the name of the file, which says nothing of the cut
 		}
@@ -156,13 +156,16 @@ func cueTracks(group []*Row) []store.FeiniuCueTrack {
 
 // resolveCueFiles recovers single songs from leftover sheets, and finds the real
 // file of every cut. Discarded cuts have counted towards pagination already;
-// their rejection keys are left for the normal end-of-scan cleanup.
-func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, files map[string]store.FeiniuCueFile, known map[string]store.TrackRow, seen map[string]bool, fresh [][2]string) (store.FeiniuCueChanges, error) {
+// their rejection keys are left for the normal end-of-scan cleanup. The song of a
+// cut that is a favourite is marked in hearts.
+func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, files map[string]store.FeiniuCueFile, known map[string]store.TrackRow, seen map[string]bool, fresh [][2]string, hearts map[string]bool) (store.FeiniuCueChanges, error) {
 	change := store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{}, Moves: map[string]string{}, Refs: map[string]store.FeiniuCueRef{}, Drop: map[string]bool{}}
 	f, _ := srv.(Feiniu)
 	reader, _ := f.FeiniuAPI.(cueHeaderReader)
 	byPath := map[string]*cueGroup{}
+	loved := map[string]bool{}
 	for i := range rows {
+		loved[rows[i].GUID] = rows[i].Track.Cue != nil && rows[i].Track.Favorite
 		p := rows[i].Track.FilePath
 		if p == "" {
 			continue
@@ -235,8 +238,16 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 	// Only now does every song have its final path.
 	for _, g := range groups {
 		delete(files, g.path)
-		if g.kind != cueHeld {
+		tracks := g.file.Tracks
+		if g.kind == cueHeld {
+			tracks = g.old.Tracks
+		} else {
 			g.references(&change, dirs[path.Dir(g.path)], known, seen)
+		}
+		for _, cut := range tracks {
+			if loved[cut.GUID] {
+				hearts[cut.Target] = true
+			}
 		}
 	}
 	for p, file := range files {
@@ -396,12 +407,8 @@ func (g *cueGroup) references(change *store.FeiniuCueChanges, songs []*store.Tra
 		if j < 0 {
 			track.MissingID = cmp.Or(prior.id, known[from].ID)
 		}
-		if i < len(old.Tracks) && old.Key == file.Key {
-			prev, cur := old.Tracks[i], *track
-			prev.Favorite, cur.Favorite = false, false
-			if prev == cur {
-				continue
-			}
+		if i < len(old.Tracks) && old.Tracks[i] == *track && old.Key == file.Key {
+			continue
 		}
 		if from != old.SongPath {
 			change.Refs[from] = store.FeiniuCueRef{ID: known[from].ID, Target: target}
@@ -421,14 +428,13 @@ func (g *cueGroup) references(change *store.FeiniuCueChanges, songs []*store.Tra
 
 type feiniuCues struct {
 	scope   string
-	singles map[string]string   // stream GUID -> verified file key
-	refs    map[string]string   // cut -> song or missing entry
-	favCuts map[string][]string // song path -> favourited leftover cut GUIDs
+	singles map[string]string // stream GUID -> verified file key
+	refs    map[string]string // cut -> song or missing entry
 }
 
-func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (singles, refs map[string]string, favCuts map[string][]string) {
+func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (singles, refs map[string]string) {
 	if len(files) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	singles, refs = map[string]string{}, map[string]string{}
 	for i := range rows {
@@ -449,20 +455,10 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 		singles[file.Single] = file.Key
 		refs[t.Path] = t.Path
 		for _, cut := range file.Tracks {
-			cutPath := RemotePrefix + cut.GUID
-			refs[cutPath] = cut.Target
-			if cut.Favorite && cut.Target != "" && cutPath != cut.Target &&
-				!strings.HasPrefix(cut.Target, missingCutPrefix) && !strings.HasPrefix(cut.Target, store.FeiniuFilePrefix) {
-				if favCuts == nil {
-					favCuts = map[string][]string{}
-				}
-				if !slices.Contains(favCuts[cut.Target], cut.GUID) {
-					favCuts[cut.Target] = append(favCuts[cut.Target], cut.GUID)
-				}
-			}
+			refs[RemotePrefix+cut.GUID] = cut.Target
 		}
 	}
-	return singles, refs, favCuts
+	return singles, refs
 }
 
 func (l *Library) IsFeiniuSingle(guid, key string) bool {
@@ -476,31 +472,16 @@ func (l *Library) OriginalOnly(rel string) bool {
 	return t.Remote() && l.IsFeiniuSingle(t.AudioGUID(), "")
 }
 
-// HasFeiniuCuts reports whether a song can appear under another GUID in
-// Feiniu favourites. The file-only handle is never a favourite destination.
-func (l *Library) HasFeiniuCuts(p string) bool {
+// FeiniuCuts are the other GUIDs a song can have in Feiniu favourites: the
+// leftover cuts that mean it.
+func (l *Library) FeiniuCuts(p string) []string {
+	var guids []string
 	for cut, target := range l.index().feiniu.refs {
 		if target == p && cut != p {
-			return true
+			guids = append(guids, strings.TrimPrefix(cut, RemotePrefix))
 		}
 	}
-	return false
-}
-
-// FeiniuFavoriteCuts returns leftover cut GUIDs recorded as favourited for p
-// during the last Feiniu sync.
-func (l *Library) FeiniuFavoriteCuts(p string) []string {
-	return slices.Clone(l.index().feiniu.favCuts[p])
-}
-
-// ClearFeiniuCutFavorite clears persisted favourite flags on leftover cuts
-// pointing to p after explicit removal in Feiniu.
-func (l *Library) ClearFeiniuCutFavorite(ctx context.Context, p string) error {
-	x := l.index()
-	if x.feiniu.scope == "" || len(x.feiniu.favCuts[p]) == 0 {
-		return nil
-	}
-	return l.st.ClearFeiniuCutFavorite(ctx, x.feiniu.scope, p)
+	return guids
 }
 
 // FeiniuListRef resolves a cut the same way in local and server lists.

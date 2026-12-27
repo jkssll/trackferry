@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"trackferry/internal/audio"
@@ -352,7 +351,9 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			var ioErr readAlbumErr
 			if errors.As(err, &ioErr) {
 				s.markUnreadable(relDir, rel)
-				s.skipFile(rel)
+				if len(s.previous[rel]) > 0 {
+					s.skipFile(rel)
+				}
 				continue
 			}
 			return err
@@ -486,22 +487,16 @@ func flacMD5Key(info mediaflac.StreamInfo) string {
 }
 
 // vacated: this album's audio is no longer at its recorded place. A permission or
-// mount error proves nothing, so it defers this album instead of minting a duplicate.
-func (s *cueScan) vacated(a store.CueAsset) (bool, error) {
+// mount error proves nothing, and a copy still in place is in use.
+func (s *cueScan) vacated(a store.CueAsset) bool {
 	if a.Path == "" {
-		return true, nil
+		return true
 	}
 	key, err := s.audioKey(a.Path)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return false, err
-		}
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return true, nil
-		}
-		return false, readAlbumErr{err}
+		return errors.Is(err, fs.ErrNotExist)
 	}
-	return key != a.Fingerprint, nil
+	return key != a.Fingerprint
 }
 
 func (s *cueScan) priorCuts(a store.CueAsset) []store.TrackRow {
@@ -525,11 +520,11 @@ func (s *cueScan) identify(here store.CueAsset, scope, rel, key string) (a store
 		return a, false, err
 	}
 	// Copies of one recording differ only in who refers to them. Prefer an album
-	// whose cuts are still listed, then the most recently parked one (falling back
+	// whose cuts, or the whole file standing in for them, are still listed, then the most recently parked one (falling back
 	// to the oldest when parked in the same scan), then the oldest former copy.
 	rank := func(c store.CueAsset) int {
 		switch {
-		case len(s.priorCuts(c)) > 0:
+		case len(s.priorCuts(c)) > 0 || c.Path != "" && lentNumber(c, s.known[c.Path].ID):
 			return 2
 		case c.Path == "":
 			return 1
@@ -548,14 +543,7 @@ func (s *cueScan) identify(here store.CueAsset, scope, rel, key string) (a store
 		return rc == 1 && cand.ParkedScan > cur.ParkedScan
 	}
 	for _, c := range same {
-		if !better(c, a) {
-			continue
-		}
-		vacated, err := s.vacated(c)
-		if err != nil {
-			return a, false, err
-		}
-		if vacated {
+		if better(c, a) && s.vacated(c) {
 			a = c
 		}
 	}

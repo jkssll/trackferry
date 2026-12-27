@@ -337,7 +337,6 @@ func (s *Server) onlineFavoriteSet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) replyFavorite(w http.ResponseWriter, r *http.Request, song lists.Song) {
 	on, _ := s.Lists.IsFavorite(r.Context(), song)
 	where := s.Lists.FavoriteLocations(r.Context(), song)
-	on = on || len(where) > 0
 	writeJSON(w, http.StatusOK, map[string]any{"favorite": on, "locations": where})
 }
 

@@ -1,6 +1,7 @@
 package lists
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
 	"trackferry/internal/names"
 	"trackferry/internal/online"
@@ -239,11 +241,7 @@ func (s *Service) FavoriteLocations(ctx context.Context, sg Song) []PlaylistSour
 	}
 	for _, r := range s.Lib.On(ctx) {
 		if t, ok := s.copyOn(r, trackID); ok {
-			on, _ := s.St.TrackFavorite(ctx, t.ID)
-			if !on && r.Kind() == library.KindFeiniu {
-				on = len(s.Lib.FeiniuFavoriteCuts(t.Path)) > 0
-			}
-			if on {
+			if on, err := s.St.TrackFavorite(ctx, t.ID); err == nil && on {
 				out = append(out, PlaylistSource{ID: r.Kind(), Name: r.Name()})
 			}
 		}
@@ -339,22 +337,28 @@ func (s *Service) SetFavorite(ctx context.Context, sg Song, on bool) (bool, erro
 	return changed > 0, err
 }
 
-// Feiniu may hold the real song, its old cut, or both. Use the actual
-// entries for explicit removal only.
-func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, path string) ([]string, error) {
+// cutOff: Feiniu's favourites are read up to a limit, and may go on after it.
+func cutOff(r library.Server, songs []library.RemoteSong) bool {
+	return r.Kind() == library.KindFeiniu && len(songs) >= feiniu.ListMax
+}
+
+// Feiniu may hold the real song, its old cuts, or both. Explicit removal takes out
+// the actual entries, or every possible one of a known favourite if the list is cut
+// off. What the cuts mean is asked after the read, which a scan may overtake.
+func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, t store.TrackRow, was bool) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	fav, err := r.Favorites(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for _, song := range fav {
-		if p, _ := s.Lib.FeiniuListRef(r.Prefix() + song.GUID); p == path && !slices.Contains(ids, song.GUID) {
-			ids = append(ids, song.GUID)
-		}
+	ids := append([]string{t.GUID}, s.Lib.FeiniuCuts(t.Path)...)
+	if was && cutOff(r, fav) {
+		return ids, nil
 	}
-	return ids, nil
+	return slices.DeleteFunc(ids, func(guid string) bool {
+		return !slices.ContainsFunc(fav, func(song library.RemoteSong) bool { return song.GUID == guid })
+	}), nil
 }
 
 // WriteFavorites updates TrackFerry and all enabled libraries holding a copy. A target
@@ -415,43 +419,25 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 				out[i+1] = outcome(r.Kind(), r.Name(), false, err)
 				return
 			}
-			var cutGUIDs []string
-			if r.Kind() == library.KindFeiniu {
-				cutGUIDs = s.Lib.FeiniuFavoriteCuts(t.Path)
-			}
 			ids := []string{t.GUID}
-			if !on && r.Kind() == library.KindFeiniu && s.Lib.HasFeiniuCuts(t.Path) {
-				ids, err = s.feiniuFavorites(c, r, t.Path)
-				if err == nil {
-					if was && !slices.Contains(ids, t.GUID) {
-						ids = append(ids, t.GUID)
-					}
-					for _, guid := range cutGUIDs {
-						if !slices.Contains(ids, guid) {
-							ids = append(ids, guid)
-						}
-					}
-				}
-				was = was || len(cutGUIDs) > 0 || len(ids) > 0
+			if !on && r.Kind() == library.KindFeiniu && len(s.Lib.FeiniuCuts(t.Path)) > 0 {
+				ids, err = s.feiniuFavorites(c, r, t, was)
+				was = was || len(ids) > 0
 			}
 			for _, guid := range ids {
 				// A second client may already have made the change. If the provider
 				// returns a refusal, verify the target state there before reporting it.
-				err = r.Favorite(c, guid, on)
-				if err != nil && c.Err() == nil {
-					if remote, read := r.Favorites(c); read == nil && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == guid }) == on {
-						err = nil
+				// A list cut off at its limit cannot prove that a known favourite is gone.
+				failed := r.Favorite(c, guid, on)
+				if failed != nil && c.Err() == nil {
+					if remote, read := r.Favorites(c); read == nil && !(was && !on && cutOff(r, remote)) && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == guid }) == on {
+						failed = nil
 					}
 				}
-				if err != nil {
-					break
-				}
+				err = cmp.Or(err, failed)
 			}
 			if err == nil {
 				err = s.St.SetFavorite(context.WithoutCancel(c), t.ID, on)
-				if err == nil && !on && len(cutGUIDs) > 0 {
-					err = s.Lib.ClearFeiniuCutFavorite(context.WithoutCancel(c), t.Path)
-				}
 				needReload[i] = err == nil && was != on
 			}
 			out[i+1] = outcome(r.Kind(), r.Name(), was != on, err)

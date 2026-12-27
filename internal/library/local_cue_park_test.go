@@ -282,72 +282,42 @@ func TestLocalCueParkedAlbumKeepsIdentityAndDropsStaleTracks(t *testing.T) {
 	})
 }
 
-func TestLocalCueVacatedReadErrorDefersWithoutDuplicate(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses chmod 0000")
-	}
-
-	t.Run("swap deferred while other album unreadable", func(t *testing.T) {
+func TestLocalCueActiveCopyBeforeFormerOnes(t *testing.T) {
+	t.Run("collapsed to the whole file", func(t *testing.T) {
 		d := newDiscs(t)
-		d.album("CD1", "云雀", 1)
-		d.album("CD2", "松涛", 2)
+		d.album("旧备份", "松林", 1)
+		d.album("CD1", "松林", 1)
 		scan(t, d.l, 5)
-		bird, pine := d.song("云雀"), d.song("松涛")
-		list := d.list("常听", bird, pine)
+		d.remove("旧备份/disc.cue")
+		d.whole("旧备份", 2)
+		scan(t, d.l, 4)
+		pine := d.song("松林二")
+		list := d.list("常听", pine)
 
-		d.move("CD1", ".swap")
-		d.move("CD2", "CD1")
-		d.move(".swap", "CD2")
-
-		locked := filepath.Join(d.dir, "CD2", "disc.wav")
-		d.must(os.Chmod(locked, 0o000))
-		t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
-
-		// CD2 读错时本轮不新建身份，也不误删任何一张盘的分轨。
-		d.must(d.l.Scan(t.Context()))
-		if d.l.Size() != 5 {
-			t.Fatalf("unexpected track count during unreadable swap: %d", d.l.Size())
-		}
-		d.same("云雀", bird, "CD1")
-		d.same("松涛", pine, "CD2")
-
-		// 恢复权限后下一轮正常完成互换，原身份与歌单全部保住。
-		d.must(os.Chmod(locked, 0o644))
-		scan(t, d.l, 5)
-		d.same("云雀", bird, "CD2")
-		d.same("松涛", pine, "CD1")
-		if got := d.reaches(list); got != "云雀 松涛" {
-			t.Fatalf("playlist after deferred swap: got %q", got)
+		d.remove("CD1/disc.cue")
+		scan(t, d.l, 3)
+		d.move("CD1", "CD2")
+		d.album("CD2", "松林", 1)
+		scan(t, d.l, 4)
+		d.same("松林二", pine, "CD2")
+		if got := d.reaches(list); got != "松林二" {
+			t.Fatal(got)
 		}
 	})
 
-	t.Run("new folder deferred without plain fallback while source unreadable", func(t *testing.T) {
+	t.Run("former place unreadable", func(t *testing.T) {
 		d := newDiscs(t)
-		d.album("CD2", "松涛", 2)
+		d.album("旧备份", "云雀", 1)
 		scan(t, d.l, 3)
-		pine := d.song("松涛")
-		list := d.list("常听", pine)
+		d.album("CD1", "云雀", 1)
+		scan(t, d.l, 5)
+		d.remove("旧备份")
+		scan(t, d.l, 3)
+		bird := d.song("云雀")
 
-		d.album("CD3", "松涛", 2)
-		locked := filepath.Join(d.dir, "CD2", "disc.wav")
-		d.must(os.Chmod(locked, 0o000))
-		t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
-
+		d.move("CD1", "CD2")
+		d.must(os.Symlink("旧备份", filepath.Join(d.dir, "旧备份"))) // ELOOP, also for root
 		d.must(d.l.Scan(t.Context()))
-		if _, leaked := d.l.ByPath("CD3/disc.wav"); leaked {
-			t.Fatal("deferred CUE album leaked as plain whole file")
-		}
-		if d.l.Size() != 3 {
-			t.Fatalf("expected original 3 tracks while source unreadable, got %d", d.l.Size())
-		}
-
-		// 权限恢复且旧目录移除后，CD3 正常认回松涛原身份。
-		d.must(os.Chmod(locked, 0o644))
-		d.remove("CD2")
-		scan(t, d.l, 3)
-		d.same("松涛", pine, "CD3")
-		if got := d.reaches(list); got != "松涛" {
-			t.Fatalf("playlist after deferred move: got %q", got)
-		}
+		d.same("云雀", bird, "CD2")
 	})
 }

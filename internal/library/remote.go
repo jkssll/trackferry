@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -241,6 +242,14 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			return err
 		}
 	}
+	// The song of a favourited leftover cut is a favourite too, but the cut may be
+	// listed after it. Its saved heart stays until the listing is complete.
+	hearts, meant := map[string]bool{}, map[string]bool{}
+	for _, f := range files {
+		for _, cut := range f.Tracks {
+			meant[cut.Target] = true
+		}
+	}
 	pager, adaptive := srv.(adaptivePager)
 	reqSize := pageSize
 	if adaptive {
@@ -363,6 +372,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 				s.Track = t
 				cueRows = append(cueRows, s)
 				continue
+			}
+			if old.Favorite && !t.Favorite && meant[t.Path] {
+				t.Favorite, hearts[t.Path] = true, false
 			}
 			rep.Roots[i].Tracks++
 			if old.ID == 0 || old != t {
@@ -530,9 +542,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		// A duplicate page can hide a single cut or the entire file, even twice.
 		// Do not change the selected GUID or the eligibility of the remaining cuts.
 		cueRows = slices.DeleteFunc(cueRows, func(r Row) bool { return r.Track.Cue == nil || !r.Track.Cue.Source.DTS })
-		rejected = nil
+		rejected, hearts = nil, nil
 	} else if scope != "" {
-		changes, err = l.resolveCueFiles(ctx, srv, cueRows, files, known, seen, fresh)
+		changes, err = l.resolveCueFiles(ctx, srv, cueRows, files, known, seen, fresh, hearts)
 		if err != nil {
 			return abort(err)
 		}
@@ -560,6 +572,10 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		if t.Path == "" {
 			continue
 		}
+		if hearts[t.Path] && t.GUID != "" {
+			t.Favorite = true
+		}
+		delete(hearts, t.Path)
 		old := known[t.Path]
 		t.ID = old.ID
 		if t.Cue != nil && t.DurationMS <= 0 {
@@ -605,6 +621,19 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		}
 	}
 	l.mu.Unlock()
+	lit, err := l.st.TracksAt(ctx, slices.Collect(maps.Keys(hearts)))
+	if err != nil {
+		return abort(err)
+	}
+	for _, t := range lit {
+		if _, listed := seen[t.Path]; listed && t.GUID != "" && t.Favorite != hearts[t.Path] {
+			t.Favorite = hearts[t.Path]
+			changed = append(changed, t)
+			l.mu.Lock()
+			rep.Added++
+			l.mu.Unlock()
+		}
+	}
 	if err := l.st.SaveFeiniuCues(ctx, id, scope, changes, changed, discarded); err != nil {
 		return abort(err)
 	}

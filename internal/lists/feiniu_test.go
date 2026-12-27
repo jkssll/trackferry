@@ -2,12 +2,15 @@ package lists
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"trackferry/internal/audio"
+	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
 	"trackferry/internal/store"
 )
@@ -19,13 +22,11 @@ func (fileCache) Scope() string { return "fixture" }
 // sheetFeiniu has the first cut of a leftover sheet as its only favourite.
 type sheetFeiniu struct {
 	playlistLibrary
-	written  []string
-	favReads int
+	written []string
 }
 
 func (*sheetFeiniu) Prefix() string { return library.RemotePrefix }
 func (f *sheetFeiniu) Favorites(context.Context) ([]library.RemoteSong, error) {
-	f.favReads++
 	if len(f.written) == 1 && f.written[0] == "g1" {
 		return nil, nil
 	}
@@ -56,10 +57,10 @@ func TestFeiniuFileGUID(t *testing.T) {
 	must(s.St.SetSetting(ctx, library.SettingOrder, library.KindFeiniu))
 	rows := []store.TrackRow{
 		{Path: "fn:file:autumn", StreamGUID: "g1", Title: "月落", Tagged: true, Format: "flac", FilePath: "霜桥/月落.flac", DurationMS: 310000},
-		{Path: "fn:g41", GUID: "g41", Title: "小径", Tagged: true, Format: "flac", FilePath: "霜桥/小径.flac", DurationMS: 200000},
+		{Path: "fn:g41", GUID: "g41", Title: "小径", Tagged: true, Format: "flac", FilePath: "霜桥/小径.flac", DurationMS: 200000, Favorite: true},
 	}
 	file := store.FeiniuCueFile{Key: "header", Single: "g1", Meta: audio.Meta{Duration: 310 * time.Second},
-		Tracks: []store.FeiniuCueTrack{{GUID: "g1", Target: "fn:g41", Title: "小径", DurationMS: 200000, Favorite: true}, {GUID: "g2", Title: "白桦", DurationMS: 240000}}}
+		Tracks: []store.FeiniuCueTrack{{GUID: "g1", Target: "fn:g41", Title: "小径", DurationMS: 200000}, {GUID: "g2", Title: "白桦", DurationMS: 240000}}}
 	must(s.St.SaveFeiniuCues(ctx, 1, "fixture", store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{rows[0].FilePath: file}}, rows, nil))
 	must(s.Lib.Load(ctx))
 	song, ok := s.Lib.ByPath(rows[0].Path)
@@ -94,31 +95,14 @@ func TestFeiniuFileGUID(t *testing.T) {
 	if len(fav) != 2 || fav[0].Track == nil || fav[0].Track.Title != "月落" || fav[1].Track == nil || fav[1].Track.Title != "小径" {
 		t.Errorf("favourites %+v", fav)
 	}
-	readsBefore := srv.favReads
-	if on, err := s.IsFavorite(ctx, Song{Track: fav[1].Track.ID}); err != nil || !on {
-		t.Fatalf("expected target heart on when leftover cut is favourited: on=%v err=%v", on, err)
-	}
 	if loc := s.FavoriteLocations(ctx, Song{Track: fav[1].Track.ID}); len(loc) != 1 || loc[0].ID != library.KindFeiniu {
 		t.Fatal(loc)
-	}
-	if srv.favReads != readsBefore {
-		t.Fatalf("heart/location check should not fetch Feiniu favourites: got %d extra calls", srv.favReads-readsBefore)
 	}
 	// Only the user removing the real first song from Feiniu may remove its old entry.
 	results, err := s.WriteFavorites(ctx, Song{Track: fav[1].Track.ID}, false, []string{library.KindFeiniu})
 	must(err)
 	if len(results) != 1 || results[0].Status != "changed" || len(srv.written) != 1 || srv.written[0] != "g1" {
 		t.Fatal(results, srv.written)
-	}
-	readsAfter := srv.favReads
-	if on, err := s.IsFavorite(ctx, Song{Track: fav[1].Track.ID}); err != nil || on {
-		t.Fatalf("expected target heart cleared after removal: on=%v err=%v", on, err)
-	}
-	if loc := s.FavoriteLocations(ctx, Song{Track: fav[1].Track.ID}); len(loc) != 0 {
-		t.Fatalf("expected empty locations after removal, got %+v", loc)
-	}
-	if srv.favReads != readsAfter {
-		t.Fatalf("post-removal check should not fetch Feiniu favourites: got %d extra calls", srv.favReads-readsAfter)
 	}
 	fav, err = s.Favorites(ctx)
 	must(err)
@@ -264,6 +248,7 @@ func TestFeiniuFilePlaylistFallsBackAfterMove(t *testing.T) {
 	if _, err := s.St.AddListItems(ctx, plID, []store.ListItem{
 		{Ref: "lib:fn:cut:bailu", Title: "白露", Artist: "青岚", DurationMS: 200000},
 		{Ref: "lib:" + unverifiedWAV.Path, Title: "霜降", Artist: "青岚", DurationMS: 205000},
+		{Ref: "lib:fn:file:concert", Title: "寒露", Artist: "青岚", DurationMS: 310000},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +265,7 @@ func TestFeiniuFilePlaylistFallsBackAfterMove(t *testing.T) {
 
 	_, items, err := s.Playlist(ctx, pl.ID)
 	must(err)
-	if len(items) != 3 {
+	if len(items) != 4 {
 		t.Fatalf("unexpected items: %+v", items)
 	}
 	if items[0].State != StateLibrary || items[0].Track == nil || items[0].Track.Path != "fn:g99" {
@@ -292,125 +277,86 @@ func TestFeiniuFilePlaylistFallsBackAfterMove(t *testing.T) {
 	if items[2].State != StateMissing || items[2].Track != nil {
 		t.Fatalf("unverified WAV in index guessed a track: %+v", items[2])
 	}
+	if items[3].State != StateMissing || items[3].Track != nil {
+		t.Fatalf("a recording of another length took the place: %+v", items[3])
+	}
 }
 
-type feiniuFavStub struct {
+type favoriteFeiniu struct {
 	playlistLibrary
-	remote   []library.RemoteSong
-	favReads int
-	deleted  []string
+	remote  []library.RemoteSong
+	deleted []string
+	refuse  string
+	reading func() // runs once, while the favourites are read
 }
 
-func (*feiniuFavStub) Prefix() string { return library.RemotePrefix }
-func (f *feiniuFavStub) Favorites(context.Context) ([]library.RemoteSong, error) {
-	f.favReads++
+func (*favoriteFeiniu) Prefix() string { return library.RemotePrefix }
+func (f *favoriteFeiniu) Favorites(context.Context) ([]library.RemoteSong, error) {
+	if f.reading != nil {
+		f.reading()
+		f.reading = nil
+	}
 	return f.remote, nil
 }
-func (f *feiniuFavStub) Favorite(_ context.Context, guid string, on bool) error {
-	if !on {
-		f.deleted = append(f.deleted, guid)
+func (f *favoriteFeiniu) Favorite(_ context.Context, guid string, _ bool) error {
+	f.deleted = append(f.deleted, guid)
+	if guid == f.refuse {
+		return errors.New("refused")
 	}
 	return nil
 }
 
-func TestFeiniuUnfavoriteTruncatedAndDeduped(t *testing.T) {
-	ctx := t.Context()
-	s := service(t, nil)
-	// 模拟飞牛收藏列表因 6000 首截断漏掉 g41，且翻页重复返回两次旧分轨 g1。
-	srv := &feiniuFavStub{
-		playlistLibrary: playlistLibrary{kind: library.KindFeiniu},
-		remote: []library.RemoteSong{
-			{GUID: "g1", Title: "白露"},
-			{GUID: "g1", Title: "白露"},
-			{GUID: "other", Title: "远山"},
-		},
-	}
-	s.Lib.Servers, s.Lib.CueCache = []library.Server{srv}, fileCache{}
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(s.St.SetSetting(ctx, library.SettingOrder, library.KindFeiniu))
-
-	rows := []store.TrackRow{
-		{Path: "fn:file:hanlu", StreamGUID: "g1", Title: "寒露", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/寒露.flac", DurationMS: 210000},
-		{Path: "fn:g41", GUID: "g41", Title: "白露", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/白露.flac", DurationMS: 200000, Favorite: true},
-	}
-	file := store.FeiniuCueFile{
-		Key:      "hdr-hanlu",
-		Single:   "g1",
-		SongPath: rows[0].Path,
-		Meta:     audio.Meta{Duration: 210 * time.Second},
-		Tracks: []store.FeiniuCueTrack{
-			{GUID: "g1", Target: "fn:g41", Title: "白露", DurationMS: 200000, TrackNo: 1, Favorite: true},
-			{GUID: "g2", Target: "fn:cut:shuangjiang", Title: "霜降", DurationMS: 240000, TrackNo: 2},
-		},
-	}
-	must(s.St.SaveFeiniuCues(ctx, 1, "fixture", store.FeiniuCueChanges{
-		Files: map[string]store.FeiniuCueFile{rows[0].FilePath: file},
-	}, rows, nil))
-	must(s.Lib.Load(ctx))
-
-	real, ok := s.Lib.ByPath("fn:g41")
-	if !ok || !real.Favorite {
-		t.Fatalf("unexpected real track: %+v ok=%v", real, ok)
-	}
-
-	results, err := s.WriteFavorites(ctx, Song{Track: real.ID}, false, []string{library.KindFeiniu})
-	must(err)
-	if len(results) != 1 || results[0].Status != "changed" {
-		t.Fatalf("unexpected write result: %+v", results)
-	}
-	if len(srv.deleted) != 2 || srv.deleted[0] != "g1" || srv.deleted[1] != "g41" {
-		t.Fatalf("expected deduped deletes [g1 g41], got %v", srv.deleted)
-	}
-}
-
-func TestFeiniuUnfavoritedCutTargetSkipsRemoteFavoriteRead(t *testing.T) {
-	ctx := t.Context()
-	s := service(t, nil)
-	srv := &feiniuFavStub{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}
-	s.Lib.Servers, s.Lib.CueCache = []library.Server{srv}, fileCache{}
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(s.St.SetSetting(ctx, library.SettingOrder, library.KindFeiniu))
-
-	rows := []store.TrackRow{
-		{Path: "fn:file:hanlu", StreamGUID: "g1", Title: "寒露", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/寒露.flac", DurationMS: 210000},
-		{Path: "fn:g41", GUID: "g41", Title: "白露", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/白露.flac", DurationMS: 200000},
-	}
-	file := store.FeiniuCueFile{
-		Key:      "hdr-hanlu",
-		Single:   "g1",
-		SongPath: rows[0].Path,
-		Meta:     audio.Meta{Duration: 210 * time.Second},
-		Tracks: []store.FeiniuCueTrack{
-			{GUID: "g1", Target: "fn:g41", Title: "白露", DurationMS: 200000, TrackNo: 1},
-			{GUID: "g2", Target: "fn:cut:shuangjiang", Title: "霜降", DurationMS: 240000, TrackNo: 2},
-		},
-	}
-	must(s.St.SaveFeiniuCues(ctx, 1, "fixture", store.FeiniuCueChanges{
-		Files: map[string]store.FeiniuCueFile{rows[0].FilePath: file},
-	}, rows, nil))
-	must(s.Lib.Load(ctx))
-
-	real, ok := s.Lib.ByPath("fn:g41")
-	if !ok {
-		t.Fatal("missing target track")
-	}
-	if on, err := s.IsFavorite(ctx, Song{Track: real.ID}); err != nil || on {
-		t.Fatalf("expected unfavorited: on=%v err=%v", on, err)
-	}
-	if locs := s.FavoriteLocations(ctx, Song{Track: real.ID}); len(locs) != 0 {
-		t.Fatalf("expected no favorite locations, got %+v", locs)
-	}
-	if srv.favReads != 0 {
-		t.Fatalf("expected zero remote Favorites calls for unfavorited track, got %d", srv.favReads)
+func TestFeiniuUnfavorite(t *testing.T) {
+	full := slices.Repeat([]library.RemoteSong{{GUID: "other"}}, feiniu.ListMax)
+	for _, tc := range []struct {
+		name, refuse  string
+		remote        []library.RemoteSong
+		remap, failed bool
+		deleted       string
+	}{
+		{name: "only the cut", remote: []library.RemoteSong{{GUID: "g1"}, {GUID: "g1"}, {GUID: "other"}}, deleted: "g1"},
+		{name: "already gone", remote: []library.RemoteSong{{GUID: "other"}}},
+		{name: "list cut off", remote: full, deleted: "g1 g41"},
+		{name: "refused and list cut off", remote: full, refuse: "g41", failed: true, deleted: "g1 g41"},
+		{name: "cut now means another song", remote: []library.RemoteSong{{GUID: "g1"}, {GUID: "g41"}}, remap: true, deleted: "g41"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := service(t, nil)
+			srv := &favoriteFeiniu{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}, remote: tc.remote, refuse: tc.refuse}
+			s.Lib.Servers, s.Lib.CueCache = []library.Server{srv}, fileCache{}
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			must(s.St.SetSetting(ctx, library.SettingOrder, library.KindFeiniu))
+			rows := []store.TrackRow{
+				{Path: "fn:file:hanlu", StreamGUID: "g1", Title: "寒露", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/寒露.flac", DurationMS: 210000},
+				{Path: "fn:g41", GUID: "g41", Title: "白露", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/白露.flac", DurationMS: 200000, Favorite: true},
+				{Path: "fn:g42", GUID: "g42", Title: "远山", Artist: "青岚", Tagged: true, Format: "flac", FilePath: "溪谷/远山.flac", DurationMS: 220000},
+			}
+			save := func(target string, rows []store.TrackRow) {
+				file := store.FeiniuCueFile{Key: "header", Single: "g1", SongPath: "fn:file:hanlu", Meta: audio.Meta{Duration: 210 * time.Second},
+					Tracks: []store.FeiniuCueTrack{{GUID: "g1", Target: target, DurationMS: 200000}, {GUID: "g2", Target: "fn:cut:shuangjiang", DurationMS: 240000}}}
+				must(s.St.SaveFeiniuCues(ctx, 1, "fixture", store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{"溪谷/寒露.flac": file}}, rows, nil))
+				must(s.Lib.Load(ctx))
+			}
+			save("fn:g41", rows)
+			if tc.remap {
+				srv.reading = func() { save("fn:g42", nil) }
+			}
+			song, _ := s.Lib.ByPath("fn:g41")
+			results, err := s.WriteFavorites(ctx, Song{Track: song.ID}, false, []string{library.KindFeiniu})
+			must(err)
+			slices.Sort(srv.deleted)
+			if len(results) != 1 || (results[0].Status == "failed") != tc.failed || strings.Join(srv.deleted, " ") != tc.deleted {
+				t.Errorf("%+v, deleted %v", results, srv.deleted)
+			}
+			if on, err := s.St.TrackFavorite(ctx, song.ID); err != nil || on != tc.failed {
+				t.Errorf("favourite %v, %v", on, err)
+			}
+		})
 	}
 }
