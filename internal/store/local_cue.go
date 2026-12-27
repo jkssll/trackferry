@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,21 +20,45 @@ type CueAsset struct {
 	Selections                   map[int64][]ListItem `json:",omitempty"`
 }
 
-func (s *Store) CueAsset(ctx context.Context, scope, path, fingerprint string) (a CueAsset, err error) {
-	var raw []byte
-	if fingerprint == "" {
-		err = s.rd.QueryRowContext(ctx, "SELECT description FROM cue_assets WHERE scope=? AND path=?", scope, path).Scan(&raw)
-	} else {
-		err = s.rd.QueryRowContext(ctx, "SELECT description FROM cue_assets WHERE scope=? AND fingerprint=? GROUP BY scope HAVING COUNT(*)=1", scope, fingerprint).Scan(&raw)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return a, nil
-	}
-	if err == nil {
-		err = json.Unmarshal(raw, &a)
-	}
-	return
+// ParkedPath names, in lists, the whole file of an album that lost its place.
+func (a CueAsset) ParkedPath() string {
+	return TrackRow{Path: "@cue/" + a.ID, ListRoot: a.Scope}.ListPath()
 }
+
+func (s *Store) CueAsset(ctx context.Context, scope, path string) (a CueAsset, err error) {
+	all, err := s.cueAssets(ctx, "scope=? AND path=?", scope, path)
+	if len(all) > 0 {
+		a = all[0]
+	}
+	return a, err
+}
+
+// CueAssetsByAudio lists the albums made from the same audio, the oldest first.
+func (s *Store) CueAssetsByAudio(ctx context.Context, scope, fingerprint string) ([]CueAsset, error) {
+	return s.cueAssets(ctx, "scope=? AND fingerprint=? ORDER BY rowid", scope, fingerprint)
+}
+
+func (s *Store) cueAssets(ctx context.Context, where string, args ...any) ([]CueAsset, error) {
+	rows, err := s.rd.QueryContext(ctx, "SELECT description FROM cue_assets WHERE "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CueAsset
+	for rows.Next() {
+		var a CueAsset
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CueFrames(ctx context.Context, id string) ([]byte, int64, int64, error) {
 	var raw, data []byte
 	err := s.rd.QueryRowContext(ctx, "SELECT description, frames FROM cue_assets WHERE id=?", id).Scan(&raw, &data)
@@ -53,7 +76,10 @@ func (s *Store) CueFrames(ctx context.Context, id string) ([]byte, int64, int64,
 // Rename the whole track to the first virtual song, retaining numeric references.
 type CueChange struct {
 	Asset     *CueAsset
-	Displaced *CueAsset
+	Displaced *CueAsset // gives up its path to Asset
+	Vacated   string    // that path in lists, whose collapsed entries follow Displaced
+	VacateAll bool      // and so do the plain entries of the whole file
+	MovedFrom string    // where Asset was before
 	Collapse  bool
 	Frames    []byte
 	From, To  string
@@ -91,6 +117,17 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 		}
 		if _, err = recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete); err != nil {
 			return err
+		}
+	}
+	if old := c.Displaced; old != nil {
+		to := old.ParkedPath()
+		if _, err = tx.ExecContext(ctx, "UPDATE list_items SET ref=? WHERE ref=? AND (? OR song LIKE '{\"cue\":%')", "lib:"+to, "lib:"+c.Vacated, c.VacateAll); err != nil {
+			return err
+		}
+		if c.VacateAll {
+			if _, err = tx.ExecContext(ctx, "UPDATE playlist_progress SET track_path=? WHERE track_path=?", to, c.Vacated); err != nil {
+				return err
+			}
 		}
 	}
 	if err = rewriteCueLists(ctx, tx, c); err != nil {
@@ -249,7 +286,7 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, c CueChange) error {
 			return err
 		}
 		// 退回整轨期间保留单曲进度。用户若继续听，新的进度会照常覆盖它。
-		if c.Collapse || tracks[0].GUID != "" {
+		if c.Collapse || strings.HasPrefix(p, "fn:") {
 			continue
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE playlist_progress SET track_path=?, position_ms=0 WHERE track_path=?", tracks[0].ListPath(), p); err != nil {
@@ -278,6 +315,11 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, c CueChange) error {
 			p, lib := strings.CutPrefix(it.Ref, "lib:")
 			tracks := replace[p]
 			if !lib || len(tracks) == 0 {
+				add(it)
+				continue
+			}
+			if tracks[0].Title == "" { // missing for now, under a name of its own
+				it.Ref = "lib:" + tracks[0].Path
 				add(it)
 				continue
 			}
@@ -327,22 +369,5 @@ func writeCueList(ctx context.Context, tx *sql.Tx, id int64, items []ListItem) e
 
 // CueAlbums reads only descriptions, never the frame blobs.
 func (s *Store) CueAlbums(ctx context.Context) ([]CueAsset, error) {
-	rows, err := s.rd.QueryContext(ctx, "SELECT description FROM cue_assets WHERE substr(scope,1,3) <> 'fn:' AND path NOT GLOB '/*'")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []CueAsset
-	for rows.Next() {
-		var a CueAsset
-		var b []byte
-		if err = rows.Scan(&b); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(b, &a); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	return s.cueAssets(ctx, "substr(scope,1,3) <> 'fn:' AND path NOT GLOB '/*'")
 }

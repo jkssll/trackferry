@@ -84,7 +84,7 @@ func TestPublishCueOnlyReassignsOccupiedID(t *testing.T) {
 	for _, r := range rows {
 		ids[r.Path] = r.ID
 	}
-	saved, err := st.CueAsset(ctx, "", a.Path, "")
+	saved, err := st.CueAsset(ctx, "", a.Path)
 	must(t, err)
 	if ids["other.wav"] != old[0].ID || ids[second] != old[1].ID || ids[first] <= old[1].ID || saved.TrackIDs[first] != ids[first] || saved.TrackIDs[second] != ids[second] {
 		t.Fatalf("tracks = %v, saved IDs = %v", ids, saved.TrackIDs)

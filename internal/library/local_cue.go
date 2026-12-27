@@ -163,7 +163,7 @@ func (s *cueScan) unchangedMembers(rel, relDir string, names []string, files map
 	}
 	whole := store.TrackRow{Path: rel, Root: s.root.Name}
 	s.l.scopeLocal(&whole)
-	a, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, rel, "")
+	a, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, rel)
 	if err != nil || a.ID == "" || len(a.Members) != wantTracks {
 		return false
 	}
@@ -379,6 +379,11 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		if err = s.l.st.PublishCue(s.ctx, s.scan, change); err != nil {
 			return err
 		}
+		// This scan may still come to the place the album left.
+		if from := change.MovedFrom; from != "" {
+			delete(s.previous, from)
+			delete(s.known, from)
+		}
 		if flacIdx != nil && change.Asset != nil {
 			s.l.flacCache.put(flacCacheKey(change.Asset.ID, change.Asset.Size, change.Asset.Modified), flacIdx)
 		}
@@ -430,27 +435,113 @@ func wavKey(f *os.File, w *media.WAV) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-// A detached description has no physical path left. Otherwise only a
-// confirmed absence permits a move, never a permission or mount read error.
-func (s *cueScan) movedAsset(a store.CueAsset) bool {
-	if a.ID == "" {
-		return false
+// audioKey is the fingerprint album would give this file, "" for one that is not
+// a readable WAV or FLAC. Without an MD5 the FLAC frames have to be read through.
+func (s *cueScan) audioKey(rel string) (string, error) {
+	f, err := os.Open(s.l.File(rel))
+	if err != nil {
+		return "", err
 	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	var key string
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".wav":
+		var w *media.WAV
+		if w, err = media.ReadWAV(f, fi.Size()); err == nil {
+			key, err = wavKey(f, w)
+		}
+	case ".flac":
+		var info mediaflac.StreamInfo
+		if info, _, err = mediaflac.ReadInfo(f, fi.Size()); err == nil {
+			if key = flacMD5Key(info); key == "" {
+				var idx *mediaflac.Index
+				if idx, err = mediaflac.BuildIndex(s.ctx, f, fi.Size()); err == nil {
+					key, err = idx.Fingerprint(f)
+				}
+			}
+		}
+	}
+	if err != nil && (s.ctx.Err() != nil || isAudioReadErr(err)) {
+		return "", err
+	}
+	return key, nil
+}
+
+func flacMD5Key(info mediaflac.StreamInfo) string {
+	if !info.HasMD5() || info.TotalSamples <= 0 {
+		return ""
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "flac-md5/%d/%d/%d/%d/%x", info.SampleRate, info.Channels, info.BitsPerSample, info.TotalSamples, info.MD5)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// vacated: this album's audio is no longer at its recorded place. A permission or
+// mount error proves nothing, and a copy still in place is in use.
+func (s *cueScan) vacated(a store.CueAsset) bool {
 	if a.Path == "" {
 		return true
 	}
-	_, err := os.Stat(s.l.File(a.Path))
-	return errors.Is(err, fs.ErrNotExist)
+	key, err := s.audioKey(a.Path)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return key != a.Fingerprint
+}
+
+// identify decides which album the audio with this key is; here is the one
+// recorded at its path. The audio comes first: another album known by exactly
+// this key is that album, once it has left its own place. Only audio never seen
+// before may be a new rip of the album here, as long as its songs, or the whole
+// file standing in for them, are still indexed. aside: here must give up its path.
+func (s *cueScan) identify(here store.CueAsset, scope, rel, key string) (a store.CueAsset, aside bool, err error) {
+	if here.ID != "" && here.Fingerprint == key {
+		return here, false, nil
+	}
+	same, err := s.l.st.CueAssetsByAudio(s.ctx, scope, key)
+	if err != nil {
+		return a, false, err
+	}
+	// Copies of one recording differ only in who refers to them. Prefer one whose
+	// songs are still listed, then the oldest.
+	for _, c := range same {
+		if (a.ID == "" || len(s.previous[a.Path]) == 0 && len(s.previous[c.Path]) > 0) && s.vacated(c) {
+			a = c
+		}
+	}
+	if here.ID == "" || len(same) > 0 {
+		return a, here.ID != "", nil
+	}
+	if len(s.previous[rel]) > 0 || lentNumber(here, s.known[rel].ID) {
+		return here, false, nil
+	}
+	return a, true, nil
+}
+
+// lentNumber: a whole file standing in for this album uses the number of a song.
+func lentNumber(a store.CueAsset, id int64) bool {
+	for _, n := range a.TrackIDs {
+		if id > 0 && n == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, names []string, groups map[string]cue.File) (store.CueChange, *mediaflac.Index, error) {
 	var c store.CueChange
 	whole := store.TrackRow{Path: rel, Root: s.root.Name}
 	s.l.scopeLocal(&whole)
-	a, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, rel, "")
+	here, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, rel)
 	if err != nil {
 		return c, nil, err
 	}
+	var a store.CueAsset
+	var aside bool
 	ext := strings.ToLower(path.Ext(rel))
 	var w *media.WAV
 	var flacIdx *mediaflac.Index
@@ -486,16 +577,10 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 			}
 		}
 		// 若文件未变且已有持久化帧索引（含同目录改 CUE 或带 MD5 的整体挪动目录），直接复用。
-		if a.ID == "" && info.HasMD5() && info.TotalSamples > 0 {
-			h := sha256.New()
-			fmt.Fprintf(h, "flac-md5/%d/%d/%d/%d/%x", info.SampleRate, info.Channels, info.BitsPerSample, info.TotalSamples, info.MD5)
-			md5Key := fmt.Sprintf("%x", h.Sum(nil))
-			moved, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, "", md5Key)
-			if err != nil {
+		a = here
+		if md5Key := flacMD5Key(info); md5Key != "" {
+			if a, _, err = s.identify(here, whole.ListRoot, rel, md5Key); err != nil {
 				return c, nil, err
-			}
-			if s.movedAsset(moved) {
-				a = moved
 			}
 		}
 		if a.ID != "" && a.Size == fi.Size() && a.Modified == fi.ModTime().UnixNano() {
@@ -528,41 +613,36 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		return c, nil, badAlbum{errors.New("暂不支持该编码")}
 	}
 
-	// In-place edits and re-rips keep their identity. After a confirmed
-	// deletion the path alone no longer proves this is the same album.
-	if a.ID != "" && a.Fingerprint != key && len(s.previous[rel]) == 0 {
-		// A whole file can also be a newly arrived disc awaiting its sheet.
-		// Only a whole that borrowed a member's ID belongs to this description.
-		wholeID := s.known[rel].ID
-		borrowed := false
-		for _, id := range a.TrackIDs {
-			if id > 0 && id == wholeID {
-				borrowed = true
-				break
+	if a, aside, err = s.identify(here, whole.ListRoot, rel, key); err != nil {
+		return c, nil, err
+	}
+	prior := s.known[rel]
+	c.Replace = map[string][]store.TrackRow{}
+	var stands []string // where lists may still name this album as a whole
+	if aside {
+		// Lists naming the absent album as a whole go with it. A whole file that
+		// arrived before its sheet is the new album's, so only marked entries move.
+		c.Displaced, c.Vacated = &here, whole.ListPath()
+		c.VacateAll = prior.ID == 0 || lentNumber(here, prior.ID)
+		if len(here.TrackIDs) == 0 { // split by 1.32.0
+			here.TrackIDs = map[string]int64{}
+			for _, t := range s.previous[rel] {
+				here.TrackIDs[t.Path] = t.ID
 			}
 		}
-		if !borrowed {
-			displaced := a
-			c.Displaced = &displaced
-			a = store.CueAsset{}
+		if lentNumber(here, prior.ID) {
+			c.Drop = append(c.Drop, prior.ID)
+			prior = store.TrackRow{}
 		}
 	}
 	if a.ID == "" {
-		moved, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, "", key)
-		if err != nil {
-			return c, nil, err
-		}
-		if s.movedAsset(moved) {
-			a = moved
-		}
-		if a.ID == "" {
-			var id [16]byte
-			rand.Read(id[:])
-			a.ID = fmt.Sprintf("%x", id)
-		}
+		var id [16]byte
+		rand.Read(id[:])
+		a.ID = fmt.Sprintf("%x", id)
+	} else if a.Path == "" {
+		stands = append(stands, a.ParkedPath())
 	}
 	old := s.previous[a.Path]
-	prior := s.known[rel]
 	// 先复制再删原件时，两处整轨都可能在库里。原编号在旧目录那一份上。
 	if original := s.known[a.Path]; a.Path != rel && original.ID != 0 {
 		if prior.ID != 0 {
@@ -582,7 +662,6 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	if whole.ListRel != "" {
 		parent = s.root.Name
 	}
-	c.Replace = map[string][]store.TrackRow{}
 	var members []store.TrackRow
 	used := map[string]bool{}
 	matched := cueMatches(a, starts)
@@ -666,7 +745,10 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	if a.Path != "" && a.Path != rel {
 		previousWhole := store.TrackRow{Path: a.Path}
 		s.l.scopeLocal(&previousWhole)
-		c.Replace[previousWhole.ListPath()] = members
+		stands = append(stands, previousWhole.ListPath())
+	}
+	for _, p := range stands {
+		c.Replace[p] = members
 	}
 	for _, t := range old {
 		if !used[t.Path] {
@@ -681,6 +763,9 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 				}
 			}
 		}
+	}
+	if a.Path != rel {
+		c.MovedFrom = a.Path
 	}
 	a.Path, a.Scope, a.Size, a.Modified, a.Fingerprint = rel, whole.ListRoot, fi.Size(), fi.ModTime().UnixNano(), key
 	a.Starts = starts
@@ -784,24 +869,41 @@ func (s *cueScan) finish() error {
 			continue
 		}
 		rows := s.previous[t.Path]
-		slices.SortFunc(rows, func(a, b store.TrackRow) int { return cmp.Compare(a.Cue.Local.Start, b.Cue.Local.Start) })
 		s.l.scopeLocal(&t)
-		a, err := s.l.st.CueAsset(s.ctx, t.ListRoot, t.Path, "")
+		a, err := s.l.st.CueAsset(s.ctx, t.ListRoot, t.Path)
 		if err != nil {
 			return err
 		}
-		c := store.CueChange{Asset: &a, Collapse: true, From: rows[0].Path, To: t.Path, Replace: map[string][]store.TrackRow{}}
+		same := len(rows) > 0
+		if same && a.ID != "" {
+			key, err := s.audioKey(t.Path)
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			if err != nil {
+				s.markUnreadable(path.Dir(t.Path), t.Path)
+				continue
+			}
+			same = key == a.Fingerprint
+		}
+		c := store.CueChange{Asset: &a, Collapse: true, Rows: []store.TrackRow{t}, Replace: map[string][]store.TrackRow{}}
+		slices.SortFunc(rows, func(a, b store.TrackRow) int { return cmp.Compare(a.Cue.Local.Start, b.Cue.Local.Start) })
 		// 1.32.0 已经拆好的专辑描述里还没有编号，退回整轨时从现有记录补齐。
 		a.TrackIDs = make(map[string]int64, len(rows))
 		for i, r := range rows {
 			a.TrackIDs[r.Path] = r.ID
-			if i > 0 {
+			if !same {
+				continue // another recording took this place, and holds none of these songs
+			}
+			if i == 0 {
+				c.From, c.To = r.Path, t.Path
+			} else {
 				c.Drop = append(c.Drop, r.ID)
 			}
 			t.Favorite = t.Favorite || r.Favorite
 			c.Replace[r.ListPath()] = []store.TrackRow{t}
 		}
-		c.Rows = []store.TrackRow{t}
+		c.Rows[0] = t
 		if err := s.l.st.PublishCue(s.ctx, s.scan, c); err != nil {
 			return err
 		}
