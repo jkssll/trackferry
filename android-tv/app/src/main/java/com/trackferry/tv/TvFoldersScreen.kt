@@ -721,11 +721,7 @@ internal fun TvFoldersScreen(
                             modifier = Modifier.padding(start = 6.dp, top = if (childRows.isNotEmpty()) 12.dp else 2.dp, bottom = 6.dp),
                         )
                     }
-                    keyedItemsIndexed(
-                        d.tracks,
-                        key = { _, t -> "tv_tr_${t.id}" },
-                        contentType = { _, _ -> "folder_track" },
-                    ) { idx, track ->
+                    keyedItemsIndexed(d.tracks, "folder_track", NasTrack::identity) { idx, track ->
                         if (idx == 0) {
                             DisposableEffect(folder.id, track.id) {
                                 firstTrackReady = true

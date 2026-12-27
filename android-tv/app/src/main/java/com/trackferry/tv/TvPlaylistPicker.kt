@@ -193,7 +193,7 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
                             TvButton("取消") { open = false }
                         }
                         LazyColumn(Modifier.weight(1f)) {
-                            keyedItems(rows, key = { it.id }) { track ->
+                            keyedItemsIndexed(rows, "pick_track", NasTrack::identity) { _, track ->
                                 val checked = track.id in selected
                                 FerryTile(Modifier.fillMaxWidth(), selected = checked, onClick = {
                                     note = ""

@@ -1731,11 +1731,7 @@ private fun TrackBrowser(
         TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
             LazyColumn(state = list, modifier = Modifier.focusRequester(LocalDock.current.list).focusRestorer(), contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 val listTracks = tracks.orEmpty()
-                keyedItemsIndexed(
-                    listTracks,
-                    key = { i, track -> "${track.id}/${track.online}/$i" },
-                    contentType = { _, _ -> "track_row" },
-                ) { i, track ->
+                keyedItemsIndexed(listTracks, "track_row", NasTrack::identity) { i, track ->
                     val canGet = track.id <= 0 && acquire?.let { it.on && it.ready } == true
                     val task = if (track.id <= 0) taskOf(track) else null
                     val missKey = track.online.ifBlank { "${track.title}\u0000${track.artist}" }

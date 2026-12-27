@@ -1,11 +1,38 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composable
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LazyKeysTest {
+    @Test fun longSongListReadsOnlyRequestedKeysAndAllowsRepeats() {
+        val reads = mutableListOf<Int>()
+        val songs = object : AbstractList<String>() {
+            override val size = 5000
+            override fun get(index: Int): String {
+                reads.add(index)
+                return "暮色回声"
+            }
+        }
+        lateinit var rowKey: (Int) -> Any
+        val scope = object : LazyListScope {
+            override fun items(count: Int, key: ((Int) -> Any)?, contentType: (Int) -> Any?,
+                               itemContent: @Composable LazyItemScope.(Int) -> Unit) {
+                rowKey = checkNotNull(key)
+            }
+        }
+        scope.keyedItemsIndexed(songs, "song", { it }) { _, _ -> }
+        assertTrue(reads.isEmpty())
+        val last = rowKey(4999)
+        assertTrue(last != rowKey(0))
+        assertEquals(last, rowKey(4999))
+        assertEquals(listOf(4999, 0, 4999), reads)
+    }
+
     @Test fun duplicatesGetSuffixAndFirstKeepsOriginal() {
         val keys = distinctKeys(listOf("晴天", "晴天", "七里香", "晴天")) { _, it -> it }
         assertEquals(listOf<Any>("晴天", "晴天#1", "七里香", "晴天#2"), keys)

@@ -272,7 +272,7 @@ internal fun CarGroup(nas: NasConnection, player: Player, page: CarPage, gutter:
         if (!short && tracks.isNotEmpty()) Row(Modifier.fillMaxWidth().focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp)) { tools() }
         TvAnchorScrolling(keepInViewOnly = true, paddingPx = pad, dock = dock) {
             LazyColumn(Modifier.fillMaxSize().focusRequester(dock.list).focusRestorer(), contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp)) {
-                keyedItemsIndexed(tracks, key = { _, it -> it.id }, contentType = { _, _ -> "song" }) { i, song ->
+                keyedItemsIndexed(tracks, "song", NasTrack::identity) { i, song ->
                     CarSongRow(nas, song, i, song.identity == current, heard.playing, page == CarPage.All && song.id in auto,
                         if (i == 0) Modifier.focusRequester(first) else Modifier) { play(tracks, i, queue, 0) }
                 }
