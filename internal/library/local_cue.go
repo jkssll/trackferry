@@ -717,7 +717,11 @@ func (s *cueScan) finish() error {
 		rows := s.previous[t.Path]
 		slices.SortFunc(rows, func(a, b store.TrackRow) int { return cmp.Compare(a.Cue.Local.Start, b.Cue.Local.Start) })
 		s.l.scopeLocal(&t)
-		c := store.CueChange{From: rows[0].Path, To: t.Path, Replace: map[string][]store.TrackRow{}}
+		a, err := s.l.st.CueAsset(s.ctx, t.ListRoot, t.Path, "")
+		if err != nil {
+			return err
+		}
+		c := store.CueChange{Asset: &a, Collapse: true, From: rows[0].Path, To: t.Path, Replace: map[string][]store.TrackRow{}}
 		for i, r := range rows {
 			if i > 0 {
 				c.Drop = append(c.Drop, r.ID)

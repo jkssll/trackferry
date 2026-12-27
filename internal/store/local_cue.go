@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -15,6 +17,7 @@ type CueAsset struct {
 	Size, Modified               int64
 	Members                      []string
 	Starts                       []int64
+	Selections                   map[int64][]ListItem `json:",omitempty"`
 }
 
 func (s *Store) CueAsset(ctx context.Context, scope, path, fingerprint string) (a CueAsset, err error) {
@@ -49,6 +52,7 @@ func (s *Store) CueFrames(ctx context.Context, id string) ([]byte, int64, int64,
 // Rename the whole track to the first virtual song, retaining numeric references.
 type CueChange struct {
 	Asset    *CueAsset
+	Collapse bool
 	Frames   []byte
 	From, To string
 	Rows     []TrackRow
@@ -62,15 +66,6 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 		return err
 	}
 	defer tx.Rollback()
-	if a := c.Asset; a != nil {
-		raw, err := json.Marshal(a)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO cue_assets(id,scope,path,fingerprint,description,frames) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,fingerprint=excluded.fingerprint,description=excluded.description,frames=COALESCE(excluded.frames,cue_assets.frames)", a.ID, a.Scope, a.Path, a.Fingerprint, raw, c.Frames); err != nil {
-			return err
-		}
-	}
 	if c.From != "" {
 		if _, err = tx.ExecContext(ctx, "UPDATE tracks SET path=? WHERE path=? AND guid=''", c.To, c.From); err != nil {
 			return err
@@ -87,15 +82,72 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 			return err
 		}
 	}
-	if err = rewriteCueLists(ctx, tx, c.Replace); err != nil {
+	if err = rewriteCueLists(ctx, tx, c); err != nil {
 		return err
+	}
+	if a := c.Asset; a != nil {
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO cue_assets(id,scope,path,fingerprint,description,frames) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,fingerprint=excluded.fingerprint,description=excluded.description,frames=COALESCE(excluded.frames,cue_assets.frames)", a.ID, a.Scope, a.Path, a.Fingerprint, raw, c.Frames); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
+// 本地条目不带在线歌曲数据。只在合并出来的整轨上留标记，用户删除后
+// 重新加入的是一张新整轨，即使两次操作发生在同一毫秒也能区分。
+const cuePlaceholder = `{"cue":true}`
+
+func cueListItem(t TrackRow, added int64) ListItem {
+	return ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: added}
+}
+
+func restoreCueSelection(items, saved []ListItem, replace map[string][]TrackRow) []ListItem {
+	for i, it := range items {
+		if it.Song != cuePlaceholder {
+			continue
+		}
+		tracks := replace[strings.TrimPrefix(it.Ref, "lib:")]
+		if len(tracks) == 0 {
+			continue
+		}
+		current := make(map[string]TrackRow, len(tracks))
+		for _, t := range tracks {
+			current["lib:"+t.ListPath()] = t
+		}
+		// 没动过时还原穿插在其他歌之间的位置。整轨被挪过就跟着它走。
+		items = slices.Delete(items, i, i+1)
+		for j, pick := range saved {
+			pos := pick.Pos
+			if i != saved[0].Pos {
+				pos = i + j
+			}
+			if t, ok := current[pick.Ref]; ok {
+				pick = cueListItem(t, pick.AddedMS)
+			}
+			items = slices.Insert(items, min(pos, len(items)), pick)
+		}
+		break
+	}
+	return items
+}
+
 // A migration may exceed the normal add limit. Keep the entire tail editable,
 // with subsequent additions still checked by AddListItemsCounted.
-func rewriteCueLists(ctx context.Context, tx *sql.Tx, replace map[string][]TrackRow) error {
+func rewriteCueLists(ctx context.Context, tx *sql.Tx, c CueChange) error {
+	replace := c.Replace
+	var selections map[int64][]ListItem
+	if c.Asset != nil {
+		selections = c.Asset.Selections
+		c.Asset.Selections = nil
+		if c.Collapse {
+			selections = map[int64][]ListItem{}
+			c.Asset.Selections = selections
+		}
+	}
 	kinds := map[int64]string{}
 	for p, tracks := range replace {
 		rows, err := tx.QueryContext(ctx, "SELECT i.list_id, l.kind FROM list_items i JOIN lists l ON l.id = i.list_id WHERE i.ref=? AND l.kind IN ('favorites','playlist')", "lib:"+p)
@@ -115,14 +167,21 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, replace map[string][]Track
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// 退回整轨期间保留单曲进度。用户若继续听，新的进度会照常覆盖它。
+		if c.Collapse {
+			continue
+		}
 		if _, err = tx.ExecContext(ctx, "UPDATE playlist_progress SET track_path=?, position_ms=0 WHERE track_path=?", tracks[0].ListPath(), p); err != nil {
 			return err
 		}
 	}
 	for id, kind := range kinds {
-		rows, err := tx.QueryContext(ctx, "SELECT ref,title,artist,album,duration_ms,song,added_ms FROM list_items WHERE list_id=? ORDER BY pos", id)
+		items, err := listItems(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if saved := selections[id]; len(saved) > 0 {
+			items = restoreCueSelection(items, saved, replace)
 		}
 		var out []ListItem
 		seen := map[string]bool{}
@@ -133,32 +192,27 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, replace map[string][]Track
 			seen[item.Ref] = true
 			out = append(out, item)
 		}
-		for rows.Next() {
-			var it ListItem
-			if err = rows.Scan(&it.Ref, &it.Title, &it.Artist, &it.Album, &it.DurationMS, &it.Song, &it.AddedMS); err != nil {
-				rows.Close()
-				return err
-			}
-			if len(it.Ref) > 4 && it.Ref[:4] == "lib:" && replace[it.Ref[4:]] != nil {
-				tracks := replace[it.Ref[4:]]
-				if kind == "favorites" {
-					// 收藏按“新的在前”倒序展示和播放，展开整轨时倒序落库使第 1 首排在前。
-					for j := len(tracks) - 1; j >= 0; j-- {
-						t := tracks[j]
-						add(ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: it.AddedMS})
-					}
-				} else {
-					for _, t := range tracks {
-						add(ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: it.AddedMS})
-					}
-				}
-			} else {
+		for _, it := range items {
+			p, lib := strings.CutPrefix(it.Ref, "lib:")
+			tracks := replace[p]
+			if !lib || len(tracks) == 0 {
 				add(it)
+				continue
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+			if c.Collapse {
+				selections[id] = append(selections[id], it)
+				whole := cueListItem(tracks[0], it.AddedMS)
+				whole.Song = cuePlaceholder
+				add(whole)
+				continue
+			}
+			// 收藏按“新的在前”倒序展示和播放，展开整轨时倒序落库使第 1 首排在前。
+			for i := range tracks {
+				if kind == ListFavorites {
+					i = len(tracks) - 1 - i
+				}
+				add(cueListItem(tracks[i], it.AddedMS))
+			}
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM list_items WHERE list_id=?", id); err != nil {
 			return err

@@ -212,7 +212,13 @@ func gone(res sql.Result, err error) error {
 
 // ListItems are the songs of a list in order.
 func (s *Store) ListItems(ctx context.Context, id int64) ([]ListItem, error) {
-	rows, err := s.rd.QueryContext(ctx, `SELECT pos, ref, title, artist, album, duration_ms, song, added_ms FROM list_items WHERE list_id = ? ORDER BY pos`, id)
+	return listItems(ctx, s.rd, id)
+}
+
+func listItems(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]ListItem, error) {
+	rows, err := db.QueryContext(ctx, `SELECT pos, ref, title, artist, album, duration_ms, song, added_ms FROM list_items WHERE list_id = ? ORDER BY pos`, id)
 	if err != nil {
 		return nil, err
 	}
