@@ -145,7 +145,7 @@ func originalSong(t store.TrackRow, m audio.Meta, neighbours []*store.TrackRow) 
 func cueTracks(group []*Row) []store.FeiniuCueTrack {
 	var out []store.FeiniuCueTrack
 	for _, r := range group {
-		t := store.FeiniuCueTrack{GUID: r.GUID, DurationMS: r.Track.DurationMS, TrackNo: r.Track.TrackNo, DiscNo: r.Track.DiscNo}
+		t := store.FeiniuCueTrack{GUID: r.GUID, DurationMS: r.Track.DurationMS, TrackNo: r.Track.TrackNo, DiscNo: r.Track.DiscNo, Favorite: r.Track.Favorite}
 		if r.Track.Tagged {
 			t.Title = r.Track.Title // otherwise the name of the file, which says nothing of the cut
 		}
@@ -396,8 +396,12 @@ func (g *cueGroup) references(change *store.FeiniuCueChanges, songs []*store.Tra
 		if j < 0 {
 			track.MissingID = cmp.Or(prior.id, known[from].ID)
 		}
-		if i < len(old.Tracks) && old.Tracks[i] == *track && old.Key == file.Key {
-			continue
+		if i < len(old.Tracks) && old.Key == file.Key {
+			prev, cur := old.Tracks[i], *track
+			prev.Favorite, cur.Favorite = false, false
+			if prev == cur {
+				continue
+			}
 		}
 		if from != old.SongPath {
 			change.Refs[from] = store.FeiniuCueRef{ID: known[from].ID, Target: target}
@@ -417,13 +421,14 @@ func (g *cueGroup) references(change *store.FeiniuCueChanges, songs []*store.Tra
 
 type feiniuCues struct {
 	scope   string
-	singles map[string]string // stream GUID -> verified file key
-	refs    map[string]string // cut -> song or missing entry
+	singles map[string]string   // stream GUID -> verified file key
+	refs    map[string]string   // cut -> song or missing entry
+	favCuts map[string][]string // song path -> favourited leftover cut GUIDs
 }
 
-func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (singles, refs map[string]string) {
+func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (singles, refs map[string]string, favCuts map[string][]string) {
 	if len(files) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	singles, refs = map[string]string{}, map[string]string{}
 	for i := range rows {
@@ -444,10 +449,20 @@ func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) 
 		singles[file.Single] = file.Key
 		refs[t.Path] = t.Path
 		for _, cut := range file.Tracks {
-			refs[RemotePrefix+cut.GUID] = cut.Target
+			cutPath := RemotePrefix + cut.GUID
+			refs[cutPath] = cut.Target
+			if cut.Favorite && cut.Target != "" && cutPath != cut.Target &&
+				!strings.HasPrefix(cut.Target, missingCutPrefix) && !strings.HasPrefix(cut.Target, store.FeiniuFilePrefix) {
+				if favCuts == nil {
+					favCuts = map[string][]string{}
+				}
+				if !slices.Contains(favCuts[cut.Target], cut.GUID) {
+					favCuts[cut.Target] = append(favCuts[cut.Target], cut.GUID)
+				}
+			}
 		}
 	}
-	return singles, refs
+	return singles, refs, favCuts
 }
 
 func (l *Library) IsFeiniuSingle(guid, key string) bool {
@@ -472,6 +487,22 @@ func (l *Library) HasFeiniuCuts(p string) bool {
 	return false
 }
 
+// FeiniuFavoriteCuts returns leftover cut GUIDs recorded as favourited for p
+// during the last Feiniu sync.
+func (l *Library) FeiniuFavoriteCuts(p string) []string {
+	return slices.Clone(l.index().feiniu.favCuts[p])
+}
+
+// ClearFeiniuCutFavorite clears persisted favourite flags on leftover cuts
+// pointing to p after explicit removal in Feiniu.
+func (l *Library) ClearFeiniuCutFavorite(ctx context.Context, p string) error {
+	x := l.index()
+	if x.feiniu.scope == "" || len(x.feiniu.favCuts[p]) == 0 {
+		return nil
+	}
+	return l.st.ClearFeiniuCutFavorite(ctx, x.feiniu.scope, p)
+}
+
 // FeiniuListRef resolves a cut the same way in local and server lists.
 func (l *Library) FeiniuListRef(p string) (string, bool) {
 	if !strings.HasPrefix(p, RemotePrefix) {
@@ -483,5 +514,5 @@ func (l *Library) FeiniuListRef(p string) (string, bool) {
 	if target, ok := l.index().feiniu.refs[p]; ok {
 		return target, true
 	}
-	return p, strings.HasPrefix(p, store.FeiniuFilePrefix)
+	return p, false
 }

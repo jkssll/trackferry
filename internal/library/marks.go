@@ -159,11 +159,11 @@ func (x *index) originalMark(i int, remoteOnly bool) bool {
 	if original, ok := x.stored[i]; ok {
 		row = original
 	}
-	if row.Favorite && (!remoteOnly || row.GUID != "") {
+	if (row.Favorite || len(x.feiniu.favCuts[row.Path]) > 0) && (!remoteOnly || row.GUID != "") {
 		return true
 	}
 	for _, twin := range x.twins[row.ID] {
-		if twin.Favorite && (!remoteOnly || twin.GUID != "") {
+		if (twin.Favorite || len(x.feiniu.favCuts[twin.Path]) > 0) && (!remoteOnly || twin.GUID != "") {
 			return true
 		}
 	}

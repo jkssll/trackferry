@@ -240,9 +240,8 @@ func (s *Service) FavoriteLocations(ctx context.Context, sg Song) []PlaylistSour
 	for _, r := range s.Lib.On(ctx) {
 		if t, ok := s.copyOn(r, trackID); ok {
 			on, _ := s.St.TrackFavorite(ctx, t.ID)
-			if !on && r.Kind() == library.KindFeiniu && s.Lib.HasFeiniuCuts(t.Path) {
-				ids, err := s.feiniuFavorites(ctx, r, t.Path)
-				on = err == nil && len(ids) > 0
+			if !on && r.Kind() == library.KindFeiniu {
+				on = len(s.Lib.FeiniuFavoriteCuts(t.Path)) > 0
 			}
 			if on {
 				out = append(out, PlaylistSource{ID: r.Kind(), Name: r.Name()})
@@ -341,7 +340,7 @@ func (s *Service) SetFavorite(ctx context.Context, sg Song, on bool) (bool, erro
 }
 
 // Feiniu may hold the real song, its old cut, or both. Use the actual
-// entries for the location picker and explicit removal only.
+// entries for explicit removal only.
 func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, path string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -351,7 +350,7 @@ func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, path st
 	}
 	var ids []string
 	for _, song := range fav {
-		if p, _ := s.Lib.FeiniuListRef(r.Prefix() + song.GUID); p == path {
+		if p, _ := s.Lib.FeiniuListRef(r.Prefix() + song.GUID); p == path && !slices.Contains(ids, song.GUID) {
 			ids = append(ids, song.GUID)
 		}
 	}
@@ -416,10 +415,24 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 				out[i+1] = outcome(r.Kind(), r.Name(), false, err)
 				return
 			}
+			var cutGUIDs []string
+			if r.Kind() == library.KindFeiniu {
+				cutGUIDs = s.Lib.FeiniuFavoriteCuts(t.Path)
+			}
 			ids := []string{t.GUID}
 			if !on && r.Kind() == library.KindFeiniu && s.Lib.HasFeiniuCuts(t.Path) {
 				ids, err = s.feiniuFavorites(c, r, t.Path)
-				was = was || len(ids) > 0
+				if err == nil {
+					if was && !slices.Contains(ids, t.GUID) {
+						ids = append(ids, t.GUID)
+					}
+					for _, guid := range cutGUIDs {
+						if !slices.Contains(ids, guid) {
+							ids = append(ids, guid)
+						}
+					}
+				}
+				was = was || len(cutGUIDs) > 0 || len(ids) > 0
 			}
 			for _, guid := range ids {
 				// A second client may already have made the change. If the provider
@@ -436,6 +449,9 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 			}
 			if err == nil {
 				err = s.St.SetFavorite(context.WithoutCancel(c), t.ID, on)
+				if err == nil && !on && len(cutGUIDs) > 0 {
+					err = s.Lib.ClearFeiniuCutFavorite(context.WithoutCancel(c), t.Path)
+				}
 				needReload[i] = err == nil && was != on
 			}
 			out[i+1] = outcome(r.Kind(), r.Name(), was != on, err)

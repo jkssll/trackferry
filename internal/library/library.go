@@ -460,12 +460,13 @@ func (l *Library) prepareIndex(ctx context.Context, rows []store.TrackRow, versi
 		return nil, err
 	}
 	var singles, refs map[string]string
+	var favCuts map[string][]string
 	if _, on := rank[KindFeiniu]; on && cueScope != "" {
 		files, err := l.st.FeiniuCueFiles(ctx, cueScope)
 		if err != nil {
 			return nil, err
 		}
-		singles, refs = feiniuSingles(rows, files)
+		singles, refs, favCuts = feiniuSingles(rows, files)
 	}
 	rows, twins := l.twin(rows, rank)
 	sources := make([]FolderSourceInfo, 0, len(src.Order))
@@ -477,7 +478,14 @@ func (l *Library) prepareIndex(ctx context.Context, rows []store.TrackRow, versi
 		sources = append(sources, FolderSourceInfo{Kind: k, Name: name})
 	}
 	idx := newIndex(rows).join(twins)
-	idx.feiniu = feiniuCues{cueScope, singles, refs}
+	idx.feiniu = feiniuCues{cueScope, singles, refs, favCuts}
+	if len(favCuts) > 0 {
+		for i := range idx.rows {
+			if idx.originalMark(i, true) {
+				idx.markRow(i, true)
+			}
+		}
+	}
 	idx.version = version
 	idx.listRoot, idx.extraScopes = scope, extras
 	idx.folderPaths = paths

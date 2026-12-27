@@ -21,6 +21,7 @@ import (
 	"trackferry/internal/audio"
 	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
+	"trackferry/internal/lists"
 	"trackferry/internal/media/flac"
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
@@ -611,5 +612,78 @@ func TestFeiniuRecoveredPlayback(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Format != tc.Format || v.OriginalOnly == tc.FFmpeg {
 			t.Error(tc, w.Body.String(), err)
 		}
+	}
+}
+
+type favCountFeiniu struct {
+	library.FeiniuAPI
+	favReads int
+}
+
+func (favCountFeiniu) Ready() bool  { return true }
+func (favCountFeiniu) Linked() bool { return true }
+func (f *favCountFeiniu) Favorites(context.Context) ([]feiniu.Song, error) {
+	f.favReads++
+	return nil, nil
+}
+
+func TestFeiniuFavoriteEndpointConsistency(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := setupClientTestServer(t)
+	srv := &favCountFeiniu{}
+	s.Library.Servers = []library.Server{library.Feiniu{FeiniuAPI: srv}}
+	s.Library.CueCache = recoveredCache{}
+	if err := s.Store.SetSetting(ctx, library.SettingOrder, library.KindFeiniu); err != nil {
+		t.Fatal(err)
+	}
+	rows := []store.TrackRow{
+		{Path: "fn:file:autumn", StreamGUID: "g1", Title: "秋水", Format: "flac", FilePath: "霜桥/秋水.flac", DurationMS: 210000},
+		{Path: "fn:g41", GUID: "g41", Title: "白露", Format: "flac", FilePath: "霜桥/白露.flac", DurationMS: 200000},
+		{Path: "fn:g42", GUID: "g42", Title: "清风", Format: "flac", FilePath: "霜桥/清风.flac", DurationMS: 220000},
+	}
+	file := store.FeiniuCueFile{
+		Key:      "header",
+		Single:   "g1",
+		SongPath: rows[0].Path,
+		Meta:     audio.Meta{Duration: 210 * time.Second},
+		Tracks: []store.FeiniuCueTrack{
+			{GUID: "g1", Target: "fn:g41", Title: "白露", DurationMS: 200000, Favorite: true},
+			{GUID: "g2", Target: "fn:g42", Title: "清风", DurationMS: 220000},
+		},
+	}
+	if err := s.Store.SaveFeiniuCues(ctx, 1, "fixture", store.FeiniuCueChanges{
+		Files: map[string]store.FeiniuCueFile{rows[0].FilePath: file},
+	}, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Library.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(path string, wantOn bool, wantLocs int) {
+		t.Helper()
+		tr, ok := s.Library.ByPath(path)
+		if !ok {
+			t.Fatalf("missing %s", path)
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/library/tracks/"+strconv.FormatInt(tr.ID, 10)+"/favorite", nil)
+		r.SetPathValue("id", strconv.FormatInt(tr.ID, 10))
+		s.isFavorite(w, r)
+		var resp struct {
+			Favorite  bool                   `json:"favorite"`
+			Locations []lists.PlaylistSource `json:"locations"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+			t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+		}
+		if resp.Favorite != wantOn || len(resp.Locations) != wantLocs {
+			t.Fatalf("%s: got favorite=%v locations=%+v, want on=%v locs=%d", path, resp.Favorite, resp.Locations, wantOn, wantLocs)
+		}
+	}
+	check("fn:g41", true, 1)
+	check("fn:g42", false, 0)
+	if srv.favReads != 0 {
+		t.Fatalf("expected zero remote Favorites calls, got %d", srv.favReads)
 	}
 }

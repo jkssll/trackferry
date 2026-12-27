@@ -279,3 +279,34 @@ func TestFeiniuUpgradeWithRenumberedCuts(t *testing.T) {
 	first.check(t, f, 0, "fn:g41")
 	second.check(t, f, 1, "")
 }
+
+func TestFeiniuCutFavoriteSyncsToTargetTrack(t *testing.T) {
+	songs, _ := autumnSongs()
+	songs[0].Favorite = true
+	f := newRecoveryNAS(t, flacHead("秋水", 210000))
+	f.sync(t, songs)
+
+	real, ok := f.ByPath("fn:g41")
+	if !ok || !real.Favorite {
+		t.Fatalf("expected target track marked favorite from leftover cut: %+v ok=%v", real, ok)
+	}
+	if cuts := f.FeiniuFavoriteCuts(real.Path); len(cuts) != 1 || cuts[0] != "g1" {
+		t.Fatalf("expected favorite cut g1, got %v", cuts)
+	}
+	if on, err := f.st.TrackFavorite(t.Context(), real.ID); err != nil || on {
+		t.Fatalf("target track DB favorite should stay false, got on=%v err=%v", on, err)
+	}
+	// Repeat scan without changes writes nothing.
+	f.sync(t, songs)
+	if st := f.Status().Last; st.Added != 0 || st.Removed != 0 {
+		t.Fatalf("unchanged sync rewrote tracks: %+v", st)
+	}
+
+	// Clearing the cut favourite in Feiniu clears the target heart on next sync.
+	songs[0].Favorite = false
+	f.sync(t, songs)
+	real, ok = f.ByPath("fn:g41")
+	if !ok || real.Favorite || len(f.FeiniuFavoriteCuts(real.Path)) != 0 {
+		t.Fatalf("expected target heart cleared after cut unfavorited: %+v cuts=%v", real, f.FeiniuFavoriteCuts(real.Path))
+	}
+}

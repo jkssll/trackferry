@@ -32,6 +32,7 @@ type FeiniuCueTrack struct {
 	DiscNo      int    `json:",omitempty"`
 	Target      string `json:",omitempty"`
 	MissingID   int64  `json:",omitempty"`
+	Favorite    bool   `json:",omitempty"`
 }
 
 func (s *Store) FeiniuCueFiles(ctx context.Context, scope string) (map[string]FeiniuCueFile, error) {
@@ -192,6 +193,70 @@ func (s *Store) SaveFeiniuCues(ctx context.Context, scanID int64, scope string, 
 		}
 		id := fmt.Sprintf("fn:%x", sha256.Sum256([]byte(scope+"\x00"+path)))
 		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO cue_assets(id,scope,path,fingerprint,description) VALUES(?,?,?,?,?)", id, "fn:"+scope, path, f.Key, data); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ClearFeiniuCutFavorite clears recorded favourite flags on leftover cuts
+// targeting a song after explicit removal in Feiniu.
+func (s *Store) ClearFeiniuCutFavorite(ctx context.Context, scope, target string) error {
+	if scope == "" || target == "" {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "SELECT id, description FROM cue_assets WHERE scope=?", "fn:"+scope)
+	if err != nil {
+		return err
+	}
+	type update struct {
+		id   string
+		data []byte
+	}
+	var updates []update
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var file FeiniuCueFile
+		if err := json.Unmarshal(raw, &file); err != nil {
+			rows.Close()
+			return err
+		}
+		changed := false
+		for i := range file.Tracks {
+			if file.Tracks[i].Target == target && file.Tracks[i].Favorite {
+				file.Tracks[i].Favorite = false
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		data, err := json.Marshal(file)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		updates = append(updates, update{id: id, data: data})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	for _, u := range updates {
+		if _, err := tx.ExecContext(ctx, "UPDATE cue_assets SET description=? WHERE id=?", u.data, u.id); err != nil {
 			return err
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"trackferry/internal/audio"
@@ -351,9 +352,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			var ioErr readAlbumErr
 			if errors.As(err, &ioErr) {
 				s.markUnreadable(relDir, rel)
-				if len(s.previous[rel]) > 0 {
-					s.skipFile(rel)
-				}
+				s.skipFile(rel)
 				continue
 			}
 			return err
@@ -487,16 +486,22 @@ func flacMD5Key(info mediaflac.StreamInfo) string {
 }
 
 // vacated: this album's audio is no longer at its recorded place. A permission or
-// mount error proves nothing, and a copy still in place is in use.
-func (s *cueScan) vacated(a store.CueAsset) bool {
+// mount error proves nothing, so it defers this album instead of minting a duplicate.
+func (s *cueScan) vacated(a store.CueAsset) (bool, error) {
 	if a.Path == "" {
-		return true
+		return true, nil
 	}
 	key, err := s.audioKey(a.Path)
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return true, nil
+		}
+		return false, readAlbumErr{err}
 	}
-	return key != a.Fingerprint
+	return key != a.Fingerprint, nil
 }
 
 func (s *cueScan) priorCuts(a store.CueAsset) []store.TrackRow {
@@ -519,10 +524,38 @@ func (s *cueScan) identify(here store.CueAsset, scope, rel, key string) (a store
 	if err != nil {
 		return a, false, err
 	}
-	// Copies of one recording differ only in who refers to them. Prefer one whose
-	// songs are still listed, then the oldest.
+	// Copies of one recording differ only in who refers to them. Prefer an album
+	// whose cuts are still listed, then the most recently parked one (falling back
+	// to the oldest when parked in the same scan), then the oldest former copy.
+	rank := func(c store.CueAsset) int {
+		switch {
+		case len(s.priorCuts(c)) > 0:
+			return 2
+		case c.Path == "":
+			return 1
+		default:
+			return 0
+		}
+	}
+	better := func(cand, cur store.CueAsset) bool {
+		if cur.ID == "" {
+			return true
+		}
+		rc, ra := rank(cand), rank(cur)
+		if rc != ra {
+			return rc > ra
+		}
+		return rc == 1 && cand.ParkedScan > cur.ParkedScan
+	}
 	for _, c := range same {
-		if (a.ID == "" || len(s.priorCuts(a)) == 0 && len(s.priorCuts(c)) > 0) && s.vacated(c) {
+		if !better(c, a) {
+			continue
+		}
+		vacated, err := s.vacated(c)
+		if err != nil {
+			return a, false, err
+		}
+		if vacated {
 			a = c
 		}
 	}
@@ -785,7 +818,7 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	if a.Path != rel {
 		c.MovedFrom = a.Path
 	}
-	a.Path, a.Scope, a.Size, a.Modified, a.Fingerprint = rel, whole.ListRoot, fi.Size(), fi.ModTime().UnixNano(), key
+	a.Path, a.Scope, a.Size, a.Modified, a.Fingerprint, a.ParkedScan = rel, whole.ListRoot, fi.Size(), fi.ModTime().UnixNano(), key, 0
 	a.Starts = starts
 	a.Members = nil
 	for _, t := range members {
@@ -907,23 +940,38 @@ func (s *cueScan) finish() error {
 		c := store.CueChange{Asset: &a, Collapse: true, Rows: []store.TrackRow{t}, Replace: map[string][]store.TrackRow{}}
 		slices.SortFunc(rows, func(a, b store.TrackRow) int { return cmp.Compare(a.Cue.Local.Start, b.Cue.Local.Start) })
 		// 1.32.0 已经拆好的专辑描述里还没有编号，退回整轨时从现有记录补齐。
-		a.TrackIDs = make(map[string]int64, len(rows))
-		for i, r := range rows {
-			a.TrackIDs[r.Path] = r.ID
-			if !same {
-				continue // another recording took this place, and holds none of these songs
+		if !same {
+			if len(a.TrackIDs) == 0 {
+				a.TrackIDs = make(map[string]int64, len(rows))
 			}
-			if i == 0 {
-				c.From, c.To = r.Path, t.Path
-			} else {
+			for _, r := range rows {
+				a.TrackIDs[r.Path] = r.ID
 				c.Drop = append(c.Drop, r.ID)
 			}
-			t.Favorite = t.Favorite || r.Favorite
-			c.Replace[r.ListPath()] = []store.TrackRow{t}
+			c.Collapse = false
+			if a.ID != "" {
+				c.Asset, c.Displaced, c.Vacated, c.VacateAll = nil, &a, t.ListPath(), true
+			}
+		} else {
+			a.TrackIDs = make(map[string]int64, len(rows))
+			for i, r := range rows {
+				a.TrackIDs[r.Path] = r.ID
+				if i == 0 {
+					c.From, c.To = r.Path, t.Path
+				} else {
+					c.Drop = append(c.Drop, r.ID)
+				}
+				t.Favorite = t.Favorite || r.Favorite
+				c.Replace[r.ListPath()] = []store.TrackRow{t}
+			}
 		}
 		c.Rows[0] = t
 		if err := s.l.st.PublishCue(s.ctx, s.scan, c); err != nil {
 			return err
+		}
+		if old := c.Displaced; old != nil && len(rows) > 0 {
+			s.previous[old.ParkedPath()] = rows
+			delete(s.previous, t.Path)
 		}
 	}
 	return nil
