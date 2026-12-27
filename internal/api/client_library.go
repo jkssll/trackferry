@@ -346,13 +346,16 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 	deletedTrackIDs := []int64{}
 	seen := make(map[int64]bool, len(trackAction))
 	for id, act := range trackAction {
-		if act == store.ChangeDelete {
+		t, ok := view.Track(id)
+		// 分轨可能在后续页恢复原编号。客户端攒齐所有页才删除，
+		// 所以当前仍独立存在的编号要发更新，合并到别首歌的仍发删除。
+		if act == store.ChangeDelete && (!ok || t.ID != id) {
 			deletedTrackIDs = append(deletedTrackIDs, id)
 			continue
 		}
 		// Only emit the canonical copy. Disabled sources are absent from
 		// this published view and source changes already force a full reset.
-		if t, ok := view.Track(id); ok && !seen[t.ID] {
+		if ok && !seen[t.ID] {
 			seen[t.ID] = true
 			tracks = append(tracks, snapshotTrack(view, t))
 		}
