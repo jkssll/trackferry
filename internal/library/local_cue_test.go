@@ -935,3 +935,76 @@ func TestLocalCueFavoritesExpandReversedOrder(t *testing.T) {
 	}
 	check()
 }
+
+func TestLocalCueVacatedPath(t *testing.T) {
+	for _, mode := range []string{"new", "move", "return", "rerip"} {
+		t.Run(mode, func(t *testing.T) {
+			l, d := newLib(t, map[string][]byte{"other/anchor.mp3": id3("路标", "林原")})
+			album := func(folder, title string, seed byte) {
+				audio := wave(3)
+				audio[80] = seed
+				put(t, d, folder+"/disc.wav", audio)
+				put(t, d, folder+"/disc.cue", []byte(strings.ReplaceAll(sheet, "日出", title)))
+			}
+			first := func(title string) store.TrackRow {
+				t.Helper()
+				for _, r := range l.index().rows {
+					if r.Title == title {
+						return r
+					}
+				}
+				t.Fatal(title)
+				return store.TrackRow{}
+			}
+			album("CD1", "晨星", 1)
+			count := 3
+			if mode == "move" {
+				album("CD2", "山雨", 2)
+				count += 2
+			}
+			scan(t, l, count)
+			old := first("晨星")
+			var moved store.TrackRow
+			if mode == "move" {
+				moved = first("山雨")
+			}
+			if mode != "rerip" {
+				if err := os.RemoveAll(filepath.Join(d, "CD1")); err != nil {
+					t.Fatal(err)
+				}
+				scan(t, l, count-2)
+			}
+			switch mode {
+			case "move":
+				if err := os.Rename(filepath.Join(d, "CD2"), filepath.Join(d, "CD1")); err != nil {
+					t.Fatal(err)
+				}
+			case "new":
+				album("CD1", "山雨", 2)
+			case "return":
+				album("CD1", "晨星", 1)
+			case "rerip":
+				album("CD1", "晨星", 3)
+			}
+			scan(t, l, 3)
+			if mode == "return" || mode == "rerip" {
+				if got := first("晨星"); got.ID != old.ID || got.Path != old.Path {
+					t.Fatal(old, got)
+				}
+				return
+			}
+			got := first("山雨")
+			if _, ok := l.Track(old.ID); ok || got.Path == old.Path {
+				t.Errorf("replacement inherited absent album: %v -> %v", old, got)
+			}
+			if mode == "move" && (got.ID != moved.ID || got.Path != moved.Path) {
+				t.Errorf("moved album lost identity: %v -> %v", moved, got)
+			}
+			album("CD3", "晨星", 1)
+			scan(t, l, 5)
+			if back := first("晨星"); back.ID != old.ID || back.Path != old.Path {
+				t.Fatal(old, back)
+			}
+		})
+	}
+}

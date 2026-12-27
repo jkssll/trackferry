@@ -430,6 +430,19 @@ func wavKey(f *os.File, w *media.WAV) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+// A detached description has no physical path left. Otherwise only a
+// confirmed absence permits a move, never a permission or mount read error.
+func (s *cueScan) movedAsset(a store.CueAsset) bool {
+	if a.ID == "" {
+		return false
+	}
+	if a.Path == "" {
+		return true
+	}
+	_, err := os.Stat(s.l.File(a.Path))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, names []string, groups map[string]cue.File) (store.CueChange, *mediaflac.Index, error) {
 	var c store.CueChange
 	whole := store.TrackRow{Path: rel, Root: s.root.Name}
@@ -481,10 +494,8 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 			if err != nil {
 				return c, nil, err
 			}
-			if moved.ID != "" {
-				if _, err = os.Stat(s.l.File(moved.Path)); errors.Is(err, fs.ErrNotExist) {
-					a = moved
-				}
+			if s.movedAsset(moved) {
+				a = moved
 			}
 		}
 		if a.ID != "" && a.Size == fi.Size() && a.Modified == fi.ModTime().UnixNano() {
@@ -517,15 +528,20 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		return c, nil, badAlbum{errors.New("暂不支持该编码")}
 	}
 
+	// In-place edits and re-rips keep their identity. After a confirmed
+	// deletion the path alone no longer proves this is the same album.
+	if a.ID != "" && a.Fingerprint != key && len(s.previous[rel]) == 0 && s.known[rel].ID == 0 {
+		displaced := a
+		c.Displaced = &displaced
+		a = store.CueAsset{}
+	}
 	if a.ID == "" {
 		moved, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, "", key)
 		if err != nil {
 			return c, nil, err
 		}
-		if moved.ID != "" {
-			if _, err = os.Stat(s.l.File(moved.Path)); errors.Is(err, fs.ErrNotExist) {
-				a = moved
-			}
+		if s.movedAsset(moved) {
+			a = moved
 		}
 		if a.ID == "" {
 			var id [16]byte

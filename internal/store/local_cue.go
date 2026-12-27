@@ -52,13 +52,14 @@ func (s *Store) CueFrames(ctx context.Context, id string) ([]byte, int64, int64,
 // PublishCue switches a group and its list references in the same transaction.
 // Rename the whole track to the first virtual song, retaining numeric references.
 type CueChange struct {
-	Asset    *CueAsset
-	Collapse bool
-	Frames   []byte
-	From, To string
-	Rows     []TrackRow
-	Drop     []int64
-	Replace  map[string][]TrackRow
+	Asset     *CueAsset
+	Displaced *CueAsset
+	Collapse  bool
+	Frames    []byte
+	From, To  string
+	Rows      []TrackRow
+	Drop      []int64
+	Replace   map[string][]TrackRow
 }
 
 func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error {
@@ -94,6 +95,19 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 	}
 	if err = rewriteCueLists(ctx, tx, c); err != nil {
 		return err
+	}
+	// Scanned paths are relative. Park an absent album under an absolute
+	// key so the replacement can claim (scope,path) in this transaction.
+	// Keep its fingerprint, virtual paths, saved IDs and frame data intact.
+	if old := c.Displaced; old != nil {
+		old.Path = ""
+		raw, err := json.Marshal(old)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE cue_assets SET path='/'||id,description=? WHERE id=?", raw, old.ID); err != nil {
+			return err
+		}
 	}
 	// 退回整轨时可能只剩曲目，没有能回写的专辑描述。
 	if a := c.Asset; a != nil && a.ID != "" {
@@ -313,7 +327,7 @@ func writeCueList(ctx context.Context, tx *sql.Tx, id int64, items []ListItem) e
 
 // CueAlbums reads only descriptions, never the frame blobs.
 func (s *Store) CueAlbums(ctx context.Context) ([]CueAsset, error) {
-	rows, err := s.rd.QueryContext(ctx, "SELECT description FROM cue_assets WHERE substr(scope,1,3) <> 'fn:'")
+	rows, err := s.rd.QueryContext(ctx, "SELECT description FROM cue_assets WHERE substr(scope,1,3) <> 'fn:' AND path NOT GLOB '/*'")
 	if err != nil {
 		return nil, err
 	}
