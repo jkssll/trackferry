@@ -27,7 +27,7 @@ type sheetFeiniu struct {
 
 func (*sheetFeiniu) Prefix() string { return library.RemotePrefix }
 func (f *sheetFeiniu) Favorites(context.Context) ([]library.RemoteSong, error) {
-	if len(f.written) == 1 && f.written[0] == "g1" {
+	if slices.Contains(f.written, "g1") {
 		return nil, nil
 	}
 	return []library.RemoteSong{{GUID: "g1", Title: "小径"}}, nil
@@ -101,7 +101,7 @@ func TestFeiniuFileGUID(t *testing.T) {
 	// Only the user removing the real first song from Feiniu may remove its old entry.
 	results, err := s.WriteFavorites(ctx, Song{Track: fav[1].Track.ID}, false, []string{library.KindFeiniu})
 	must(err)
-	if len(results) != 1 || results[0].Status != "changed" || len(srv.written) != 1 || srv.written[0] != "g1" {
+	if len(results) != 1 || results[0].Status != "changed" || !slices.Equal(srv.written, []string{"g41", "g1"}) {
 		t.Fatal(results, srv.written)
 	}
 	fav, err = s.Favorites(ctx)
@@ -314,8 +314,8 @@ func TestFeiniuUnfavorite(t *testing.T) {
 		remap, failed bool
 		deleted       string
 	}{
-		{name: "only the cut", remote: []library.RemoteSong{{GUID: "g1"}, {GUID: "g1"}, {GUID: "other"}}, deleted: "g1"},
-		{name: "already gone", remote: []library.RemoteSong{{GUID: "other"}}},
+		{name: "only the cut", remote: []library.RemoteSong{{GUID: "g1"}, {GUID: "g1"}, {GUID: "other"}}, refuse: "g41", deleted: "g1 g41"},
+		{name: "not listed yet", remote: []library.RemoteSong{{GUID: "other"}}, deleted: "g41"},
 		{name: "list cut off", remote: full, deleted: "g1 g41"},
 		{name: "refused and list cut off", remote: full, refuse: "g41", failed: true, deleted: "g1 g41"},
 		{name: "cut now means another song", remote: []library.RemoteSong{{GUID: "g1"}, {GUID: "g41"}}, remap: true, deleted: "g41"},

@@ -520,8 +520,9 @@ func (s *cueScan) identify(here store.CueAsset, scope, rel, key string) (a store
 		return a, false, err
 	}
 	// Copies of one recording differ only in who refers to them. Prefer an album
-	// whose cuts, or the whole file standing in for them, are still listed, then the most recently parked one (falling back
-	// to the oldest when parked in the same scan), then the oldest former copy.
+	// whose cuts, or the whole file standing in for them, are still listed, then
+	// the most recently parked one (falling back to the oldest when parked in the
+	// same scan), then the oldest former copy.
 	rank := func(c store.CueAsset) int {
 		switch {
 		case len(s.priorCuts(c)) > 0 || c.Path != "" && lentNumber(c, s.known[c.Path].ID):

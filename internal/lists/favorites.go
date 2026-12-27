@@ -343,8 +343,9 @@ func cutOff(r library.Server, songs []library.RemoteSong) bool {
 }
 
 // Feiniu may hold the real song, its old cuts, or both. Explicit removal takes out
-// the actual entries, or every possible one of a known favourite if the list is cut
-// off. What the cuts mean is asked after the read, which a scan may overtake.
+// the listed entries and always a known favourite itself, which the list may not
+// show yet; if the list is cut off, every possible entry of a known favourite.
+// What the cuts mean is asked after the read, which a scan may overtake.
 func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, t store.TrackRow, was bool) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -357,7 +358,7 @@ func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, t store
 		return ids, nil
 	}
 	return slices.DeleteFunc(ids, func(guid string) bool {
-		return !slices.ContainsFunc(fav, func(song library.RemoteSong) bool { return song.GUID == guid })
+		return !(was && guid == t.GUID) && !slices.ContainsFunc(fav, func(song library.RemoteSong) bool { return song.GUID == guid })
 	}), nil
 }
 
