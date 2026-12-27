@@ -201,18 +201,20 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     private async Task<JsonDocument?> GetJsonAsync(string path, CancellationToken ct, bool experience = false)
     {
         if (!AllowsRequest(path)) return null;
+        // 目录整层返回，读取和解析大响应不能排回界面线程。
+        var folder = path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal);
         try
         {
             var (req, sentToken) = CreateRequest(HttpMethod.Get, Url(path));
             if (experience) req.Headers.Add("X-TrackFerry-Experience", "1");
             using (req)
-            using (var resp = await _http.SendAsync(req, ct))
+            using (var resp = await _http.SendAsync(req, ct).ConfigureAwait(!folder))
             {
                 CheckTokenRejection(resp, sentToken);
                 if (!resp.IsSuccessStatusCode)
                 {
                     if (resp.StatusCode == HttpStatusCode.Forbidden) CheckMode(resp, await resp.Content.ReadAsStringAsync(ct));
-                    if (path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal))
+                    if (folder)
                         resp.EnsureSuccessStatusCode();
                     return null;
                 }
@@ -220,7 +222,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 return string.IsNullOrWhiteSpace(text) ? null : JsonDocument.Parse(text);
             }
         }
-        catch (HttpRequestException e) when (e.StatusCode != null && path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal))
+        catch (HttpRequestException e) when (e.StatusCode != null && folder)
         {
             throw;
         }

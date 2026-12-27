@@ -230,7 +230,7 @@ public sealed partial class PlaylistSheetControl : UserControl
 
         // 过滤后的现有歌单
         var filtered = _filterSource == "all"
-            ? _allPlaylists
+            ? _allPlaylists.ToList()
             : _allPlaylists.Where(x => x.SourceId == _filterSource).ToList();
 
         if (filtered.Count == 0)
@@ -246,7 +246,7 @@ public sealed partial class PlaylistSheetControl : UserControl
             return;
         }
 
-        for (var i = 0; i < filtered.Count; i++)
+        VirtualRows.AddTo(PickListStack, filtered.Count, i =>
         {
             var entry = filtered[i];
             var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 9, 12, 9) };
@@ -280,8 +280,8 @@ public sealed partial class PlaylistSheetControl : UserControl
             card.PointerEntered += (_, _) => card.BorderBrush = new SolidColorBrush(p.Stone);
             card.PointerExited += (_, _) => card.BorderBrush = new SolidColorBrush(p.Line);
             card.Tapped += async (_, _) => await CommitAddToPlaylistAsync(entry.Playlist);
-            PickListStack.Children.Add(card);
-        }
+            return card;
+        });
     }
 
     private void RenderNewListDestChips()

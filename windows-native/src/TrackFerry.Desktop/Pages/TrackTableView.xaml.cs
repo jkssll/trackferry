@@ -80,10 +80,9 @@ public sealed partial class TrackTableView : UserControl
         _pageGeneration++;
         _pagedRepository = null;
         _nextPage = null;
-        ViewModel.SetFilter(_query);
         SourcePlaylistId = playlistId;
         _sourceOrdered = ordered;
-        ViewModel.LoadExplicitTracks(tracks);
+        _ = ViewModel.LoadExplicitTracks(tracks, _query);
         UpdateSortHeaders();
     }
 
@@ -117,7 +116,7 @@ public sealed partial class TrackTableView : UserControl
         try
         {
             var rows = await repository.SearchLocalLibraryAsync(_query);
-            if (generation == _pageGeneration) ViewModel.LoadExplicitTracks(rows);
+            if (generation == _pageGeneration) await ViewModel.LoadExplicitTracks(rows);
         }
         catch (IOException) { }
     }
@@ -136,8 +135,9 @@ public sealed partial class TrackTableView : UserControl
                 await ResetPagesAsync();
                 return;
             }
-            if (first) ViewModel.LoadExplicitTracks(page.Rows);
-            else ViewModel.AppendTracks(page.Rows);
+            if (first) await ViewModel.LoadExplicitTracks(page.Rows);
+            else await ViewModel.AppendTracks(page.Rows);
+            if (generation != _pageGeneration) return;
             _nextPage = page.Next;
             UpdateSortHeaders();
         }
@@ -201,7 +201,7 @@ public sealed partial class TrackTableView : UserControl
 
     private void ToggleSort(TrackSortColumn col)
     {
-        ViewModel.ToggleSort(col);
+        _ = ViewModel.ToggleSort(col);
         UpdateSortHeaders();
     }
 
