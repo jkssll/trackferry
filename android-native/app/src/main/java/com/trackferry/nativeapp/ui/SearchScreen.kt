@@ -556,7 +556,7 @@ fun SearchScreen(
                     val tracks = withContext(Dispatchers.IO) {
                         if (scopeTab == 1 && isLive && session != null && app != null) {
                             val detail = session.request("GET", "/api/lists/" + URLEncoder.encode(id, "UTF-8").replace("+", "%20"))
-                            ClientApiService.parsePlaylistEntriesJson(detail.toString(), app.activeBaseUrl(),
+                            ClientApiService.parsePlaylistEntries(detail, app.activeBaseUrl(),
                                 qualityKey = app.playbackStore.state.value.qualityTier.key).map { it.first }
                         } else songs()
                     }.filterNot { it.sourceKey == "missing" || it.dead.isNotBlank() || it.restricted }

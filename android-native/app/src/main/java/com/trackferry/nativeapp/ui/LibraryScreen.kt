@@ -629,11 +629,13 @@ internal suspend fun loadPlayablePlaylist(
         val root = if (fetchRemote != null) fetchRemote(guid)
             else AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").getOrNull()
         if (root != null) {
-            val tracks = ClientApiService.parsePlaylistEntriesJson(
-                body = root.toString(),
-                baseUrl = app?.activeBaseUrl().orEmpty(),
-                qualityKey = app?.playbackStore?.state?.value?.qualityTier?.key ?: "original",
-            ).map { it.first }
+            val tracks = withContext(Dispatchers.Default) {
+                ClientApiService.parsePlaylistEntries(
+                    json = root,
+                    baseUrl = app?.activeBaseUrl().orEmpty(),
+                    qualityKey = app?.playbackStore?.state?.value?.qualityTier?.key ?: "original",
+                ).map { it.first }
+            }
             val playable = tracks.filterNot { it.sourceKey == "missing" }
             if (tracks.isNotEmpty() || root.optInt("total", -1) == 0 || root.has("entries")) {
                 networkRepository?.cachePlaylistTracks(guid, tracks, root.optInt("total", tracks.size))

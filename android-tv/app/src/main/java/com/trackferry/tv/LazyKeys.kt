@@ -55,6 +55,18 @@ fun <T> LazyListScope.keyedItemsIndexed(
     }
 }
 
+/** 歌曲可以重复。列表内的位置也属于行标识，按需取键，避免重组时遍历整张列表。 */
+internal fun <T> LazyListScope.keyedItemsIndexed(
+    items: List<T>,
+    prefix: String,
+    id: (T) -> String,
+    itemContent: @Composable LazyItemScope.(index: Int, item: T) -> Unit,
+) {
+    items(count = items.size, key = { "$prefix:$it:${id(items[it])}" }, contentType = { prefix }) {
+        itemContent(it, items[it])
+    }
+}
+
 /** 网格版：等同 `itemsIndexed(items, key, contentType)`，但 key 重复时不会闪退。 */
 fun <T> LazyGridScope.keyedItemsIndexed(
     items: List<T>,

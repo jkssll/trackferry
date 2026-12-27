@@ -3,7 +3,14 @@ package com.trackferry.tv
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -329,21 +336,30 @@ internal object TvClient {
         address.newBuilder().addPathSegments("$API/folders").addPathSegment(id.ifBlank { "root" })
 
     internal fun get(http: OkHttpClient, address: HttpUrl, path: String, token: String?, query: List<Pair<String, String>> = emptyList()): JSONObject {
+        return json(http, request(address, path, token, query))
+    }
+
+    internal fun request(address: HttpUrl, path: String, token: String?, query: List<Pair<String, String>>): Request {
         val url = address.newBuilder().addPathSegments("$API/$path")
         for ((k, v) in query) url.addQueryParameter(k, v)
         val req = Request.Builder().url(url.build())
         if (token != null) req.header("Authorization", "Bearer $token")
-        return json(http, req.build())
+        return req.build()
     }
 
     internal fun json(http: OkHttpClient, request: Request): JSONObject = http.newCall(request).execute().use(::readJson)
 
-    private fun readJson(response: Response): JSONObject {
-        response.body ?: throw IOException("服务器没有返回数据")
+    internal fun body(response: Response): okhttp3.ResponseBody {
+        val body = response.body ?: throw IOException("服务器没有返回数据")
         if (!response.isSuccessful) {
             val detail = runCatching { JSONObject(response.peekBody(8192).string()).optString("message") }.getOrNull()
             throw TvHttpError(response.code, detail?.takeIf { it.isNotBlank() } ?: "服务器暂不可用（${response.code}）")
         }
+        return body
+    }
+
+    private fun readJson(response: Response): JSONObject {
+        body(response)
         val content = response.peekBody(32L * 1024 * 1024 + 1)
         if (content.contentLength() > 32L * 1024 * 1024) throw IOException("曲库响应过大")
         return JSONObject(content.string())
@@ -426,16 +442,75 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
         )
     }
 
-    fun folderDetail(id: String = "", childSort: String = "name", sort: String = ""): TvFolderDetail {
+    // 文件夹和播放列表可能超过普通 JSON 响应的上限。只给单行建临时对象，元数据可以在歌曲之后到达。
+    private suspend fun readSongs(
+        request: Request,
+        preview: ((TvFolderDetail) -> Unit)? = null,
+    ): Triple<JSONObject, List<TvFolderNode>, List<NasTrack>> = withContext(Dispatchers.IO) {
+        val call = http.newCall(request)
+        suspendCancellableCoroutine { pending ->
+            pending.invokeOnCancellation { call.cancel() }
+            pending.resumeWith(runCatching { call.execute().use { readSongs(it, preview) } })
+        }
+    }
+
+    private fun readSongs(
+        response: Response, preview: ((TvFolderDetail) -> Unit)?,
+    ): Triple<JSONObject, List<TvFolderNode>, List<NasTrack>> {
+        val tracks = ArrayList<NasTrack>()
+        val children = ArrayList<TvFolderNode>()
+        val header = JsonObject()
+        JsonReader(TvClient.body(response).charStream()).use { input ->
+            input.beginObject()
+            while (input.hasNext()) {
+                val name = input.nextName()
+                if (name != "tracks" && name != "children") {
+                    header.add(name, JsonParser.parseReader(input))
+                    continue
+                }
+                if (name == "children") children.clear() else tracks.clear()
+                if (input.peek() == JsonToken.NULL) {
+                    input.skipValue()
+                    continue
+                }
+                input.beginArray()
+                while (input.hasNext()) {
+                    if (input.peek() != JsonToken.BEGIN_OBJECT) {
+                        input.skipValue()
+                    } else if (name == "children") {
+                        children.add(parseFolderNode(input.readRow()))
+                    } else {
+                        tracks.add(song(input.readRow()))
+                        if (tracks.size == 64 && preview != null && header.has("folder")) {
+                            val meta = JSONObject(header.toString())
+                            if (meta.optJSONObject("folder")?.optInt("direct_tracks") ?: 0 > 512) {
+                                preview(folder(meta, children.toList(), tracks.toList()))
+                            }
+                        }
+                    }
+                }
+                input.endArray()
+            }
+            input.endObject()
+            check(input.peek() == JsonToken.END_DOCUMENT) { "曲库数据不完整" }
+        }
+        return Triple(JSONObject(header.toString()), children, tracks)
+    }
+
+    suspend fun folderDetail(id: String = "", childSort: String = "name", sort: String = "", onPreview: ((TvFolderDetail) -> Unit)? = null): TvFolderDetail {
         val url = TvClient.folderUrl(link.server.address, id)
         if (childSort.isNotBlank()) url.addQueryParameter("child_sort", childSort)
         if (sort.isNotBlank()) url.addQueryParameter("sort", sort)
-        val r = TvClient.json(http, Request.Builder().url(url.build())
-            .header("Authorization", "Bearer ${link.token}").build())
+        val (r, children, tracks) = readSongs(Request.Builder().url(url.build())
+            .header("Authorization", "Bearer ${link.token}").build(), onPreview)
+        val node = r.optJSONObject("folder")
+        check(node != null && !node.isNull("id") && node.optString("id").isNotBlank() && node.optInt("direct_tracks", tracks.size) == tracks.size) { "文件夹数据不完整" }
+        return folder(r, children, tracks)
+    }
+
+    private fun folder(r: JSONObject, children: List<TvFolderNode>, tracks: List<NasTrack>): TvFolderDetail {
         val folder = parseFolderNode(r.optJSONObject("folder") ?: JSONObject())
         val breadcrumbs = r.optJSONArray("breadcrumbs").objects().map { TvFolderBreadcrumb(it.optString("id"), it.optString("name")) }
-        val children = r.optJSONArray("children").objects().map(::parseFolderNode)
-        val tracks = r.optJSONArray("tracks").tracks()
         val rules = r.optJSONObject("listening")
         val inherited = r.optJSONObject("inherited_random_excluded_from")?.optString("name").orEmpty()
         val resume = r.optJSONObject("resume")
@@ -612,12 +687,11 @@ internal class NasConnection(val link: TvLink, private val transport: OkHttpClie
     }
     fun resolve(refs: JSONArray) = post("resolve",JSONObject().put("items",refs)).optJSONArray("tracks").tracks()
     fun pending(id: String) = get("pending", "command" to id).optBoolean("pending")
-    fun queue(item: Collection) = listeningQueue(item).tracks
-    fun listeningQueue(item: Collection, only: String = ""): ListeningQueue {
+    suspend fun queue(item: Collection) = listeningQueue(item).tracks
+    suspend fun listeningQueue(item: Collection, only: String = ""): ListeningQueue {
         val params = mutableListOf("source" to item.source, "id" to item.id, "name" to item.name)
         if (only.isNotBlank()) params += "only" to only
-        val data = TvClient.get(http, link.server.address, "queue", link.token, params)
-        val tracks = data.optJSONArray("tracks").tracks()
+        val (data, _, tracks) = readSongs(TvClient.request(link.server.address, "queue", link.token, params))
         val rules = data.optJSONObject("listening")
         val resume = data.optJSONObject("resume")
         val selected = resume?.let { saved -> tracks.indexOfFirst { track ->
@@ -936,10 +1010,33 @@ private fun JSONObject.tech() = TvTech(
     source = optString("source"),
 )
 internal fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length(), ::getJSONObject)
-private fun JSONArray?.tracks() = objects().map {
+private fun JsonReader.readRow(): JSONObject {
+    val row = JSONObject()
+    beginObject()
+    while (hasNext()) {
+        val field = nextName()
+        when (peek()) {
+            JsonToken.BOOLEAN -> row.put(field, nextBoolean())
+            JsonToken.NUMBER -> row.put(field, nextString().let { it.toLongOrNull() ?: it.toDouble() })
+            JsonToken.STRING -> row.put(field, nextString())
+            JsonToken.BEGIN_ARRAY -> if (field == "preview_covers") {
+                val covers = JSONArray()
+                beginArray()
+                while (hasNext()) if (peek() == JsonToken.STRING) covers.put(nextString()) else skipValue()
+                endArray()
+                row.put(field, covers)
+            } else skipValue()
+            else -> skipValue()
+        }
+    }
+    endObject()
+    return row
+}
+
+private fun JSONArray?.tracks() = objects().map(::song)
+private fun song(it: JSONObject) =
     NasTrack(it.getLong("id"), it.getString("title"), it.optString("artist"), it.optString("album"), it.optString("album_id"), it.optLong("duration_ms"), it.optString("cover"), it.optString("online"),
         source = it.optString("source"), origin = it.optString("origin"), byName = it.optBoolean("by_name"))
-}
 
 /** 要收藏、加歌单的一首：曲库的歌按 id，在线歌按 key。 */
 internal data class SongRef(val track: Long = 0, val key: String = "", val title: String = "", val artist: String = "", val album: String = "") {

@@ -314,10 +314,12 @@ internal fun TvFoldersScreen(
     changed: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var detail by remember { mutableStateOf<TvFolderDetail?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
+    // 每次进入独立持有状态。即使立即返回同一目录，旧任务的 finally 也不会结束新任务的预览。
+    val target = state.activeId
+    var detail by remember(nas, target, reload) { mutableStateOf<TvFolderDetail?>(null) }
+    var loading by remember(nas, target, reload) { mutableStateOf(true) }
+    var error by remember(nas, target, reload) { mutableStateOf("") }
     val crumbListState = rememberLazyListState()
     val listState = rememberLazyListState()
 
@@ -355,21 +357,24 @@ internal fun TvFoldersScreen(
         }
     }
 
-    LaunchedEffect(state.activeId, reload) {
+    LaunchedEffect(nas, target, reload) {
         playbackJob?.cancel()
-        detail = null
-        loading = true
-        error = ""
         playError = ""
         try {
-            detail = withContext(Dispatchers.IO) { nas.folderDetail(state.activeId) }
+            detail = nas.folderDetail(target, onPreview = { first ->
+                launch {
+                    // 根目录请求用空串，返回定位按响应的实际目录编号记录。
+                    if (loading && state.track[first.folder.id] == null) detail = first
+                }
+            })
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: TvHttpError) {
             if (e.handedOver(revoked)) return@LaunchedEffect
             error = e.message ?: "读取文件夹失败"
         } catch (e: Exception) {
-            error = e.message ?: "读取文件夹失败"
+            detail = null
+            error = e.tvMessage("读取文件夹失败，请重试")
         } finally {
             loading = false
         }
@@ -709,18 +714,14 @@ internal fun TvFoldersScreen(
                 if (d.tracks.isNotEmpty()) {
                     item(key = "tv_tracks_head", contentType = "head") {
                         Text(
-                            "本层歌曲（${d.tracks.size}）",
+                            "本层歌曲（${maxOf(folder.directTracks, d.tracks.size)}）",
                             color = Ink,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 6.dp, top = if (childRows.isNotEmpty()) 12.dp else 2.dp, bottom = 6.dp),
                         )
                     }
-                    keyedItemsIndexed(
-                        d.tracks,
-                        key = { _, t -> "tv_tr_${t.id}" },
-                        contentType = { _, _ -> "folder_track" },
-                    ) { idx, track ->
+                    keyedItemsIndexed(d.tracks, "folder_track", NasTrack::identity) { idx, track ->
                         if (idx == 0) {
                             DisposableEffect(folder.id, track.id) {
                                 firstTrackReady = true

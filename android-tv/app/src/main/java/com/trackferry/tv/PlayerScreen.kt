@@ -869,7 +869,7 @@ private fun QueuePanel(playback: Playback, mode: String, nas: NasConnection?, fi
     val freshFocus = remember { FocusRequester() }
     LaunchedEffect(fresh) { if (fresh >= 0) { withFrameNanos {}; freshFocus.take() } }
     LazyColumn(state = list, contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        keyedItemsIndexed(rows, key = { _, i -> i }) { at, i ->
+        keyedItemsIndexed(rows, "queue", Int::toString) { at, i ->
             val item = playback.items[i]
             val current = i == playback.itemIndex
             val p = item.identity?.let { prep[it] }

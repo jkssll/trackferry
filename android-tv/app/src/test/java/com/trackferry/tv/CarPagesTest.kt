@@ -28,6 +28,9 @@ import com.trackferry.tv.CarPageKit.texts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.buffer
+import okio.source
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -615,6 +618,77 @@ class CarPagesTest {
             state.carPages = listOf(CarPage.Of(road.key, road.name))
             check("歌单")
             host.close()
+        }
+    }
+
+    @Test fun rootFolderReturnsToSongBeyondPreview() {
+        CarMode.choose(app, false)
+        val folders = TvFoldersState().apply { track["r"] = 500L }
+        val songs = (1..600).map { """{"id":$it,"title":"星光第${it}首"}""" }
+        val start = """{"folder":{"id":"r","name":"星河","direct_tracks":600,"total_tracks":600},"tracks":[""" +
+            songs.take(200).joinToString(",") + ","
+        val rest = java.util.concurrent.CountDownLatch(1)
+        val suffix = object : java.io.ByteArrayInputStream((songs.drop(200).joinToString(",") + "]}").toByteArray()) {
+            override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+                check(rest.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                return super.read(bytes, off, len)
+            }
+        }
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = java.io.SequenceInputStream(start.byteInputStream(), suffix).source().buffer().asResponseBody()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
+        }.build()
+        val nas = NasConnection(CarPageKit.link(), http)
+        try {
+            open(false) { TvFoldersScreen(nas, folders, 24.dp, false, {}, { _, _, _ -> }, {}, {}) }
+            settle()
+        } finally { rest.countDown() }
+        land()
+        shows("星光第500首")
+    }
+
+    @Test fun cancelledVisitCannotOverwriteReopenedFolderPreview() {
+        CarMode.choose(app, false)
+        val folders = TvFoldersState().apply { activeId = "a" }
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val old = java.util.concurrent.CountDownLatch(1)
+        val fresh = java.util.concurrent.CountDownLatch(1)
+        val rest = java.util.concurrent.CountDownLatch(1)
+        val songs = (1..600).map { """{"id":$it,"title":"星光第${it}首"}""" }
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val n = calls.incrementAndGet()
+            if (n == 1) old.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            if (n == 3) fresh.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            val name = listOf("旧目录", "中转", "新目录")[n - 1]
+            val start = """{"folder":{"id":"a","name":"$name","direct_tracks":600,"total_tracks":600},"tracks":[""" +
+                songs.take(200).joinToString(",") + ","
+            val suffix = object : java.io.ByteArrayInputStream((songs.drop(200).joinToString(",") + "]}").toByteArray()) {
+                override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+                    if (n == 3) check(rest.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    return super.read(bytes, off, len)
+                }
+            }
+            val body = java.io.SequenceInputStream(start.byteInputStream(), suffix).source().buffer().asResponseBody()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
+        }.build()
+        val nas = NasConnection(CarPageKit.link(), http)
+        try {
+            open(false) { TvFoldersScreen(nas, folders, 24.dp, false, {}, { _, _, _ -> }, {}, {}) }
+            folders.activeId = "b"
+            settle()
+            folders.activeId = "a"
+            settle()
+            assertEquals(3, calls.get())
+            old.countDown()
+            settle()
+            fresh.countDown()
+            settle()
+            shows("新目录")
+            hides("旧目录")
+        } finally {
+            old.countDown()
+            fresh.countDown()
+            rest.countDown()
         }
     }
 }
