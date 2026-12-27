@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.HandlerThread
@@ -38,6 +39,12 @@ internal object CarPageKit {
     fun show(progress: KeepProgress) { shown.value = progress }
     fun stored(songs: List<NasTrack>) { copies.value = songs.map { CarCopy("o/${it.id}/320", it.id, 320, 7_200_000, true, 0, it) } }
     fun reset() { shown.value = KeepProgress(); copies.value = emptyList(); movies(); CarPicks.dismiss(); CarPicks.hush() }
+
+    /** 忘掉首页提醒里看过的问题。 */
+    fun unseen(context: Context) {
+        context.getSharedPreferences("car", Context.MODE_PRIVATE).edit().apply { for (key in listOf("owner", "broken", "Metered", "NoSpace", "Failed")) remove("seen_$key") }.apply()
+        KeepAlerts.load(context)
+    }
 
     fun link() = TvLink(Server("http://127.0.0.1:1/".toHttpUrl(), "家", "pin"), "test")
     fun song(id: Long, title: String = "歌 $id") = NasTrack(id, title, "歌手 ${id % 7}", "专辑 ${id % 11}", "", 180_000)

@@ -118,7 +118,7 @@ class CarSettingsTest {
         }
         settle()
     }
-    private fun settings() { state.section = TvSection.Mine; state.cleaning = true; open(); settle() }
+    private fun settings() { state.section = TvSection.Mine; state.spot = CarSpot.Space; open(); settle() }
 
     /** 这里没有真的屏幕刷新，每一帧都催它排一次版，不然滚动的长度一直是旧的。 */
     private fun settle() = repeat(24) { Thread.sleep(8); host.advance(1); texts(host) }
@@ -266,7 +266,7 @@ class CarSettingsTest {
         open()
         tap(host, "去设置里清理"); settle(); settle()
         shows("占用和清理")
-        assertFalse(state.cleaning)
+        assertEquals(null, state.spot)
         assertTrue("落点不对：${focused()}", focused().contains("自动存的歌"))
         val row = CarPageKit.nodes(host.activity.window).first { it.text == "自动存的歌" }
         assertTrue("没滚到眼前 ${row.bounds}", row.bounds.top > 100 && row.bounds.bottom < 1080)
@@ -276,7 +276,7 @@ class CarSettingsTest {
         focus.moveFocus(FocusDirection.Down); host.advance()
         assertTrue(focused(), focused().contains("旧家"))
         repeat(24) { focus.moveFocus(FocusDirection.Up); host.advance() }
-        assertTrue("往上能回到头：${focused()}", focused().contains("打开"))
+        assertTrue("往上能回到头：${focused()}", focused().startsWith("存歌上车"))
     }
 
     // ——— 解除配对和换服务器 ———
@@ -350,7 +350,7 @@ class CarSettingsTest {
         CarMode.choose(app, true); CarMode.choose(app, false) // 停在「车机模式」这一项
         state.section = TvSection.Mine
         open(car = false)
-        shows("和电视上一样"); hides("存歌音质"); hides("占用和清理")
+        shows("和电视上一样"); hides("存歌上车"); hides("存歌音质"); hides("占用和清理")
     }
 
     /** 四种屏、两档大小都看一遍，图在 build/car-pages。 */

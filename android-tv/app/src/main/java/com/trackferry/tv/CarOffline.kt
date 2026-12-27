@@ -125,7 +125,7 @@ internal fun CarSongs(nas: NasConnection, player: Player, state: TvBrowseState, 
                     songs.isNotEmpty() -> "${songs.size} 首，没网也能听"
                     summary.status == KeepStatus.Loading -> "正在读取…"
                     summary.status == KeepStatus.StorageError -> "车机的存储打不开，再试一次，还不行就重启车机"
-                    offline -> "还没有歌。连上网后点首页的「存歌上车」，勾几张歌单"
+                    offline -> "还没有歌。连上网后到「设置 → 车机模式」的「存歌上车」勾几张歌单"
                     else -> "还没有歌。去「存歌上车」勾几张歌单，路上没网也能听"
                 }, back, short) {
                     var taken = false

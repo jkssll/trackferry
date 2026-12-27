@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -49,15 +51,19 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +85,7 @@ internal fun rememberSize(): (Long) -> String {
 
 /** 总状态和它的说法。只收总进度，不收整份快照。 */
 @Composable
-private fun rememberKeep(): Pair<KeepSummary, KeepNotice> {
+internal fun rememberKeep(): Pair<KeepSummary, KeepNotice> {
     val summary by CarKeeper.summary.collectFrom { CarKeeper.state.value.summary }
     val faults by keepFaults.collectAsState(KeepFaults())
     val paused by CarMode.keepPaused.collectAsState()
@@ -88,13 +94,35 @@ private fun rememberKeep(): Pair<KeepSummary, KeepNotice> {
     return summary to keepNotice(summary, faults, offline, !paused && CarKeepService.timedOut, size)
 }
 
-/** 有网时首页顶上的一行：存得怎么样，点进去勾歌。 */
+/**
+ * 有事要用户处理时，首页顶栏最右边的一枚小胶囊，点开就是「存歌上车」。它占时钟的位置，导航和内容都不动。
+ * [room] 是导航右边空着多宽，放不下字就只留图标。[left] 在它自己消失、焦点没处去时调。
+ */
 @Composable
-internal fun CarKeepLine(gutter: Dp, open: () -> Unit) {
-    val (summary, notice) = rememberKeep()
-    Row(Modifier.fillMaxWidth().padding(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        FitText(keepLine(summary, notice), Modifier.weight(1f, fill = false), color = if (notice.alert) Accent else Muted, fontSize = 15.sp)
-        TvButton("存歌上车", primary = true, glyph = TvGlyph.Download, onClick = open)
+internal fun CarKeepHint(issue: KeepIssue?, room: Dp, modifier: Modifier, left: () -> Unit, open: () -> Unit) {
+    val held = remember { booleanArrayOf(false) }
+    val gone = issue == null
+    val stranded = remember(gone) { gone && held[0] } // 这时它还没撤走，问得到焦点在不在它上面
+    LaunchedEffect(stranded) { if (stranded) { held[0] = false; withFrameNanos {}; left() } }
+    if (issue == null) return
+    val (focused, light) = rememberFocusLight()
+    val shape = RoundedCornerShape(50)
+    val wide = room >= 96.dp
+    Surface(
+        onClick = open,
+        modifier = modifier.tapToClick(onClick = open).height(TouchMin).widthIn(min = TouchMin, max = max(TouchMin, room - 8.dp))
+            .onFocusChanged { light(it.isFocused); held[0] = it.isFocused }
+            .semantics { contentDescription = "存歌上车：${issue.words}" }.glassAppear(),
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = clearSurfaceColors(),
+        border = clearSurfaceBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .97f),
+    ) {
+        Row(Modifier.align(Alignment.CenterEnd).height(32.dp).glass(shape, Glass.Dock).clip(shape).lightMark(focused, inset = if (wide) 20.dp else 11.dp).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            StageIcon(TvGlyph.Download, Modifier.size(14.dp), Accent)
+            if (wide) FitText(issue.words, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
@@ -118,6 +146,9 @@ internal fun CarKeepScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gut
     val rows by produceState<Pair<List<SourceRow>, List<SourceRow>>?>(null, shelf) {
         keptLists.collect { kept -> value = withContext(Dispatchers.Default) { sourceRows(shelf, kept) } }
     }
+    // 看到这一页就算知道了，首页不再提同一件事
+    val issue by KeepAlerts.issue.collectAsState()
+    LaunchedEffect(issue) { issue?.let { KeepAlerts.saw(context, it) } }
     var room by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(summary.stored / 5, summary.status, summary.total) {
         room = try { CarKeeper.available(context) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -293,7 +324,7 @@ internal fun rememberCarSong(song: NasTrack, say: (String) -> Unit): Pair<CarSon
     return carSongWords(task, own, key in busy, sure) to {
         asked = true
         when {
-            task != null && !own -> say("这首是跟着歌单存的，要取消请到「存歌上车」")
+            task != null && !own -> say("这首是跟着歌单存的，要取消请到设置里的「存歌上车」")
             !own -> CarPicks.toggle(context, checkNotNull(CarPick.of(song)))
             !CarKeeper.state.value.current -> Unit
             !sure -> { sure = true; say(if (CarMode.keep.value == CarKeep.Off) "取消后会从车里删掉，再点一次就取消" else "取消后变回自动存的，空间不够时可能被清掉，再点一次就取消") }

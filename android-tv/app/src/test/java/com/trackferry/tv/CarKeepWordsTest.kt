@@ -34,6 +34,36 @@ class CarKeepWordsTest {
         }
     }
 
+    @Test fun onlyThingsForTheUserAreIssues() {
+        val asks = setOf(KeepStatus.StorageError, KeepStatus.Metered, KeepStatus.NoSpace, KeepStatus.Failed)
+        for (status in KeepStatus.entries) {
+            val now = progress(status, lists, half)
+            assertEquals("$status", status in asks, issueOf(now) != null)
+            assertEquals("$status 和存歌页的醒目提示一致", say(now).alert, issueOf(now) != null)
+        }
+    }
+
+    @Test fun seenIssuesComeBackOnlyWhenSomethingIsNew() {
+        fun at(status: KeepStatus, phases: Map<Long, KeepPhase> = emptyMap()) = progress(status, lists, phases)
+        fun seen(now: KeepProgress) = KeepSeen().plus(issueOf(now)!!)
+        fun KeepSeen.shows(now: KeepProgress) = !covers(issueOf(now)!!)
+        val space = at(KeepStatus.NoSpace, half)
+        assertFalse(seen(space).shows(space))
+        assertFalse("腾出一点、还差几首", seen(space).settle(at(KeepStatus.Saving, half - 6L)).shows(at(KeepStatus.NoSpace, half - 6L)))
+        assertTrue("又勾了放不下的", seen(space).shows(at(KeepStatus.NoSpace, half + (1L to KeepPhase.Pending))))
+        assertTrue("存齐后再放不下是新的", seen(space).settle(at(KeepStatus.Complete)).shows(space))
+        val failed = at(KeepStatus.Failed, mapOf(1L to KeepPhase.Failed, 2L to KeepPhase.Missing))
+        assertFalse("别的歌在存，不算解决", seen(failed).settle(failed.copy(status = KeepStatus.Saving)).shows(failed))
+        assertTrue("重试后还是没存下", seen(failed).settle(at(KeepStatus.Saving, mapOf(1L to KeepPhase.Pending, 2L to KeepPhase.Missing))).shows(failed))
+        assertFalse("还没读出来不算解决", seen(failed).settle(KeepProgress()).shows(failed))
+        assertTrue("换了服务器", seen(failed).shows(failed.copy(owner = "x")))
+        val check = at(KeepStatus.Metered) // 歌都齐了，只是要查歌单更新
+        assertFalse("断网又连上", seen(check).settle(at(KeepStatus.Complete)).shows(check))
+        val broken = at(KeepStatus.StorageError)
+        assertFalse(seen(broken).settle(KeepProgress()).shows(broken))
+        assertTrue(seen(broken).settle(at(KeepStatus.Complete)).shows(broken))
+    }
+
     @Test fun meteredGivesThreeChoicesAndTheTraffic() {
         val notice = say(progress(KeepStatus.Metered, lists, half))
         assertEquals(listOf(KeepAct.Once, KeepAct.Always, KeepAct.NotNow), notice.acts.take(3))

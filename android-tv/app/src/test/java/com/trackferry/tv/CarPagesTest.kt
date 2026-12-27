@@ -84,6 +84,7 @@ class CarPagesTest {
         NasPlayback.connection = null
         CarNet.reset()
         CarPageKit.reset()
+        CarPageKit.unseen(app)
         CarMode.choose(app, CarSize.Auto)
         CarMode.choose(app, false)
         CarMode.pauseKeep(app, false)
@@ -109,6 +110,8 @@ class CarPagesTest {
 
     /** 分组在后台线程算，等它回来。 */
     private fun settle() = repeat(6) { Thread.sleep(25); host.advance(4) }
+    /** 设置要滚到那一行才停。这里没有真的屏幕刷新，每一帧都催它排一次版。 */
+    private fun land() = repeat(24) { Thread.sleep(8); host.advance(1); texts(host) }
     private fun shows(part: String) = assertTrue("没有「$part」：${texts(host)}", texts(host).any { it.contains(part) })
     private fun hides(part: String) = assertFalse("不该有「$part」", texts(host).any { it.contains(part) })
 
@@ -117,6 +120,8 @@ class CarPagesTest {
         CarPageKit.show(progress(KeepStatus.Saving, everything))
         open(car = false)
         hides("存歌"); hides("车里")
+        CarPageKit.show(progress(KeepStatus.Failed, everything, mapOf(1L to KeepPhase.Failed))); settle()
+        hides("没存下")
         state.tracks = (1L..5L).map { song(it) }
         state.collection = Collection("路上听", "playlist", "p1")
         settle()
@@ -129,8 +134,10 @@ class CarPagesTest {
     @Test fun homeLeadsToSourcesAndSongs() {
         CarPageKit.show(progress(KeepStatus.Saving, everything, (31L..60L).associateWith { KeepPhase.Pending }, left = 480))
         CarPageKit.stored((1L..30L).map { song(it) })
+        state.section = TvSection.Mine
         open()
-        shows("正在存歌")
+        tap(host, "车机模式"); land()
+        shows("正在存歌，存好 41 首，共 71 首")
         tap(host, "存歌上车"); settle()
         shows("存好 41 首，共 71 首"); shows("大约还要 8 分钟"); shows("我喜欢的音乐"); shows("320 首 · 约")
         shows("存好 30 / 40 首 · 2 首在线歌不存")
@@ -139,7 +146,131 @@ class CarPagesTest {
         tap(host, "返回"); settle()
         shows("存好 41 首，共 71 首")
         tap(host, "返回"); settle()
+        land()
         assertTrue(state.carPages.isEmpty())
+        shows("正在存歌，存好 41 首，共 71 首")
+        assertTrue("回到设置里的这一行：${focused()}", focused().startsWith("存歌上车"))
+        assertEquals(null, state.spot)
+    }
+
+    private val hints = listOf("存歌待确认", "空间不够", "首没存下", "存储打不开")
+    private fun hint() = texts(host).firstOrNull { text -> hints.any { text.endsWith(it) } && !text.startsWith("存歌上车：") }
+    private fun back() { host.activity.onBackPressedDispatcher.onBackPressed(); settle() }
+
+    @Test fun homeStaysCleanUnlessSomethingNeedsTheUser() {
+        val waiting = (31L..60L).associateWith { KeepPhase.Pending }
+        val quiet = listOf(KeepProgress(), progress(KeepStatus.Idle, emptyList()), progress(KeepStatus.Saving, everything, waiting), progress(KeepStatus.Paused, everything, waiting), progress(KeepStatus.Complete, everything))
+        open()
+        for (now in quiet) { CarPageKit.show(now); settle(); hides("存歌"); hides("存好"); assertEquals("${now.status}", null, hint()) }
+        CarPageKit.show(progress(KeepStatus.Metered, everything, waiting)); settle()
+        assertEquals("存歌待确认", hint())
+        CarNet.lost(); settle()
+        assertEquals("没网时首页照旧", null, hint())
+        CarNet.back(); settle()
+        assertEquals("存歌待确认", hint())
+        CarPageKit.show(progress(KeepStatus.Saving, everything, waiting)); settle()
+        assertEquals("处理完自己消失", null, hint())
+        CarPageKit.show(progress(KeepStatus.NoSpace, everything, waiting, short = 30, shortBytes = 9)); settle()
+        assertEquals("空间不够", hint())
+        CarPageKit.show(progress(KeepStatus.StorageError, emptyList())); settle()
+        assertEquals("存储打不开", hint())
+    }
+
+    @Test fun aProblemIsRaisedOnceAndANewOneAgain() {
+        fun failed(vararg ids: Long) = progress(KeepStatus.Failed, everything, ids.associateWith { KeepPhase.Failed })
+        CarPageKit.show(failed(1, 2))
+        open()
+        assertEquals("2 首没存下", hint())
+        tap(host, "2 首没存下"); settle()
+        assertEquals(listOf(CarPage.Keep), state.carPages)
+        shows("看是哪几首")
+        back()
+        assertTrue(state.carPages.isEmpty())
+        assertEquals("看过就不再挂着", null, hint())
+        CarPageKit.show(failed(2)); settle()
+        assertEquals("少了不算新的", null, hint())
+        host.close()
+        open()
+        assertEquals("重开也不再提", null, hint())
+        CarPageKit.show(failed(2, 3)); settle()
+        assertEquals("又有一首没存下", "2 首没存下", hint())
+    }
+
+    @Test fun answeringTheNetworkQuestionLetsTheNextOneShow() {
+        val asking = progress(KeepStatus.Metered, everything, (31L..60L).associateWith { KeepPhase.Pending })
+        CarPageKit.show(asking)
+        open()
+        tap(host, "存歌待确认"); settle()
+        back()
+        assertEquals("没答也不再挂着", null, hint())
+        CarPageKit.show(progress(KeepStatus.Offline, everything, (31L..60L).associateWith { KeepPhase.Pending })); settle()
+        CarPageKit.show(asking); settle()
+        assertEquals("过隧道又连上还是同一个问题", null, hint())
+        state.carPages = listOf(CarPage.Keep); settle()
+        tap(host, "这次允许"); back()
+        assertEquals("刚答完不闪出来", null, hint())
+        CarPageKit.show(progress(KeepStatus.Saving, everything, (31L..60L).associateWith { KeepPhase.Pending })); settle()
+        CarPageKit.show(asking); settle()
+        assertEquals("换了网络再问是新的", "存歌待确认", hint())
+    }
+
+    @Test fun keysReachTheHintAndFocusSurvivesWhenItGoes() {
+        CarPageKit.show(progress(KeepStatus.Failed, everything, mapOf(1L to KeepPhase.Failed)))
+        open()
+        input.requestInputMode(InputMode.Keyboard); settle()
+        repeat(12) { focus.moveFocus(FocusDirection.Up); host.advance(4) }
+        assertEquals("从内容往上先到当前页签", "首页", focused())
+        repeat(8) { if (!focused().contains("没存下")) { focus.moveFocus(FocusDirection.Right); host.advance(4) } }
+        assertEquals("1 首没存下", focused())
+        CarPageKit.shoot(host.activity.window, "首页-提示选中")
+        focus.moveFocus(FocusDirection.Left); host.advance(4)
+        assertEquals("设置", focused())
+        focus.moveFocus(FocusDirection.Next); host.advance(4)
+        assertEquals("旋钮也转得到", "1 首没存下", focused())
+        focus.moveFocus(FocusDirection.Down); host.advance(4)
+        assertFalse("往下回到内容：${focused()}", focused().contains("没存下") || focused().isEmpty())
+        repeat(12) { focus.moveFocus(FocusDirection.Up); host.advance(4) }
+        repeat(8) { if (!focused().contains("没存下")) { focus.moveFocus(FocusDirection.Right); host.advance(4) } }
+        CarPageKit.show(progress(KeepStatus.Complete, everything)); settle()
+        assertEquals(null, hint())
+        assertEquals("提醒没了，焦点回到导航", "首页", focused())
+        focus.moveFocus(FocusDirection.Down); host.advance(4)
+        val content = focused()
+        CarPageKit.show(progress(KeepStatus.Failed, everything, mapOf(2L to KeepPhase.Failed))); settle()
+        assertEquals("出现时不抢焦点", content, focused())
+        CarPageKit.show(progress(KeepStatus.Complete, everything)); settle()
+        assertEquals("焦点不在提醒上就不动", content, focused())
+        CarPageKit.show(progress(KeepStatus.Failed, everything, mapOf(2L to KeepPhase.Failed))); settle()
+        repeat(12) { focus.moveFocus(FocusDirection.Up); host.advance(4) }
+        repeat(8) { if (!focused().contains("没存下")) { focus.moveFocus(FocusDirection.Right); host.advance(4) } }
+        state.carPages = listOf(CarPage.Keep); land()
+        assertEquals("进存歌页后焦点在页里", "全部重试", focused())
+    }
+
+    /** 有没有提醒，导航和内容都在原处；提醒不碰到导航。带「文件夹」时最挤。 */
+    @Test fun hintLeavesNavigationAndContentWhereTheyWere() {
+        for ((w, h) in listOf(1920 to 1080, 1920 to 720, 2560 to 720, 1080 to 1920)) for (size in listOf(CarSize.Auto, CarSize.Huge)) for (folders in listOf(false, true)) {
+            RuntimeEnvironment.setQualifiers("w${w}dp-h${h}dp-${if (w > h) "land" else "port"}-mdpi")
+            CarMode.choose(app, size)
+            shelve()
+            state.shelf = state.shelf!!.copy(foldersEnabled = folders, foldersAvailable = folders)
+            CarPageKit.show(progress(KeepStatus.Complete, everything))
+            open()
+            val name = "$w×$h-${size.key}${if (folders) "-文件夹" else ""}"
+            fun places() = CarPageKit.nodes(host.activity.window).filter { it.text in listOf("首页", "文件夹", "搜索", "榜单", "跟随", "设置", "随便听听", "发现") }.map { it.text to it.bounds }
+            val calm = places()
+            CarPageKit.shoot(host.activity.window, "$name-首页-平时")
+            CarPageKit.show(progress(KeepStatus.Metered, everything, (31L..60L).associateWith { KeepPhase.Pending })); settle()
+            CarPageKit.shoot(host.activity.window, "$name-首页-有提示")
+            val scale = carDensity(w, h, w, h, size)
+            val pill = CarPageKit.nodes(host.activity.window).first { it.text == "存歌上车：存歌待确认" }.clickable!!
+            assertEquals(name, calm.map { it.first }, places().map { it.first })
+            for ((was, now) in calm zip places()) if (was.first != "设置") assertEquals("$name ${was.first}", was, now)
+            val last = places().filter { it.first in listOf("跟随", "设置") }.maxOf { it.second.right }
+            assertTrue("$name 碰到导航 $pill $last", pill.left >= last - 1)
+            assertTrue("$name 太小或出屏 $pill", pill.height >= 48 * scale - 2 && pill.width >= 48 * scale - 2 && pill.right <= w)
+            host.close()
+        }
     }
 
     @Test fun meteredAsksAndEachChoiceDoesWhatItSays() {
@@ -448,8 +579,20 @@ class CarPagesTest {
             CarPageKit.stored(((1L..30L) + (61L..71L) + (100L..104L)).map { song(it) })
             CarPageKit.show(progress(KeepStatus.Metered, everything, (31L..60L).associateWith { KeepPhase.Pending }))
             state.carPages = emptyList()
+            CarPageKit.unseen(app)
             open()
             check("首页")
+            state.section = TvSection.Mine
+            land()
+            tap(host, "车机模式"); land()
+            // 不滚动就整行都在屏里，排在开关前面
+            val page = CarPageKit.nodes(host.activity.window)
+            val entry = page.first { it.text == "存歌上车" }.clickable!!
+            assertTrue("$w×$h ${size.key} 入口要滚才看得全 $entry", entry.height >= 48 * carDensity(w, h, w, h, size) - 2 && entry.bottom < h * .95f)
+            assertTrue("入口在开关前面", entry.bottom <= page.first { it.text == "打开" }.bounds.top)
+            shows("存歌在等你确认网络")
+            check("设置入口")
+            state.section = TvSection.Home
             state.carPages = listOf(CarPage.Keep)
             check("存歌")
             CarPageKit.show(progress(KeepStatus.NoSpace, everything, (31L..60L).associateWith { KeepPhase.Pending }, short = 30, shortBytes = 216_000_000))
