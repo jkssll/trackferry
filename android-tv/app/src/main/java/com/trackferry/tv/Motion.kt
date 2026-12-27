@@ -27,7 +27,6 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
 
 internal enum class MotionMode(val label: String, val description: String) {
     Auto("自动", "根据流畅度调整，优先保留画面效果"),
@@ -37,7 +36,7 @@ internal enum class MotionMode(val label: String, val description: String) {
 
 internal enum class MotionTier { Full, Reduced, Simple }
 
-/** 只看实际到达的 vsync，不拿有意跳过的绘制帧计时。每个窗口至少两秒。 */
+/** 每个窗口按实际经过的时间走，只有指定绘制后的下一帧参与耗时平均。 */
 internal class Motion(private val changed: (Motion) -> Unit = {}) {
     var tier by mutableStateOf(MotionTier.Full)
         private set
@@ -61,12 +60,11 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
     private var triedFull = false
     private var retryAfter = 0L
     private var warmup = 4_500_000_000L
+    private var elapsed = 0L
     private var frames = 0
     private var total = 0L
     private var slow = 0
     private var smooth = 0
-
-    val sampling get() = automatic && tier != MotionTier.Simple
 
     fun configure(mode: MotionMode, lowRam: Boolean, animations: Boolean, refresh: Float) {
         hz = refresh.takeIf { it.isFinite() && it > 0f } ?: 60f
@@ -97,6 +95,7 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
             change(MotionTier.Reduced)
         }
         warmup = maxOf(warmup, 2_000_000_000L)
+        elapsed = 0L
         frames = 0
         total = 0L
         slow = 0
@@ -111,17 +110,25 @@ internal class Motion(private val changed: (Motion) -> Unit = {}) {
         smooth = 0
     }
 
-    fun frame(ns: Long) {
-        if (!sampling) return
+    fun frame(ns: Long, measured: Boolean = true) {
+        if (!automatic || tier == MotionTier.Simple) return
         if (ns !in 1..250_000_000L) { interrupt(); return }
         if (tier == MotionTier.Reduced && recoveryWait > 0) recoveryWait -= ns
         if (warmup > 0L) { warmup -= ns; return }
-        frames++
-        total += ns
-        if (total < 2_000_000_000L) return
-        averageNs = total / frames
+        elapsed += ns
+        if (measured) { frames++; total += ns }
+        if (elapsed < 2_000_000_000L) return
+        // 最慢的背景降频后约每 160ms 更新一次。连六次都没采到就不判断流畅度。
+        val enough = frames >= 6
+        if (enough) averageNs = total / frames
+        elapsed = 0L
         frames = 0
         total = 0L
+        if (!enough) {
+            slow = 0
+            smooth = 0
+            return
+        }
         // 降频后，只有持续低于约 12 fps、且确实落后于屏幕很多，才停掉装饰动效。
         val limit = if (tier == MotionTier.Full) maxOf(28_000_000L, period * 17 / 10) else maxOf(83_000_000L, period * 5 / 2)
         slow = if (averageNs > limit) slow + 1 else 0
@@ -202,33 +209,26 @@ internal class MotionFrames(val motion: Motion) {
         listeners.forEach { it.last = 0L }
     }
 
-    /** 只在发出绘制请求后的紧邻一帧测耗时。其余时候可睡到下一次绘制前。 */
-    fun frame(time: Long): Long {
+    fun frame(time: Long) {
         if (last != 0L && time - last !in 1..250_000_000L) pause()
-        val sample = focused && dialogs == 0 && samplers > 0 && motion.sampling
-        if (measureNext && sample) motion.frame(time - last)
+        val sample = focused && dialogs == 0 && samplers > 0
+        if (last != 0L && sample) motion.frame(time - last, measureNext)
         last = time
         sampled = false
         now = time
         measureNext = false
-        var wait = 200_000_000L
         for (i in listeners.indices) {
             val tick = listeners[i]
             val interval = if (tick.media) tick.interval else motion.interval(tick.interval)
             if (tick.last == 0L) tick.last = time
             val dt = time - tick.last
-            if (dt == 0L || dt < interval) {
-                wait = minOf(wait, interval - dt)
-                continue
-            }
+            if (dt == 0L || dt < interval) continue
             tick.last = time
-            wait = minOf(wait, interval)
-            measureNext = sample
+            if (tick.sample && sample) measureNext = true
             // 给主动降频留一帧取整余量，卡住时仍限制单步；媒体位置读播放器的真时间。
             val limit = maxOf(tick.maxStep, interval + maxOf(motion.period, 20_000_000L))
             with(tick.draw) { render(minOf(dt, limit) / 1e9f) }
         }
-        return if (measureNext || wait <= motion.period) 0 else (wait - motion.period / 2) / 1_000_000L
     }
 }
 
@@ -278,10 +278,7 @@ internal fun MotionHost(content: @Composable () -> Unit) {
     LaunchedEffect(frames, running) {
         frames.pause()
         val advance = frames::frame
-        if (running) while (true) {
-            val sleep = withFrameNanos(advance)
-            if (sleep > 0) delay(sleep)
-        }
+        if (running) while (true) withFrameNanos(advance)
     }
     val effects by remember(frames) { derivedStateOf { frames.motion.tier != MotionTier.Simple } }
     CompositionLocalProvider(LocalFrames provides frames, LocalGlassEffects provides effects, content = content)

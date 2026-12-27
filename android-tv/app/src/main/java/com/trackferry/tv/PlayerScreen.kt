@@ -17,10 +17,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -552,12 +548,14 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val hasCover = panel == PlayerPanel.Main || (!tall && (panel == PlayerPanel.Lyrics || panel == PlayerPanel.Queue))
         val hasWave = hasCover && !low && panel != PlayerPanel.Queue
         val reactive = (hasCover && effects && style.cover != StageCover.Original) || (hasWave && style.wave.usesBands)
-        val motion = rememberStageMotion(visible && reactive, playback.playing, hasCover && effects && style.cover == StageCover.Vinyl)
         val showTime = panel == PlayerPanel.Main || panel == PlayerPanel.Lyrics
+        // 队列等面板没有进度时钟，仍需统计正在绘制的背景和唱片。
+        val motion = rememberStageMotion(visible && reactive, playback.playing,
+            hasCover && effects && style.cover == StageCover.Vinyl, sample = !stageOpen && !showTime)
         MotionTick(visible && showTime && playback.playing, interval = 31_000_000L, sample = !stageOpen, media = true) {
             position.longValue = player.currentPosition.coerceAtLeast(0)
         }
-        PlayerScene(style.scene, bitmap, tone, playback.playing && visible, sample = false)
+        PlayerScene(style.scene, bitmap, tone, playback.playing && visible, sample = !stageOpen)
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -942,34 +940,6 @@ internal enum class StageLyrics(override val id: String, override val label: Str
     Classic("classic", "居中"), Left("left", "左对齐"), Large("stage", "大字"), Air("air", "轻盈"),
 }
 
-/** DstIn 必须只作用在歌词上，否则会擦掉下面流动的背景。按视口坐标给两端的行
- * 单独做遮罩，中央逐字扫色不再让整个列表反复离屏合成。平移和模糊都算在渐隐之前。 */
-private class LyricFade(private val inset: Float, private val height: Float) {
-    private val mask = Brush.verticalGradient(0f to Color.Transparent, inset to Color.Black,
-        1f - inset to Color.Black, 1f to Color.Transparent, endY = height)
-
-    fun Modifier.row(list: LazyListState, index: Int, opacity: () -> Float, shift: () -> Float): Modifier {
-        fun edge(yShift: Float): Float? {
-            val layout = list.layoutInfo
-            val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return null
-            val y = item.offset - layout.viewportStartOffset + yShift
-            return if (y < height * inset || y + item.size > height * (1f - inset)) y else null
-        }
-        return graphicsLayer {
-            translationY = shift()
-            alpha = opacity()
-            compositingStrategy = if (edge(translationY) == null) CompositingStrategy.Auto else CompositingStrategy.Offscreen
-        }.drawWithContent {
-            drawContent()
-            val y = edge(shift()) ?: return@drawWithContent
-            val viewport = list.layoutInfo.viewportSize
-            translate(top = -y) {
-                drawRect(mask, size = Size(viewport.width.toFloat(), viewport.height.toFloat()), blendMode = BlendMode.DstIn)
-            }
-        }
-    }
-}
-
 /**
  * The song's lines flowing past by themselves: the line being sung is large, warm and lit, the
  * rest fade with their distance and towards both edges. Every change is a layer property
@@ -1027,9 +997,13 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
         }
         val sung = remember(tone) { lerp(Color(0xFFFFD9B8), tone, .18f) }
         val inset = if (centered) (top / maxHeight.coerceAtLeast(1.dp)).coerceIn(.05f, .30f) else .30f
-        val viewport = constraints.maxHeight.toFloat()
-        val fade = remember(inset, viewport) { LyricFade(inset, viewport) }
-        LazyColumn(Modifier.fillMaxSize().clipToBounds(),
+        // 换句时各行独立平移，字形也可能伸出行框。等整列画完再渐隐，避免按行裁掉笔画。
+        val fade = remember(inset) { Brush.verticalGradient(0f to Color.Transparent, inset to Color.Black, 1f - inset to Color.Black, 1f to Color.Transparent) }
+        LazyColumn(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(fade, blendMode = BlendMode.DstIn)
+            },
             state = list, userScrollEnabled = hands,
             contentPadding = PaddingValues(top = top, bottom = tail),
             verticalArrangement = Arrangement.spacedBy(spacing)) {
@@ -1049,17 +1023,15 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
                 }
                 val alignment = if (centered) Modifier.fillMaxWidth() else Modifier
                 val measure = if (centered && i == focus.coerceAtLeast(0)) Modifier.onSizeChanged { activeHeight = it.height } else Modifier
-                val row = with(fade) {
-                    alignment.then(measure).row(list, i, { if (coming) 1f else alpha }) { jump.px * carry.value }
-                }
-                Column(row.graphicsLayer {
+                Column(alignment.then(measure).graphicsLayer {
+                    translationY = jump.px * carry.value
                     if (Build.VERSION.SDK_INT >= 31 && blur > .3f) renderEffect = BlurEffect(blur, blur, TileMode.Decal)
                 }, horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
                 if (coming) RestDots(rest!!, position, offset, font, playing)
                 var sweep by remember { mutableStateOf<Pair<TextLayoutResult, List<SweepRow>>?>(null) }
                 val ink = if (lit) remember(sung) { SweepInk(sung) } else null
                 Text(line.text, alignment.graphicsLayer {
-                    this.alpha = if (coming) alpha else 1f; scaleX = scale; scaleY = scale
+                    this.alpha = alpha; scaleX = scale; scaleY = scale
                     transformOrigin = TransformOrigin(if (centered) .5f else 0f, .5f)
                 }.then(if (ink == null) Modifier else Modifier.drawWithContent {
                     val (layout, rows) = sweep ?: return@drawWithContent

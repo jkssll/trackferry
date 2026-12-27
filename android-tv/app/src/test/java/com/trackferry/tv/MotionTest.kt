@@ -176,25 +176,61 @@ class MotionTest {
         assertEquals(MotionTier.Full, motion.tier)
     }
 
-    @Test fun mediaKeepsItsCadenceWithoutWakingOnEveryVsync() {
-        motion.configure(MotionMode.Simple, false, true, 60f)
-        val frames = MotionFrames(motion)
-        var media = 0
-        var draws = 0
-        var requests = 0
-        var wake = 0L
-        frames.add(MotionFrames.Tick(31_000_000L, false, media = true) { media++ })
-        frames.add(MotionFrames.Tick(0L, false) { draws++ })
-        repeat(121) {
-            val time = 1L + it * 16_666_667L
-            if (time >= wake) {
-                wake = time + frames.frame(time) * 1_000_000L
-                requests++
-            }
+    @Test fun mediaKeepsItsCadenceAt60And120HzEvenInSimple() {
+        for (hz in listOf(60, 120)) {
+            motion.configure(MotionMode.Simple, false, true, hz.toFloat())
+            val frames = MotionFrames(motion)
+            val media = mutableListOf<Long>()
+            var draws = 0
+            frames.add(MotionFrames.Tick(31_000_000L, false, media = true) { media += now })
+            frames.add(MotionFrames.Tick(0L, false) { draws++ })
+            repeat(hz * 2 + 1) { frames.frame(1L + it * 1_000_000_000L / hz) }
+            assertEquals(60, media.size)
+            assertTrue(media.zipWithNext().all { (a, b) -> b - a in 33_333_333L..33_333_334L })
+            assertEquals(if (hz == 60) 15 else 16, draws)
         }
-        assertEquals(60, media)
-        assertEquals(15, draws)
-        assertTrue(requests < 80)
+    }
+
+    @Test fun sparseBackgroundUsesRealTimeForWarmupAndRecoveryBackoff() {
+        val frames = MotionFrames(motion)
+        frames.add(MotionFrames.Tick(80_000_000L, true) {})
+        var time = 1L
+        fun play(seconds: Int, step: Long) {
+            val end = time + seconds * 1_000_000_000L
+            while (time < end) { time += step; frames.frame(time) }
+        }
+        play(12, 40_000_000L)
+        assertEquals(MotionTier.Reduced, motion.tier)
+        play(14, 16_666_667L)
+        assertEquals(MotionTier.Full, motion.tier)
+        play(10, 40_000_000L)
+        assertEquals(MotionTier.Reduced, motion.tier)
+        play(60, 16_666_667L)
+        assertEquals(MotionTier.Reduced, motion.tier)
+        play(120, 16_666_667L)
+        assertEquals(MotionTier.Full, motion.tier)
+    }
+
+    @Test fun decorationCannotDiluteSlowBackgroundSamples() {
+        val frames = MotionFrames(motion)
+        var redraw = false
+        frames.add(MotionFrames.Tick(80_000_000L, true) { redraw = true })
+        frames.add(MotionFrames.Tick(0, false) {})
+        var time = 1L
+        repeat(800) {
+            time += if (redraw) 40_000_000L else 16_666_667L
+            redraw = false
+            frames.frame(time)
+        }
+        assertEquals(MotionTier.Reduced, motion.tier)
+        assertEquals(40_000_000L, motion.averageNs)
+    }
+
+    @Test fun isolatedSamplesCannotDecideATier() {
+        val frames = MotionFrames(motion)
+        frames.add(MotionFrames.Tick(1_000_000_000L, true) {})
+        repeat(3200) { frames.frame(1L + it * 100_000_000L) }
+        assertEquals(MotionTier.Full, motion.tier)
     }
 
     @Test fun emptyFramesDoNotCountAsSmoothAfterDrawing() {

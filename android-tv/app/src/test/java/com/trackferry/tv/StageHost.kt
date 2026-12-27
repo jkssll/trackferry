@@ -19,9 +19,7 @@ import java.time.Duration
 internal class StageHost(scale: Float = 1f) {
     val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     val activity: ComponentActivity = controller.get()
-    var requests = 0
-        private set
-    private val clock = BroadcastFrameClock { requests++ }
+    private val clock = BroadcastFrameClock()
     private val scope = CoroutineScope(Dispatchers.Main.immediate + clock + object : MotionDurationScale {
         override val scaleFactor: Float = scale
     })
@@ -39,11 +37,11 @@ internal class StageHost(scale: Float = 1f) {
         }
     }
 
-    fun advance(frames: Int = 12) {
+    fun advance(frames: Int = 12, stepNs: Long = 40_000_000L) {
         repeat(frames) {
             Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
-            time += 40_000_000L
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofNanos(stepNs))
+            time += stepNs
             clock.sendFrame(time)
         }
     }

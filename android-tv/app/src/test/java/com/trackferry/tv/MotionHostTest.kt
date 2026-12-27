@@ -14,6 +14,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -212,16 +216,96 @@ class MotionHostTest {
         } finally { host.close() }
     }
 
-    @Test fun simpleDoesNotRequestEveryDisplayFrame() {
-        val host = StageHost(0f)
+    @Test fun followClampsTheFirstVisiblePositionAndRemovesHiddenBubbles() {
+        val host = StageHost()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = if (chain.request().url.encodedPath.endsWith("/follow/test")) {
+                """{"state":"playing","song":{"title":"Lake"},"position_ms":29000,"duration_ms":30000}"""
+            } else "{}"
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+        val nas = NasConnection(CarPageKit.link(), http)
+        val bubble = TvComment(1, "Guest", "Ripple", 0, 0)
+        nas.commentCache.put("Lake\u0001\u0001", TvComments.None.copy(items = listOf(bubble)))
+        host.show { TvFollowScreen(nas, FollowTarget("test", "Dock", "tv"), {}, {}) }
+        try {
+            repeat(20) {
+                if (bubble.text !in CarPageKit.texts(host)) {
+                    Thread.sleep(10)
+                    host.advance(2)
+                }
+            }
+            assertTrue(bubble.text in CarPageKit.texts(host))
+            host.controller.pause().stop()
+            host.advance(3)
+            val hidden = CarPageKit.texts(host)
+            host.advance(1, 8_000_000_000L)
+            host.controller.restart().start().resume()
+            // 逐帧查回到前台的第一小段，不能等下一次 33ms 更新把错误的首帧盖掉。
+            repeat(6) {
+                host.advance(1, 5_000_000L)
+                val times = CarPageKit.texts(host).filter { it.matches(Regex("0:[0-9]{2}")) }
+                assertTrue("$times", times.size == 2 && times.all { it <= clock(30_000L) })
+            }
+            assertTrue(bubble.text !in hidden)
+        } finally { host.close() }
+    }
+
+    @Test fun mediaDeadlineDoesNotSlipAt60Or120Hz() {
+        for (hz in listOf(60, 120)) {
+            val host = StageHost()
+            val display = host.activity.window.decorView.display
+            val before = display.refreshRate
+            shadowOf(display).setRefreshRate(hz.toFloat())
+            val media = mutableListOf<Long>()
+            host.show { MotionTick(true, interval = 31_000_000L, media = true) { media += now } }
+            try {
+                host.advance(hz * 2, 1_000_000_000L / hz)
+                assertTrue("$hz Hz", media.size >= 57)
+                assertTrue("$hz Hz", media.zipWithNext().all { (a, b) -> b - a in 33_333_330L..33_333_334L })
+            } finally {
+                shadowOf(display).setRefreshRate(before)
+                host.close()
+            }
+        }
+    }
+
+    @Test fun switchingFromSimpleToFullDoesNotWaitForTheOldDeadline() {
+        val host = StageHost()
+        ScreenSettings.choose(host.activity, MotionMode.Simple)
         var ticks = 0
         host.show { MotionTick(true) { ticks++ } }
         try {
+            val period = 16_666_667L
+            repeat(14) { if (ticks == 0) host.advance(1, period) }
+            assertEquals(1, ticks)
+            assertEquals(MotionTier.Simple, host.motion.tier)
+            val before = ticks
+            ScreenSettings.choose(host.activity, MotionMode.Full)
+            host.advance(2, period)
+            assertEquals(MotionTier.Full, host.motion.tier)
+            assertTrue(ticks > before)
+        } finally {
+            ScreenSettings.choose(host.activity, MotionMode.Auto)
+            host.close()
+        }
+    }
+
+    @Test fun moderateStallDuringReducedBackgroundDoesNotSwallowTheNextDraw() {
+        val host = StageHost()
+        var ticks = 0
+        host.show { MotionTick(true, interval = 80_000_000L) { ticks++ } }
+        try {
             host.advance()
-            val start = host.requests
-            host.advance(60)
-            assertTrue("ticks=$ticks", ticks in 19..25)
-            assertTrue("requests=" + (host.requests - start), host.requests - start < 40)
+            repeat(300) { host.motion.frame(40_000_000L) }
+            assertEquals(MotionTier.Reduced, host.motion.tier)
+            val before = ticks
+            repeat(12) { if (ticks == before) host.advance(1, 16_666_667L) }
+            assertEquals(before + 1, ticks)
+            host.advance(9, 16_666_667L)
+            host.advance(1, 110_000_000L)
+            assertEquals(before + 2, ticks)
         } finally { host.close() }
     }
 

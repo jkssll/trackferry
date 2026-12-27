@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -43,6 +44,7 @@ internal fun PlayerWave(
     modifier: Modifier, style: StageWave, playing: Boolean, animate: Boolean, tone: Color,
     motion: StageMotion, originalTone: Color, points: Int = 28,
 ) {
+    val mask = if (style == StageWave.Blocks) remember { LevelMask() } else null
     when (style) {
         StageWave.Off -> return
         StageWave.Ridge -> SpectrumWave(modifier, playing, originalTone, points, animate)
@@ -51,8 +53,11 @@ internal fun PlayerWave(
             // 进度条上方原有的 72% 高度。其余的空间留给小鱼，短屏也不侵占歌词。
             val width = size.width.coerceAtLeast(1f)
             val height = (size.height * .72f).coerceAtLeast(1f)
-            val draw = if (style == StageWave.Flow) ribbons(width, height, density, tone, motion)
-                else columns(style, width, height, density, tone, motion)
+            val draw = when {
+                mask != null -> blocks(mask, width, height, density, tone, motion)
+                style == StageWave.Flow -> ribbons(width, height, density, tone, motion)
+                else -> columns(style, width, height, density, tone, motion)
+            }
             onDrawBehind {
                 motion.observe()
                 draw()
@@ -64,7 +69,6 @@ internal fun PlayerWave(
 private fun columns(style: StageWave, w: Float, h: Float, dp: Float, tone: Color, s: StageMotion): DrawScope.() -> Unit {
     val count = when (style) {
         StageWave.Bars -> (w / dp / 8).toInt().coerceIn(42, 192)
-        StageWave.Blocks -> (w / dp / 14).toInt().coerceIn(32, 148)
         StageWave.Mirror -> (w / dp / 10).toInt().coerceIn(52, 180)
         else -> (w / dp / 7).toInt().coerceIn(64, 220)
     }
@@ -73,7 +77,6 @@ private fun columns(style: StageWave, w: Float, h: Float, dp: Float, tone: Color
     return when (style) {
         StageWave.Mirror -> mirror(count, step, h, dp, colors(), s)
         StageWave.Dots -> dots(count, step, h, colors(), s)
-        StageWave.Blocks -> blocks(count, step, h, dp, tone, s)
         else -> {
             val colors = Array(count) { spectral(tone, it / (count - 1f)) }
             val bar = minOf(step * .21f, 2.4f * dp)
@@ -185,21 +188,43 @@ private fun dots(count: Int, step: Float, h: Float, colors: IntArray, s: StageMo
     }
 }
 
-private fun blocks(count: Int, step: Float, h: Float, dp: Float, tone: Color, s: StageMotion): DrawScope.() -> Unit {
-    val colors = IntArray(9) { spectral(tone, .05f + it / 8f * .9f).toArgb() }
+/** 电平轮廓只跟像素尺寸和密度有关，换歌或封面取色只换画笔。 */
+private class LevelMask {
+    private var size = Size.Zero
+    private var density = 0f
+    private lateinit var bitmap: Bitmap
+
+    fun forSize(w: Float, h: Float, dp: Float, count: Int): Bitmap {
+        if (size != Size(w, h) || density != dp) {
+            size = Size(w, h)
+            density = dp
+            bitmap = levelMask(count, w / count, h, dp)
+        }
+        return bitmap
+    }
+}
+
+private fun levelMask(count: Int, step: Float, h: Float, dp: Float): Bitmap {
     val bw = minOf(11 * dp, step * .65f)
     val bh = h / 9f * .68f
     val corner = minOf(2.2f * dp, bw / 2, bh / 2)
-    // 按实际像素缓存一次圆角轮廓，每像素一个字节。每帧只贴亮格，同行连续亮格合成一次。
     val mask = createBitmap((count * step).roundToInt(), h.roundToInt(), Bitmap.Config.ALPHA_8)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     val cells = android.graphics.Path()
     for (i in 0 until count) for (k in 0..8) {
         val x = step * (i + .5f) - bw / 2
         val y = h - h / 9 * (k + .5f) - bh / 2
         cells.addRoundRect(x, y, x + bw, y + bh, corner, corner, android.graphics.Path.Direction.CW)
     }
-    android.graphics.Canvas(mask).drawPath(cells, paint)
+    android.graphics.Canvas(mask).drawPath(cells, Paint(Paint.ANTI_ALIAS_FLAG))
+    return mask
+}
+
+private fun blocks(cache: LevelMask, w: Float, h: Float, dp: Float, tone: Color, s: StageMotion): DrawScope.() -> Unit {
+    val count = (w / dp / 14).toInt().coerceIn(32, 148)
+    val step = w / count
+    val mask = cache.forSize(w, h, dp, count)
+    val colors = IntArray(9) { spectral(tone, .05f + it / 8f * .9f).toArgb() }
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     val rect = Rect()
     val levels = FloatArray(count)
     val peaks = IntArray(count)

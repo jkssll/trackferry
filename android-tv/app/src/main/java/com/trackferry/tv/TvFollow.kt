@@ -247,11 +247,12 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
             else -> position.longValue + off / 2 // 小偏差每次收一半，几次就收拢，不跳行
         }
         anchorKey = songKey
-        position.longValue = start
+        // 回到前台时还在用上次的设备回报，第一帧也不能走过曲尾。
+        val end = d.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        position.longValue = start.coerceAtMost(end)
         while (d.playing) {
             delay(33)
-            val moved = start + SystemClock.elapsedRealtime() - at
-            position.longValue = if (d.duration > 0) moved.coerceAtMost(d.duration) else moved
+            position.longValue = (start + SystemClock.elapsedRealtime() - at).coerceAtMost(end)
         }
     }
     var lyrics by remember(nas, songKey) { mutableStateOf<TrackLyrics?>(null) }
@@ -354,7 +355,7 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                                 GlowCover(seed, art, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
                                     val b = breath.floatValue; scaleX = b; scaleY = b
                                 }, radius = 20, glow = if (short) 22.dp else 40.dp)
-                                if (!short) CommentBubbles(talk.items, Modifier.matchParentSize(), d.playing)
+                                if (visible && !short) CommentBubbles(talk.items, Modifier.matchParentSize(), d.playing)
                             }
                         }
                         val words: @Composable (Modifier) -> Unit = { room ->

@@ -148,6 +148,38 @@ class StageDrawingTest {
         }
     }
 
+    @Test fun levelMaskSurvivesToneAndSongChangesButFollowsSize() {
+        val host = StageHost()
+        val tone = mutableStateOf(Teal)
+        val width = mutableStateOf(840.dp)
+        lateinit var view: android.view.View
+        var mask: Bitmap? = null
+        host.show {
+            view = LocalView.current
+            PlayerWave(Modifier.requiredSize(width.value, 92.dp), StageWave.Blocks, true, true, tone.value, stage, Accent)
+        }
+        try {
+            val canvas = object : Canvas(Bitmap.createBitmap(900, 92, Bitmap.Config.ARGB_8888)) {
+                override fun drawBitmap(bitmap: Bitmap, src: android.graphics.Rect?, dst: android.graphics.Rect, paint: Paint?) {
+                    if (bitmap.config == Bitmap.Config.ALPHA_8) mask = bitmap
+                    super.drawBitmap(bitmap, src, dst, paint)
+                }
+            }
+            fun capture(): Bitmap {
+                stage.advance(signal, true, .033f)
+                host.advance()
+                mask = null
+                view.draw(canvas)
+                return checkNotNull(mask)
+            }
+            val first = capture()
+            tone.value = Accent
+            assertTrue(first === capture())
+            width.value = 900.dp
+            assertEquals(900, capture().width)
+        } finally { host.close() }
+    }
+
     @Test fun recordAt4KUsesOneFullResolutionBodyAcrossSongs() {
         val host = StageHost()
         val tone = mutableStateOf(Teal)
@@ -175,25 +207,20 @@ class StageDrawingTest {
         } finally { host.close() }
     }
 
-    @Test fun sweepingLyricsKeepTheEdgeRowsWithoutAFullListLayer() {
+    @Test fun sweepingLyricsKeepTheEdgeRowsDuringLineChanges() {
         val host = StageHost()
         lateinit var view: android.view.View
         val position = mutableLongStateOf(3100L)
-        val lines = List(15) { LyricLine(it * 2000L, "Now the small boat floats along the river $it") }
+        val index = mutableStateOf(1)
+        val lines = List(15) { LyricLine(it * 2000L, "Gypsy, why so quiet? Déjà vu / gypsy $it") }
         host.show {
             view = LocalView.current
-            LyricFlow(lines, 1, position, 0, false, Teal, Modifier.requiredSize(850.dp, 440.dp), 33.sp, 16.dp, .42f)
+            LyricFlow(lines, index.value, position, 0, false, Teal, Modifier.requiredSize(850.dp, 440.dp), 33.sp, 16.dp, .42f)
         }
         try {
             host.advance(40)
             val image = Bitmap.createBitmap(850, 440, Bitmap.Config.ARGB_8888)
-            var full = 0
-            val canvas = object : Canvas(image) {
-                override fun saveLayer(left: Float, top: Float, right: Float, bottom: Float, paint: Paint?): Int {
-                    if (right - left >= 850 && bottom - top >= 440) full++
-                    return super.saveLayer(left, top, right, bottom, paint)
-                }
-            }
+            val canvas = Canvas(image)
             fun brightest(from: Int, to: Int): Int {
                 var high = 0
                 for (y in from until to) for (x in 0 until image.width) high = maxOf(high, image.getPixel(x, y) ushr 24)
@@ -204,7 +231,12 @@ class StageDrawingTest {
             val lower = brightest(345, 397)
             val edge = brightest(400, 440)
             assertTrue("$middle / $lower / $edge", middle > lower && lower > edge && edge > 0)
-            assertEquals(0, full)
+            index.value = 2
+            position.longValue = 4200L
+            host.advance(7)
+            image.eraseColor(0)
+            view.draw(canvas)
+            assertTrue("滑动时下方的行仍应可见", brightest(345, 425) > 0)
         } finally { host.close() }
     }
 

@@ -102,11 +102,11 @@ internal class StageMotion {
 }
 
 @Composable
-internal fun rememberStageMotion(enabled: Boolean, playing: Boolean, vinyl: Boolean): StageMotion {
+internal fun rememberStageMotion(enabled: Boolean, playing: Boolean, vinyl: Boolean, sample: Boolean = false): StageMotion {
     val motion = remember { StageMotion() }
     var coast by remember(playing) { mutableStateOf(!playing && motion.time > 0f) }
     val start = remember(playing) { motion.time }
-    MotionTick(enabled && (playing || coast), interval = 31_000_000L, maxStep = 80_000_000L) { dt ->
+    MotionTick(enabled && (playing || coast), interval = 31_000_000L, sample = sample && playing, maxStep = 80_000_000L) { dt ->
         motion.advance(if (playing) spectrum() else null, playing, dt, vinyl)
         if (!playing && motion.time - start >= 2.65f) coast = false
     }
