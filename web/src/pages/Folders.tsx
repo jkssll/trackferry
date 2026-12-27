@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { api, ApiError, type Device, type FolderBreadcrumb, type FolderDetailResponse, type FolderNode, type FolderTreeResponse, type PlaylistListening } from '../api';
 import { Cover } from '../components/Cover';
-import { WindowedList } from '../components/WindowedList';
+import { More, useGrow } from '../components/More';
 import { Notice } from '../components/Notice';
 import { ListAbout } from '../components/ListAbout';
 import { Pick } from '../components/Pick';
@@ -29,6 +29,7 @@ const SIDEBAR_OPEN_KEY = 'tf-folders-sidebar-open';
 const CHILD_LAYOUT_KEY = 'tf-folders-child-layout';
 const TREE_ROW_H = 36;
 const TREE_OVERSCAN = 8;
+const CHILD_PAGE_SIZE = 36;
 const n = (v: number) => v.toLocaleString('zh-CN');
 
 const readWidth = () => {
@@ -723,7 +724,9 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
   const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const [detailRevision, setDetailRevision] = useState(0);
+  const [childShown, setChildShown] = useState(CHILD_PAGE_SIZE);
   const crumbsRef = useRef<HTMLElement>(null);
+  const { shown, grow, reset } = useGrow();
   const cardPlayer = usePlayOn(devices);
 
   const activeID = folderId || tree?.root_id || '';
@@ -743,6 +746,7 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
   useEffect(() => {
     setTrackQuery('');
     setTrackSort('');
+    setChildShown(CHILD_PAGE_SIZE);
   }, [activeID]);
   useBackdrop(leadCover ? songPicture({ title: detail.folder.name, artist: detail.folder.source_name ?? '', cover: leadCover }) : undefined);
 
@@ -751,12 +755,14 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
     setTrackQuery('');
     setTrackSort('');
     setNotFound(false);
+    setChildShown(CHILD_PAGE_SIZE);
+    reset();
     if (!id || id === tree?.root_id) {
       navigate({ page: 'library', kind: 'folders' });
     } else {
       navigate({ page: 'library', kind: 'folder', id });
     }
-  }, [navigate, tree?.root_id]);
+  }, [navigate, reset, tree?.root_id]);
 
   // Alt + Up 快速返回上一级目录
   useEffect(() => {
@@ -1191,9 +1197,9 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
                       </div>
                     </div>
                   </header>
-                  <WindowedList as="ul" items={detail.children} className={`folder-grid ${childLayout === 'list' ? 'is-list' : 'is-gallery'}`}>
-                    {(child, _, aria) => (
-                      <li key={child.id} {...aria} className="folder-card">
+                  <ul className={`folder-grid ${childLayout === 'list' ? 'is-list' : 'is-gallery'}`}>
+                    {detail.children.slice(0, childShown).map((child) => (
+                      <li key={child.id} className="folder-card">
                         <a
                           className="folder-card-link"
                           href={href({ page: 'library', kind: 'folder', id: child.id })}
@@ -1231,8 +1237,11 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
                           </div>
                         )}
                       </li>
-                    )}
-                  </WindowedList>
+                    ))}
+                  </ul>
+                  {detail.children.length > childShown && (
+                    <More onMore={() => setChildShown((v) => v + CHILD_PAGE_SIZE)} />
+                  )}
                   {cardPlayer.toast}
                 </section>
               )}
@@ -1259,15 +1268,18 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
                   {filteredTracks.length === 0 ? (
                     <p className="muted">当前目录下没有匹配的歌曲。</p>
                   ) : (
-                    <Tracks
-                      tracks={filteredTracks}
-                      from={playDirect}
-                      devices={devices}
-                      numbered={effectiveTrackSort === 'source'}
-                      showAlbum
-                      navigate={navigate}
-                      selection={batch.selection}
-                    />
+                    <>
+                      <Tracks
+                        tracks={filteredTracks.slice(0, shown)}
+                        from={playDirect}
+                        devices={devices}
+                        numbered={effectiveTrackSort === 'source'}
+                        showAlbum
+                        navigate={navigate}
+                        selection={batch.selection}
+                      />
+                      {filteredTracks.length > shown && <More onMore={grow} />}
+                    </>
                   )}
                 </section>
               )}

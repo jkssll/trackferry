@@ -159,7 +159,11 @@ export default function LocalPlayer({ session, logout, modeActions }: { session:
     scrollTo(0, top);
     if (scrollY >= top - 1) return;
     const observer = new ResizeObserver(() => {
-      if (document.documentElement.scrollHeight - innerHeight < top - 1) return;
+      if (document.documentElement.scrollHeight - innerHeight < top - 1) {
+        // 返回长目录时先滚到当前批次末尾，让 More 接着追加到原位置。
+        if (document.querySelector('.folders-page .more-end')) scrollTo(0, top);
+        return;
+      }
       observer.disconnect();
       scrollTo(0, top);
     });

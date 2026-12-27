@@ -1981,7 +1981,7 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 .fixed-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; } .fixed-acts a.btn { text-decoration: none; }
 .entries { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); column-gap: 48px; }
 .entry { display: grid; grid-template-columns: auto 44px minmax(0, 1fr) auto auto 44px; gap: 14px; align-items: center; min-height: 62px; padding: 7px 0; border-bottom: 1px solid rgb(var(--ink-rgb) / .07); }
-.entry-rank { width: 26px; text-align: right; color: var(--ink3); font-size: 15px; } .entry.is-top .entry-rank { color: var(--stone); font-weight: 560; }
+.entry-rank { width: 26px; text-align: right; color: var(--ink3); font-size: 15px; } .entry:nth-child(-n+3) .entry-rank { color: var(--stone); font-weight: 560; }
 .entry:not(:has(.entry-rank)) { grid-template-columns: 44px minmax(0, 1fr) auto auto 44px; }
 .entry-cover .cover { width: 44px; border-radius: 6px; display: block; } .entry.is-missing .entry-cover { opacity: .45; }
 .entry-name { min-width: 0; } .entry-name b, .entry-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; } .entry-name small, .entry-name small a { color: var(--ink2); text-decoration: none; } .entry-name small a:hover { text-decoration: underline; }

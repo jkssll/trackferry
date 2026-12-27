@@ -21,7 +21,7 @@ export function Sheet({ title, onClose, children, footer, className = '' }: { ti
     dialog.showModal();
     const unlock = lockScroll();
     // 从 DOM 移除前先关闭，浏览器才会把焦点还给打开它的按钮。
-    return () => { dialog.close(); unlock(); dispatchEvent(new Event('trackferry:sheet-closed')); };
+    return () => { dialog.close(); unlock(); };
   }, []);
   const move = (e: React.PointerEvent) => {
     if (pull.current?.id !== e.pointerId) return;

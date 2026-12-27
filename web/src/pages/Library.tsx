@@ -1,4 +1,3 @@
-import { WindowedList, type WindowedAria } from '../components/WindowedList';
 import { lookFor } from './Search';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
@@ -125,21 +124,14 @@ const EMPTY_TRACKS: Track[] = [];
 export function Tracks({ tracks, from, devices, numbered = false, showAlbum = false, paged = false, by, navigate, selection }: { tracks: Track[]; from: ListPlayback; devices: Device[]; numbered?: boolean; paged?: boolean; showAlbum?: boolean; by?: string; navigate: Nav; selection?: TrackSelection }) {
   const on = useOnNow(devices);
   const selecting = !!selection?.active;
-  const [favs, setFavs] = useState<ReadonlyMap<number, { base: boolean; on: boolean }>>(() => new Map());
-  const [toast, say] = useToast();
   return (
-    <>
-    <WindowedList items={tracks} className={`tracks ${paged ? 'paged' : ''} ${selecting ? 'is-selecting' : ''}`.trim()}>
-      {(t, i, aria) => {
+    <ol className={`tracks ${paged ? 'paged' : ''} ${selecting ? 'is-selecting' : ''}`.trim()}>
+      {tracks.map((t, i) => {
         const what = 'collection' in from ? { ...from, start: t.id, song: trackHere(t) } : { ...from, start: t.id };
         const picked = selecting && selection.selected.has(t.id);
-        const baseFav = !!t.favorite;
-        const savedFav = favs.get(t.id);
-        const favOn = savedFav && savedFav.base === baseFav ? savedFav.on : baseFav;
         return (
           <li
             key={t.id}
-            {...aria}
             className={on.has(t.id) ? 'on-now' : undefined}
             aria-current={on.has(t.id) || undefined}
             role={selecting ? 'checkbox' : undefined}
@@ -156,7 +148,7 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
           >
             <span className="track-lead">
               {numbered ? <span className="num track-no">{i + 1}</span> : <Cover cover={t.cover} title={t.title} artist={t.artist} />}
-              <Play what={what} title={t.title} devices={devices} say={say} />
+              <Play what={what} title={t.title} devices={devices} />
             </span>
             <span className="track-name" inert={selecting}>
               <b>{on.get(t.id) && <em className="eq" aria-hidden="true"><u /><u /><u /></em>}{t.title}</b>
@@ -167,16 +159,14 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
               </small>
             </span>
             <span className="track-tech num">{t.format.toUpperCase()}{t.bits > 16 && t.format !== 'mp3' ? ` ${t.bits}bit` : ''}{t.sample_rate > 48000 ? ` ${t.sample_rate / 1000}k` : ''}</span>
-            <Heart trackID={t.id} title={t.title} on={favOn} onChange={(next) => setFavs((old) => { const m = new Map(old); m.set(t.id, { base: baseFav, on: next }); return m; })} onError={(text) => say(text ? { tone: 'bad', text } : null)} />
+            <Heart trackID={t.id} title={t.title} on={!!t.favorite} />
             <span className="num track-len">{length(t.duration_ms)}</span>
             {selecting && <span className="track-check" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m3.2 8.2 3.2 3.2L13 4.8" /></svg></span>}
-            <TrackMenu track={t} from={what} devices={devices} navigate={navigate} say={say} />
+            <TrackMenu track={t} from={what} devices={devices} navigate={navigate} />
           </li>
         );
-      }}
-    </WindowedList>
-    {toast}
-    </>
+      })}
+    </ol>
   );
 }
 
@@ -459,6 +449,7 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
   useBackdrop();
   const { isAdmin } = useSession();
   const [list, setList] = useState<Awaited<ReturnType<typeof api.playlist>> | null>(null);
+  const { shown, grow } = useGrow();
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<'rename' | 'delete' | 'managers' | null>(null);
@@ -578,8 +569,9 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
         {canManage && <RandomRule id={guid} excluded={!!list.random_excluded} listening={list.listening} onChanged={load} />}
         {list.entries.some((e) => e.why) && <Notice tone="info" title={`有 ${list.entries.filter((e) => e.why).length} 首刚试过放不了，放的时候会自动跳过`}>多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。</Notice>}
         {list.total > 30 && <Filter q={q} setQ={setQ} label="在这个歌单里找" />}
-        <MixedEntries entries={mixed} collection={collection} devices={devices} navigate={navigate} list={canManage ? { id: guid, name: list.name } : undefined} />
+        <MixedEntries entries={mixed.slice(0, shown)} collection={collection} devices={devices} navigate={navigate} list={canManage ? { id: guid, name: list.name } : undefined} />
         {q.trim() && !mixed.length && <p className="muted">这个歌单里没有找到。</p>}
+        {shown < mixed.length && <More onMore={grow} />}
         {list.total === 0 && <p className="muted">这个歌单还是空的。</p>}
       </>}
     </article>
@@ -962,6 +954,7 @@ function Back({ navigate, title }: { navigate: Nav; title: string }) {
 /** How an album's songs are listed (#54), kept on this device: the album's own order, or by title. */
 function AlbumPage({ id, devices, navigate }: { id: string; devices: Device[]; navigate: Nav }) {
   useEffect(() => { keepNext = true; }, []);
+  const { shown, grow } = useGrow();
   const [album, setAlbum] = useState<Album | null>(keptAlbums.get(id) ?? null);
   const [data, setData] = useState<Awaited<ReturnType<typeof api.album>> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1018,7 +1011,8 @@ function AlbumPage({ id, devices, navigate }: { id: string; devices: Device[]; n
         {resume && tracks && <div className="fixed-acts"><small className="muted">上次听到第 {resume.index + 1} 首 · {resume.title} · {length(resume.position_ms)}</small><Play what={{ ...from, start: tracks[0]?.id }} title={`从头播放${album.name}`} devices={devices} label="从头播放" /></div>}
         {error && <Notice tone="error" title={error} />}
         {data && <RandomRule id={`libalbum:${id}`} excluded={!!data.random_excluded} listening={listening} onChanged={load} album />}
-        {tracks && <Tracks tracks={tracks} from={from} devices={devices} numbered by={album.artist} navigate={navigate} selection={batch.selection} />}
+        {tracks && <Tracks tracks={tracks.slice(0, shown)} from={from} devices={devices} numbered by={album.artist} navigate={navigate} selection={batch.selection} />}
+        {tracks && shown < tracks.length && <More onMore={grow} />}
         <BatchActionBar batch={batch} />
       </div>
     </article>
@@ -1029,6 +1023,7 @@ function ArtistPage({ name, devices, navigate }: { name: string; devices: Device
   useEffect(() => { keepNext = true; }, []);
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { shown, grow } = useGrow();
   const [q, setQ] = useState('');
   const hit = useMemo(() => within(tracks ?? EMPTY_TRACKS, q), [tracks, q]);
   const batch = useTrackSelection(hit, `artist:${name}`);
@@ -1058,8 +1053,9 @@ function ArtistPage({ name, devices, navigate }: { name: string; devices: Device
       {list.length > 0 && <section className="shelf"><h2>专辑</h2><div className="rail">{list.map((a) => <Tile key={a.id} a={a} navigate={navigate} />)}</div></section>}
       {tracks && tracks.length > 0 && (
         <section className="shelf"><header className="shelf-head"><h2>歌曲</h2><BatchSelectButton batch={batch} /></header>{tracks.length > 30 && <Filter q={q} setQ={setQ} label={`在${name}的歌里找`} />}
-          <Tracks tracks={hit} from={from} devices={devices} showAlbum by={name} navigate={navigate} selection={batch.selection} />
+          <Tracks tracks={hit.slice(0, shown)} from={from} devices={devices} showAlbum by={name} navigate={navigate} selection={batch.selection} />
           {q.trim() && !hit.length && <p className="list-hint" role="status">没找到，换个歌名或专辑名试试。</p>}
+          {shown < hit.length && <More onMore={grow} />}
         </section>
       )}
       <BatchActionBar batch={batch} />
@@ -1318,37 +1314,28 @@ function MixedEntries({ entries, collection, devices, navigate, list }: { entrie
   const player = usePlayOn(devices);
   const current = useOnNow(devices);
   const [pressed, setPressed] = useState('');
-  const [removing, setRemoving] = useState<ReadonlySet<string>>(() => new Set());
-  const [toast, say] = useToast();
-  const markRemoving = (ref: string, on: boolean) => setRemoving((old) => {
-    const next = new Set(old);
-    if (on) next.add(ref);
-    else next.delete(ref);
-    return next;
-  });
   // 只知道歌名的歌和榜单一样去核对：找到的显示原始平台和经过的服务器
   return <>
-    <WindowedList className="entries" items={entries}>{(e, i, aria) => (
-      <EntryRow key={e.ref} e={e} i={i} aria={aria} from={collection} devices={devices} navigate={navigate} list={list} ranked={false} current={current.get(e.track?.id ?? 0)} busy={pressed === e.ref || removing.has(e.ref)} removing={removing.has(e.ref)} onRemoving={(on) => markRemoving(e.ref, on)} say={say} failed={false} onPlay={async () => {
+    <ol className="entries">{entries.map((e, i) => (
+      <EntryRow key={e.ref} e={e} i={i} from={collection} devices={devices} navigate={navigate} list={list} ranked={false} current={current.get(e.track?.id ?? 0)} busy={pressed === e.ref} failed={false} onPlay={async () => {
         if (player.busy) return;
         setPressed(e.ref);
         try { await player.go({ collection, ref: e.ref, song: entryHere(e) }); } finally { setPressed(''); }
       }} />
-    )}</WindowedList>
+    ))}</ol>
     {player.toast}
-    {toast}
   </>;
 }
 
 /** A song of a synced list or a chart: a tap plays the list from it; one no platform has goes to a search. */
-function EntryRow({ e, i, aria, from, devices, ranked, navigate, onPlay, busy, failed, current, list, say, removing, onRemoving }: { e: ListEntry; i: number; aria?: WindowedAria; from: Collection; devices: Device[]; ranked: boolean; navigate: Nav; onPlay: () => void; busy: boolean; failed: boolean; current?: boolean; list?: { id: string; name: string }; say?: ReturnType<typeof useToast>[1]; removing?: boolean; onRemoving?: (busy: boolean) => void }) {
+function EntryRow({ e, i, from, devices, ranked, navigate, onPlay, busy, failed, current, list }: { e: ListEntry; i: number; from: Collection; devices: Device[]; ranked: boolean; navigate: Nav; onPlay: () => void; busy: boolean; failed: boolean; current?: boolean; list?: { id: string; name: string } }) {
   const t = e.track;
   const src = e.state === 'online' && e.source && !e.by_name ? { source: e.source, origin: e.origin, key: e.key } : null;
   const state = failed || e.why ? 'failed' : e.state;
   const look = () => { lookFor(`${e.title} ${e.artist}`.trim()); navigate({ page: 'search' }); };
   const tap = (x: React.MouseEvent) => { if (!(x.target as Element).closest('a, button')) { if (e.state === 'missing') look(); else onPlay(); } };
   return (
-    <li {...aria} className={`entry is-${state} ${ranked && i < 3 ? 'is-top' : ''} ${busy ? 'is-busy' : ''} ${current !== undefined ? 'on-now' : ''}`} aria-current={current !== undefined || undefined} onClick={tap}>
+    <li className={`entry is-${state} ${busy ? 'is-busy' : ''} ${current !== undefined ? 'on-now' : ''}`} aria-current={current !== undefined || undefined} onClick={tap}>
       {ranked && <span className="entry-rank num">{busy ? <span className="spinner spinner-tiny" /> : i + 1}</span>}
       <i className="entry-cover"><Cover cover={t?.cover ?? e.cover} title={e.title} artist={e.artist} /></i>
       <span className="entry-name">
@@ -1364,7 +1351,7 @@ function EntryRow({ e, i, aria, from, devices, ranked, navigate, onPlay, busy, f
         ) : stateWord(e, failed)}
       </span>
       <span className="num entry-len">{length(t?.duration_ms ?? e.duration_ms)}</span>
-      <EntryMenu e={e} from={e.state === 'missing' ? null : { collection: from, ref: e.ref, song: entryHere(e) }} devices={devices} navigate={navigate} list={list} say={say} removing={removing} onRemoving={onRemoving} />
+      <EntryMenu e={e} from={e.state === 'missing' ? null : { collection: from, ref: e.ref, song: entryHere(e) }} devices={devices} navigate={navigate} list={list} />
     </li>
   );
 }
@@ -1376,8 +1363,8 @@ function FixedListPage({ id, devices, navigate }: { id: string; devices: Device[
   const [busy, setBusy] = useState('');
   const [said, setSaid] = useState<{ text: string; to?: Place } | null>(null);
   const [q, setQ] = useState('');
+  const { shown, grow } = useGrow();
   const player = usePlayOn(devices);
-  const [toast, say] = useToast();
   const [pressed, setPressed] = useState('');
   const [failed, setFailed] = useState<Set<string>>(new Set());
   const [only, setOnly] = useState(false);
@@ -1451,14 +1438,14 @@ function FixedListPage({ id, devices, navigate }: { id: string; devices: Device[
         {said && <Notice tone="info" title={said.text}>{said.to && <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate(said.to!)}>去看看</button></div>}</Notice>}
         {dead > 0 && <Notice tone="info" title={`有 ${dead} 首刚试过放不了，放的时候会自动跳过`}>多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。</Notice>}
         {s.total > 30 && <Filter q={q} setQ={setQ} label="在这里面找" />}
-        <WindowedList className="entries" items={can}>{({ e, i }, _, aria) => <EntryRow key={i} e={e} i={i} aria={aria} from={from} ranked={chart} devices={devices} navigate={navigate} say={say} onPlay={() => playFrom(e)} busy={pressed === e.ref} failed={failed.has(e.ref)} />}</WindowedList>
+        <ol className="entries">{can.slice(0, shown).map(({ e, i }) => <EntryRow key={i} e={e} i={i} from={from} ranked={chart} devices={devices} navigate={navigate} onPlay={() => playFrom(e)} busy={pressed === e.ref} failed={failed.has(e.ref)} />)}</ol>
         {player.toast}
-        {toast}
+        {shown < can.length && <More onMore={grow} />}
         {cannot.length > 0 && (
           <details className="entries-out">
             <summary>暂时放不了的 <span className="num">{cannot.length}</span> 首</summary>
             <p className="muted">在线的平台都找不到能放的版本。补进曲库就能放，或者点放大镜去搜一下。</p>
-            <WindowedList className="entries" items={cannot}>{({ e, i }, _, aria) => <EntryRow key={i} e={e} i={i} aria={aria} from={from} ranked={chart} devices={devices} navigate={navigate} say={say} onPlay={() => playFrom(e)} busy={false} failed={false} />}</WindowedList>
+            <ol className="entries">{cannot.map(({ e, i }) => <EntryRow key={i} e={e} i={i} from={from} ranked={chart} devices={devices} navigate={navigate} onPlay={() => playFrom(e)} busy={false} failed={false} />)}</ol>
           </details>
         )}
         {k && !all.length && <p className="muted">没有找到。</p>}

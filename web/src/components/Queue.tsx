@@ -9,7 +9,6 @@ import { QUEUE_PAGE, upcoming } from '../listRules';
 import { Cover } from './Cover';
 import { ListAbout } from './ListAbout';
 import { icons, playModes } from './Deck';
-import { WindowedList } from './WindowedList';
 import { Sheet } from './Sheet';
 import { SourceIcon } from './SourceIcon';
 import { sourceTooltip } from '../route';
@@ -58,17 +57,14 @@ function End({ onSeen }: { onSeen: () => void }) {
   return <li className="q-end" ref={box}><span className="spinner spinner-tiny" /></li>;
 }
 
-function Songs({ rows, busy, onPlay, onRemove, order, onMore }: { rows: Row[]; onMore?: () => void; busy: string; onPlay: (r: Row) => void; onRemove: (r: Row) => void; order?: (row: Row) => ReactNode }) {
-  return <>
-    <WindowedList className="q-songs" items={rows}>{(r, _, aria) => (
-      <li key={r.key} {...aria} className={[busy === r.key && 'q-busy', (r.why || r.prep?.state === 'dead') && 'q-dead'].filter(Boolean).join(' ')}>
-        <button type="button" className="q-song" disabled={!!busy} onClick={() => onPlay(r)} aria-label={`现在放${r.title}`}><Cover cover={r.cover} title={r.title} artist={r.artist} /><span><b>{r.title}</b><Line r={r} text={[r.artist, length(r.duration_ms), r.automatic && '随机接上', r.why].filter(Boolean).join('　')} /></span></button>
-        {order?.(r)}
-        <button type="button" className="q-x" disabled={!!busy} onClick={() => onRemove(r)} aria-label={`移出${r.title}`}>{busy === r.key ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>
-      </li>
-    )}</WindowedList>
-    {onMore && <ol className="q-more"><End key={rows.length} onSeen={onMore} /></ol>}
-  </>;
+function Songs({ rows, busy, onPlay, onRemove, order }: { rows: Row[]; busy: string; onPlay: (r: Row) => void; onRemove: (r: Row) => void; order?: (row: Row) => ReactNode }) {
+  return <>{rows.map((r) => (
+    <li key={r.key} className={[busy === r.key && 'q-busy', (r.why || r.prep?.state === 'dead') && 'q-dead'].filter(Boolean).join(' ')}>
+      <button type="button" className="q-song" disabled={!!busy} onClick={() => onPlay(r)} aria-label={`现在放${r.title}`}><Cover cover={r.cover} title={r.title} artist={r.artist} /><span><b>{r.title}</b><Line r={r} text={[r.artist, length(r.duration_ms), r.automatic && '随机接上', r.why].filter(Boolean).join('　')} /></span></button>
+      {order?.(r)}
+      <button type="button" className="q-x" disabled={!!busy} onClick={() => onRemove(r)} aria-label={`移出${r.title}`}>{busy === r.key ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>
+    </li>
+  ))}</>;
 }
 
 /** What is on, what comes, and the way out of either. */
@@ -90,8 +86,8 @@ function Frame({ where, list, about, mode, now, onRemoveNow, wishes, songs, tota
         {error && <p className="field-error" role="alert">{error}</p>}
         {now && <ol className="q-now"><li className={busy === 'now' ? 'q-busy' : ''}><span className="q-song"><Cover cover={now.cover} title={now.title} artist={now.artist} />{playing && <em className="eq" aria-hidden="true"><u /><u /><u /></em>}<span><b>{now.title}</b><Line r={now} text={now.artist} /></span></span>
           {onRemoveNow && <button type="button" className="q-x" disabled={!!busy} onClick={onRemoveNow} aria-label={`移出${now.title}，放下一首`}>{busy === 'now' ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>}</li></ol>}
-        {wishes.length > 0 && <><h3>下一首放</h3><Songs rows={wishes} busy={busy} onPlay={onPlay} onRemove={onRemove} /></>}
-        {songs.length > 0 && <><h3>接下来</h3><Songs rows={songs} busy={busy} onPlay={onPlay} onRemove={onRemove} order={order} onMore={onMore} /></>}
+        {wishes.length > 0 && <><h3>下一首放</h3><ol><Songs rows={wishes} busy={busy} onPlay={onPlay} onRemove={onRemove} /></ol></>}
+        {songs.length > 0 && <><h3>接下来</h3><ol className="q-songs"><Songs rows={songs} busy={busy} onPlay={onPlay} onRemove={onRemove} order={order} />{onMore && <End onSeen={onMore} />}</ol></>}
         {loading && <p className="center"><span className="spinner" /></p>}
         {!loading && !lost && !now && !wishes.length && !songs.length && <p className="q-none">没有在放的歌</p>}
         {!loading && !lost && now && !wishes.length && !songs.length && <p className="q-none">后面没有歌了</p>}
