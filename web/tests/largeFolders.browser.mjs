@@ -106,8 +106,11 @@ test('五千首目录点开首屏，连续滚到最后一首', async t => {
   await middle.locator('a').first().click();
   await page.locator('.artist-head').waitFor();
   await page.goBack();
-  await page.waitForFunction(y => Math.abs(scrollY - y) < 2 && document.querySelector('.tracks li:nth-child(2500)'), top);
-  assert.equal(await middle.locator('.track-no').innerText(), '2500');
+  // 悬停会用播放键替代序号。移开鼠标，等浏览器绘制返回位置的实际内容。
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(y => Math.abs(scrollY - y) < 2 &&
+    document.querySelector('.tracks li:nth-child(2500) .track-no')?.innerText === '2500', top);
+  assert.equal(await middle.locator('.track-name b').innerText(), '虚构歌曲2500');
 });
 
 test('跨批次的首尾能一起选，过滤后仍按原目录播放', async t => {

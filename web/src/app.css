@@ -2223,8 +2223,8 @@ html.flat .tech-pill, html.flat .quality { -webkit-backdrop-filter: blur(8px) !i
 /* 首批照常布局。占位是内容高度，不含内边距和边框；实测后由浏览器记住。
    不裁焦点框、多选背景和画廊阴影。触屏的「更多」热区会伸出行外。 */
 @supports (contain-intrinsic-size: none auto 48px) {
-  @media (pointer: fine) {
-    .tracks:not(.is-selecting, .online-list, .lacking) > li:nth-child(n+61):not(:focus-within) {
+  @media (pointer: fine) and (min-width: 761px) {
+    .tracks:not(.is-selecting, .online-list, .lacking) > li:nth-child(n+61):not(:hover, :focus-within) {
       content-visibility: auto;
       contain-intrinsic-size: none auto 48px;
     }
