@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"trackferry/internal/audio"
 	"trackferry/internal/store"
 )
 
@@ -158,12 +159,18 @@ func (l *Library) ServerCover(ctx context.Context, id, size string) (*http.Respo
 
 // RemoteLyrics reads a server song's lyrics; ok false: the song is not a server's.
 func (l *Library) RemoteLyrics(ctx context.Context, t store.TrackRow) (text string, ok bool, err error) {
-	if t.GUID == "" {
+	if !t.Remote() {
 		return "", false, nil
 	}
 	s := l.ServerOf(t.Path)
 	if s == nil {
 		return "", true, ErrNotRemote
+	}
+	if t.StreamGUID != "" {
+		text, _ = audio.RemoteLyrics(ctx, t.Format, t.Size, func(ctx context.Context, rng string) (*http.Response, error) {
+			return s.Open(ctx, t.StreamGUID, rng)
+		})
+		return text, true, nil
 	}
 	if t.Cue != nil {
 		f, ok := s.(Feiniu)
@@ -229,14 +236,14 @@ func (l *Library) AwaitImportedTrack(ctx context.Context, title, artist, savedRe
 		if savedRelPath != "" && l.Sources(ctx).Folder {
 			x := l.index()
 			for _, row := range x.rows {
-				if row.GUID == "" && matchSavedPath(row.Path, savedRelPath) {
+				if !row.Remote() && matchSavedPath(row.Path, savedRelPath) {
 					return row, true
 				}
 			}
 		}
 		// A pre-existing CUE with this title cannot be the new standalone file.
 		t, ok := l.Locate(title, artist)
-		return t, ok && t.Cue == nil
+		return t, ok && t.Cue == nil && t.StreamGUID == ""
 	}
 
 	// ready 找到这首歌；各台服务器扫出来的若不是同一条曲目，per 记下每台各自那一条。

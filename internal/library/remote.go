@@ -351,7 +351,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			if t.Cover == "" && strings.HasPrefix(old.Cover, NetCover) {
 				t.Cover = old.Cover // found online; the server has none
 			}
-			if len(files) > 0 && t.Cue == nil && files[t.FilePath].Single != "" {
+			if len(files) > 0 && t.Cue == nil && files[t.FilePath].SongPath != "" {
 				// A rescan without the sheet may assign a different GUID. Wait for
 				// the complete listing before allocating an ID for this file.
 				s.Track = t
@@ -548,18 +548,20 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			delete(known, p)
 		}
 	}
+	for p := range changes.Drop {
+		discard(p)
+	}
 	l.mu.Lock()
 	for _, row := range cueRows {
 		t := row.Track
+		if raw := RemotePrefix + row.GUID; raw != t.Path {
+			discard(raw)
+		}
 		if t.Path == "" {
-			discard(RemotePrefix + row.GUID)
 			continue
 		}
-		if changes.Drop[t.Path] {
-			discard(t.Path)
-			t.ID = 0
-		}
 		old := known[t.Path]
+		t.ID = old.ID
 		if t.Cue != nil && t.DurationMS <= 0 {
 			if t.Cue.Source.DTS {
 				rep.skip(dtsNoDuration, t.Title)
@@ -617,7 +619,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		if _, ok := seen[p]; ok {
 			continue
 		}
-		if uncertain && scope != "" && (t.Cue != nil && !t.Cue.Source.DTS || files[t.FilePath].Single == t.GUID) {
+		if uncertain && scope != "" && (t.Cue != nil && !t.Cue.Source.DTS || files[t.FilePath].SongPath == p) {
 			continue
 		}
 		if uncertain && !previous[t.ID] {

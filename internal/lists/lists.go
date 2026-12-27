@@ -234,7 +234,7 @@ func (s *Service) listOn(ctx context.Context, id string) (library.Server, string
 // server belong to whichever is on.
 func (s *Service) copyOn(r library.Server, id int64) (store.TrackRow, bool) {
 	if t, ok := s.Lib.CopyOn(id, r.Kind()); ok {
-		return t, !s.Lib.FeiniuLent(t.Path)
+		return t, true
 	}
 	t, ok := s.Lib.Track(id)
 	return t, ok && r.Kind() == library.KindFeiniu && t.GUID != "" && s.Lib.ServerOf(t.Path) == nil
@@ -387,15 +387,15 @@ func (s *Service) markLocal(ctx context.Context) error {
 func (s *Service) resolve(it store.ListItem) Entry {
 	e := Entry{Ref: it.Ref, Title: it.Title, Artist: it.Artist, Album: it.Album, DurationMS: it.DurationMS, State: StateMissing, saved: it.Song}
 	if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
-		target, recovered := s.Lib.LocalListRef(p)
-		if recovered && target == "" {
-			return e
-		}
+		target, recovered := s.Lib.FeiniuListRef(p)
 		if t, ok := s.Lib.ByListPath(target); ok {
 			if recovered {
 				e.Title, e.Artist, e.Album, e.DurationMS = t.Title, t.Artist, t.Album, t.DurationMS
 			}
 			e.State, e.Track = StateLibrary, &t
+			return e
+		}
+		if recovered {
 			return e
 		}
 		// A previous root may contain a different recording with identical tags.
@@ -1219,6 +1219,8 @@ func (s *Service) copyFrom(ctx context.Context, r library.Server, c *Copied) err
 			e := s.fromRemote(r, f)
 			if e.Track != nil {
 				e.Ref = refLibrary + e.Track.ListPath() // the copy shown: a song two servers hold is kept once
+			} else if p, cut := s.Lib.FeiniuListRef(r.Prefix() + f.GUID); cut && p != "" {
+				e.Ref = refLibrary + p
 			}
 			out = append(out, store.ListItem{Ref: e.Ref, Title: e.Title, Artist: e.Artist, Album: e.Album, DurationMS: e.DurationMS})
 		}
@@ -1382,6 +1384,9 @@ func (s *Service) Remove(ctx context.Context, id, ref, title, artist string) (re
 	// A song the list shows from this server is named by its ID there already, even when the
 	// library shows another source's copy of it or has none.
 	if guid, ok := strings.CutPrefix(p, r.Prefix()); ok && guid != "" && id != "favorites" {
+		if r.Kind() == library.KindFeiniu && strings.Contains(guid, ":") {
+			return false, library.ErrNotRemote
+		}
 		return s.putRemote(ctx, r, raw, guid, false)
 	}
 	shown, ok := s.Lib.ByListPath(p)

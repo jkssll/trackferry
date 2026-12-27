@@ -442,6 +442,7 @@ func (s *Store) FavoriteTracks(ctx context.Context) ([]TrackRow, error) {
 		if err := rows.Scan(&t.Path, &t.Title, &t.Artist, &t.Album, &t.DurationMS, &t.GUID); err != nil {
 			return nil, err
 		}
+		t.splitStreamGUID()
 		out = append(out, t)
 	}
 	return out, rows.Err()

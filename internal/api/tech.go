@@ -39,7 +39,7 @@ type techView struct {
 // keptIn says where a library song is kept, for the page to name its source.
 func (s *Server) keptIn(v *techView, t store.TrackRow) {
 	switch srv := s.Library.ServerOf(t.Path); {
-	case t.GUID == "":
+	case !t.Remote():
 		v.Origin, v.OriginName = "folder", "音乐文件夹"
 	case srv == nil:
 	case srv.Kind() == library.KindFeiniu:
@@ -176,7 +176,7 @@ func (s *Server) trackTech(t store.TrackRow) techView {
 		}
 		return v
 	}
-	if t.GUID == "" && t.Cue == nil && !strings.HasPrefix(t.Path, library.RemotePrefix) {
+	if !t.Remote() && t.Cue == nil && !strings.HasPrefix(t.Path, library.RemotePrefix) {
 		// The folder's own file: read its frames for the real bit rate.
 		ext := strings.ToLower(filepath.Ext(t.Path))
 		if !filepath.IsLocal(filepath.FromSlash(t.Path)) {

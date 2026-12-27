@@ -239,7 +239,12 @@ func (s *Service) FavoriteLocations(ctx context.Context, sg Song) []PlaylistSour
 	}
 	for _, r := range s.Lib.On(ctx) {
 		if t, ok := s.copyOn(r, trackID); ok {
-			if on, err := s.St.TrackFavorite(ctx, t.ID); err == nil && on {
+			on, _ := s.St.TrackFavorite(ctx, t.ID)
+			if !on && r.Kind() == library.KindFeiniu && s.Lib.HasFeiniuCuts(t.Path) {
+				ids, err := s.feiniuFavorites(ctx, r, t.Path)
+				on = err == nil && len(ids) > 0
+			}
+			if on {
 				out = append(out, PlaylistSource{ID: r.Kind(), Name: r.Name()})
 			}
 		}
@@ -335,6 +340,24 @@ func (s *Service) SetFavorite(ctx context.Context, sg Song, on bool) (bool, erro
 	return changed > 0, err
 }
 
+// Feiniu may hold the real song, its old cut, or both. Use the actual
+// entries for the location picker and explicit removal only.
+func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, path string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	fav, err := r.Favorites(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, song := range fav {
+		if p, _ := s.Lib.FeiniuListRef(r.Prefix() + song.GUID); p == path {
+			ids = append(ids, song.GUID)
+		}
+	}
+	return ids, nil
+}
+
 // WriteFavorites updates TrackFerry and all enabled libraries holding a copy. A target
 // list is used for an explicit single-source action or for retrying the failed writes.
 func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets []string) ([]WriteTarget, error) {
@@ -389,14 +412,26 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 			c, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			was, err := s.St.TrackFavorite(c, t.ID)
-			if err == nil {
+			if err != nil {
+				out[i+1] = outcome(r.Kind(), r.Name(), false, err)
+				return
+			}
+			ids := []string{t.GUID}
+			if !on && r.Kind() == library.KindFeiniu && s.Lib.HasFeiniuCuts(t.Path) {
+				ids, err = s.feiniuFavorites(c, r, t.Path)
+				was = was || len(ids) > 0
+			}
+			for _, guid := range ids {
 				// A second client may already have made the change. If the provider
 				// returns a refusal, verify the target state there before reporting it.
-				err = r.Favorite(c, t.GUID, on)
+				err = r.Favorite(c, guid, on)
 				if err != nil && c.Err() == nil {
-					if remote, read := r.Favorites(c); read == nil && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == t.GUID }) == on {
+					if remote, read := r.Favorites(c); read == nil && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == guid }) == on {
 						err = nil
 					}
+				}
+				if err != nil {
+					break
 				}
 			}
 			if err == nil {

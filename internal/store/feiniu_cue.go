@@ -19,7 +19,9 @@ type FeiniuCueFile struct {
 	Key        string
 	Meta       audio.Meta
 	WAVChecked bool             `json:",omitempty"`
-	Single     string           `json:",omitempty"`
+	Single     string           `json:",omitempty"` // stream handle while the sheet is present
+	SongPath   string           `json:",omitempty"` // persists across absence and sheet removal
+	SongID     int64            `json:",omitempty"`
 	Tracks     []FeiniuCueTrack `json:",omitempty"` // every cut of a leftover sheet
 }
 
@@ -27,7 +29,9 @@ type FeiniuCueTrack struct {
 	GUID, Title string
 	DurationMS  int64
 	TrackNo     int
-	DiscNo      int `json:",omitempty"`
+	DiscNo      int    `json:",omitempty"`
+	Target      string `json:",omitempty"`
+	MissingID   int64  `json:",omitempty"`
 }
 
 func (s *Store) FeiniuCueFiles(ctx context.Context, scope string) (map[string]FeiniuCueFile, error) {
@@ -157,14 +161,26 @@ func (s *Store) SaveFeiniuCues(ctx context.Context, scanID int64, scope string, 
 			return err
 		}
 	}
-	if err = saveTracks(ctx, tx, scanID, tracks, nil, nil); err != nil {
+	var ids map[string]int64
+	for _, f := range changes.Files {
+		if f.SongPath != "" {
+			if ids == nil {
+				ids = map[string]int64{}
+			}
+			ids[f.SongPath] = f.SongID
+		}
+	}
+	if err = saveTracks(ctx, tx, scanID, tracks, nil, ids); err != nil {
 		return err
 	}
 	if err = repairFeiniuRefs(ctx, tx, changes.Refs); err != nil {
 		return err
 	}
 	for path, f := range changes.Files {
-		if f.Key == "" {
+		if id := ids[f.SongPath]; id != 0 {
+			f.SongID = id
+		}
+		if f.Key == "" && f.SongPath == "" {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM cue_assets WHERE scope=? AND path=?", "fn:"+scope, path); err != nil {
 				return err
 			}
