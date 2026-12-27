@@ -1,3 +1,4 @@
+import { WindowedList } from '../components/WindowedList';
 import { lookFor } from './Search';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
@@ -125,8 +126,8 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
   const on = useOnNow(devices);
   const selecting = !!selection?.active;
   return (
-    <ol className={`tracks ${paged ? 'paged' : ''} ${selecting ? 'is-selecting' : ''}`.trim()}>
-      {tracks.map((t, i) => {
+    <WindowedList items={tracks} className={`tracks ${paged ? 'paged' : ''} ${selecting ? 'is-selecting' : ''}`.trim()}>
+      {(t, i) => {
         const what = 'collection' in from ? { ...from, start: t.id, song: trackHere(t) } : { ...from, start: t.id };
         const picked = selecting && selection.selected.has(t.id);
         return (
@@ -165,8 +166,8 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
             <TrackMenu track={t} from={what} devices={devices} navigate={navigate} />
           </li>
         );
-      })}
-    </ol>
+      }}
+    </WindowedList>
   );
 }
 
@@ -262,7 +263,6 @@ function PlaylistsPage({ devices, navigate }: { devices: Device[]; navigate: Nav
   const [loaded, setLoaded] = useState('');
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const { shown, grow } = useGrow();
   const [revision, refresh] = useState(0);
   useEffect(() => {
     let current = true;
@@ -336,8 +336,7 @@ function PlaylistsPage({ devices, navigate }: { devices: Device[]; navigate: Nav
       {lists && lists.length > 12 && <Filter q={q} setQ={setQ} label="找歌单" />}
       {lists?.length === 0 && !error && !data?.unavailable?.length && <p className="list-hint" role="status">{source === 'all' ? '还没有歌单，点上方的「＋」新建。' : source === 'local' ? '还没有本地歌单。' : '这个曲库还没有歌单。'}</p>}
       {lists && lists.length > 0 && !hit.length && <p className="muted">没有叫这个名字的歌单。</p>}
-      <ul className="list-grid">{hit.slice(0, shown).map((l) => <ListTile key={l.guid} l={l} devices={devices} navigate={navigate} />)}</ul>
-      {hit.length > shown && <More onMore={grow} />}
+      <WindowedList as="ul" className="list-grid" items={hit}>{l => <ListTile key={l.guid} l={l} devices={devices} navigate={navigate} />}</WindowedList>
       {(source === 'all' || source === 'local') && <NeteaseShelf devices={devices} navigate={navigate} />}
     </article>
   );
@@ -449,7 +448,6 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
   useBackdrop();
   const { isAdmin } = useSession();
   const [list, setList] = useState<Awaited<ReturnType<typeof api.playlist>> | null>(null);
-  const { shown, grow } = useGrow();
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<'rename' | 'delete' | 'managers' | null>(null);
@@ -569,9 +567,8 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
         {canManage && <RandomRule id={guid} excluded={!!list.random_excluded} listening={list.listening} onChanged={load} />}
         {list.entries.some((e) => e.why) && <Notice tone="info" title={`有 ${list.entries.filter((e) => e.why).length} 首刚试过放不了，放的时候会自动跳过`}>多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。</Notice>}
         {list.total > 30 && <Filter q={q} setQ={setQ} label="在这个歌单里找" />}
-        <MixedEntries entries={mixed.slice(0, shown)} collection={collection} devices={devices} navigate={navigate} list={canManage ? { id: guid, name: list.name } : undefined} />
+        <MixedEntries entries={mixed} collection={collection} devices={devices} navigate={navigate} list={canManage ? { id: guid, name: list.name } : undefined} />
         {q.trim() && !mixed.length && <p className="muted">这个歌单里没有找到。</p>}
-        {shown < mixed.length && <More onMore={grow} />}
         {list.total === 0 && <p className="muted">这个歌单还是空的。</p>}
       </>}
     </article>
@@ -954,7 +951,6 @@ function Back({ navigate, title }: { navigate: Nav; title: string }) {
 /** How an album's songs are listed (#54), kept on this device: the album's own order, or by title. */
 function AlbumPage({ id, devices, navigate }: { id: string; devices: Device[]; navigate: Nav }) {
   useEffect(() => { keepNext = true; }, []);
-  const { shown, grow } = useGrow();
   const [album, setAlbum] = useState<Album | null>(keptAlbums.get(id) ?? null);
   const [data, setData] = useState<Awaited<ReturnType<typeof api.album>> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1011,8 +1007,7 @@ function AlbumPage({ id, devices, navigate }: { id: string; devices: Device[]; n
         {resume && tracks && <div className="fixed-acts"><small className="muted">上次听到第 {resume.index + 1} 首 · {resume.title} · {length(resume.position_ms)}</small><Play what={{ ...from, start: tracks[0]?.id }} title={`从头播放${album.name}`} devices={devices} label="从头播放" /></div>}
         {error && <Notice tone="error" title={error} />}
         {data && <RandomRule id={`libalbum:${id}`} excluded={!!data.random_excluded} listening={listening} onChanged={load} album />}
-        {tracks && <Tracks tracks={tracks.slice(0, shown)} from={from} devices={devices} numbered by={album.artist} navigate={navigate} selection={batch.selection} />}
-        {tracks && shown < tracks.length && <More onMore={grow} />}
+        {tracks && <Tracks tracks={tracks} from={from} devices={devices} numbered by={album.artist} navigate={navigate} selection={batch.selection} />}
         <BatchActionBar batch={batch} />
       </div>
     </article>
@@ -1023,7 +1018,6 @@ function ArtistPage({ name, devices, navigate }: { name: string; devices: Device
   useEffect(() => { keepNext = true; }, []);
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { shown, grow } = useGrow();
   const [q, setQ] = useState('');
   const hit = useMemo(() => within(tracks ?? EMPTY_TRACKS, q), [tracks, q]);
   const batch = useTrackSelection(hit, `artist:${name}`);
@@ -1053,9 +1047,8 @@ function ArtistPage({ name, devices, navigate }: { name: string; devices: Device
       {list.length > 0 && <section className="shelf"><h2>专辑</h2><div className="rail">{list.map((a) => <Tile key={a.id} a={a} navigate={navigate} />)}</div></section>}
       {tracks && tracks.length > 0 && (
         <section className="shelf"><header className="shelf-head"><h2>歌曲</h2><BatchSelectButton batch={batch} /></header>{tracks.length > 30 && <Filter q={q} setQ={setQ} label={`在${name}的歌里找`} />}
-          <Tracks tracks={hit.slice(0, shown)} from={from} devices={devices} showAlbum by={name} navigate={navigate} selection={batch.selection} />
+          <Tracks tracks={hit} from={from} devices={devices} showAlbum by={name} navigate={navigate} selection={batch.selection} />
           {q.trim() && !hit.length && <p className="list-hint" role="status">没找到，换个歌名或专辑名试试。</p>}
-          {shown < hit.length && <More onMore={grow} />}
         </section>
       )}
       <BatchActionBar batch={batch} />
@@ -1316,13 +1309,13 @@ function MixedEntries({ entries, collection, devices, navigate, list }: { entrie
   const [pressed, setPressed] = useState('');
   // 只知道歌名的歌和榜单一样去核对：找到的显示原始平台和经过的服务器
   return <>
-    <ol className="entries">{entries.map((e, i) => (
+    <WindowedList className="entries" items={entries}>{(e, i) => (
       <EntryRow key={e.ref} e={e} i={i} from={collection} devices={devices} navigate={navigate} list={list} ranked={false} current={current.get(e.track?.id ?? 0)} busy={pressed === e.ref} failed={false} onPlay={async () => {
         if (player.busy) return;
         setPressed(e.ref);
         try { await player.go({ collection, ref: e.ref, song: entryHere(e) }); } finally { setPressed(''); }
       }} />
-    ))}</ol>
+    )}</WindowedList>
     {player.toast}
   </>;
 }
@@ -1363,7 +1356,6 @@ function FixedListPage({ id, devices, navigate }: { id: string; devices: Device[
   const [busy, setBusy] = useState('');
   const [said, setSaid] = useState<{ text: string; to?: Place } | null>(null);
   const [q, setQ] = useState('');
-  const { shown, grow } = useGrow();
   const player = usePlayOn(devices);
   const [pressed, setPressed] = useState('');
   const [failed, setFailed] = useState<Set<string>>(new Set());
@@ -1438,14 +1430,13 @@ function FixedListPage({ id, devices, navigate }: { id: string; devices: Device[
         {said && <Notice tone="info" title={said.text}>{said.to && <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate(said.to!)}>去看看</button></div>}</Notice>}
         {dead > 0 && <Notice tone="info" title={`有 ${dead} 首刚试过放不了，放的时候会自动跳过`}>多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。</Notice>}
         {s.total > 30 && <Filter q={q} setQ={setQ} label="在这里面找" />}
-        <ol className="entries">{can.slice(0, shown).map(({ e, i }) => <EntryRow key={i} e={e} i={i} from={from} ranked={chart} devices={devices} navigate={navigate} onPlay={() => playFrom(e)} busy={pressed === e.ref} failed={failed.has(e.ref)} />)}</ol>
+        <WindowedList className="entries" items={can}>{({ e, i }) => <EntryRow key={i} e={e} i={i} from={from} ranked={chart} devices={devices} navigate={navigate} onPlay={() => playFrom(e)} busy={pressed === e.ref} failed={failed.has(e.ref)} />}</WindowedList>
         {player.toast}
-        {shown < can.length && <More onMore={grow} />}
         {cannot.length > 0 && (
           <details className="entries-out">
             <summary>暂时放不了的 <span className="num">{cannot.length}</span> 首</summary>
             <p className="muted">在线的平台都找不到能放的版本。补进曲库就能放，或者点放大镜去搜一下。</p>
-            <ol className="entries">{cannot.map(({ e, i }) => <EntryRow key={i} e={e} i={i} from={from} ranked={chart} devices={devices} navigate={navigate} onPlay={() => playFrom(e)} busy={false} failed={false} />)}</ol>
+            <WindowedList className="entries" items={cannot}>{({ e, i }) => <EntryRow key={i} e={e} i={i} from={from} ranked={chart} devices={devices} navigate={navigate} onPlay={() => playFrom(e)} busy={false} failed={false} />}</WindowedList>
           </details>
         )}
         {k && !all.length && <p className="muted">没有找到。</p>}
