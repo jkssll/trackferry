@@ -431,7 +431,7 @@ func (m *Manager) Cover(ctx context.Context, id string, size string) (*http.Resp
 	return c.media(ctx, c.http, "/static/cover", q, "")
 }
 
-var ErrCue = errors.New("整轨歌曲只能按单曲转码")
+var ErrCue = errors.New("飞牛分轨和 DTS 歌曲只能播放核对过的 MP3")
 
 func (m *Manager) markCue(c *client, songs []Song) {
 	m.mu.Lock()
@@ -443,7 +443,7 @@ func (m *Manager) markCue(c *client, songs []Song) {
 		if s.GUID == "" {
 			continue
 		}
-		if s.Cue {
+		if s.Cue || s.DTS() {
 			if m.cue == nil {
 				m.cue = make(map[string]string)
 			}

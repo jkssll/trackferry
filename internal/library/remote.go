@@ -52,7 +52,7 @@ func feiniuRows(songs []feiniu.Song) []Row {
 	for _, s := range songs {
 		t, why := remoteRow(s)
 		row := Row{Track: t, GUID: s.GUID, FilePath: s.Audio.Path, Skip: why, Name: skippedName(s)}
-		if s.Cue && !strings.Contains(strings.ToLower(s.Audio.Codec), "dts") {
+		if s.Cue && !s.DTS() {
 			row.cueKey = s.CueFileKey()
 		}
 		out = append(out, row)
@@ -535,7 +535,11 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		}
 		old := known[t.Path]
 		if t.Cue != nil && t.DurationMS <= 0 {
-			rep.skip(cueNoDuration, t.Title)
+			if t.Cue.Source.DTS {
+				rep.skip(dtsNoDuration, t.Title)
+			} else {
+				rep.skip(cueNoDuration, t.Title)
+			}
 			discard(t.Path)
 			continue
 		}
@@ -549,7 +553,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 				t.Cue, t.Size, t.SampleRate, t.DurationMS = old.Cue, old.Size, old.SampleRate, old.DurationMS
 			} else {
 				if l.CueCache == nil {
-					rep.skip(cueUnavailable, t.Title)
+					rep.skip(unavailableReason(t), t.Title)
 					continue
 				}
 				if len(rejected) > 0 && old.ID == 0 {
@@ -648,6 +652,7 @@ func skippedName(s feiniu.Song) string {
 // remoteRow converts a song; why says what kept it out ("" when it is in): see skipReasons.
 // A song without a title is named after its file, as the music folder does.
 func remoteRow(s feiniu.Song) (store.TrackRow, string) {
+	dts := s.DTS()
 	format := formats[strings.ToLower(path.Ext(s.Audio.Path))]
 	if format == "" {
 		format = formats["."+strings.ToLower(s.Audio.Format)]
@@ -662,10 +667,8 @@ func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 	switch {
 	case s.GUID == "" || title == "":
 		return store.TrackRow{}, "broken"
-	case !s.Cue && format == "":
+	case !s.Cue && !dts && format == "":
 		return store.TrackRow{}, "format"
-	case !s.Cue && strings.Contains(strings.ToLower(s.Audio.Codec), "dts"):
-		return store.TrackRow{}, "dts"
 	}
 	var as []string
 	for _, a := range s.Artists {
@@ -680,11 +683,11 @@ func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 	if strings.EqualFold(s.Audio.Codec, "alac") {
 		t.Format = "alac"
 	}
-	if s.Cue {
+	if s.Cue || dts {
 		if t.Format == "" {
 			t.Format = strings.ToLower(s.Audio.Format)
 		}
-		t.Cue = &media.Cue{Source: media.CueSource{Format: t.Format, Rate: t.SampleRate, Bits: t.Bits, Size: t.Size, DeclaredMS: t.DurationMS}}
+		t.Cue = &media.Cue{Source: media.CueSource{DTS: dts && !s.Cue, Format: t.Format, Rate: t.SampleRate, Bits: t.Bits, Size: t.Size, DeclaredMS: t.DurationMS}}
 		t.Format, t.Size, t.Bits, t.SampleRate = "mp3", 0, 0, 0
 	}
 	if s.Album != nil {

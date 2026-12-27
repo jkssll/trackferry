@@ -25,7 +25,10 @@ import (
 	"trackferry/internal/takeover"
 )
 
-func TestFeiniuCuePlayback(t *testing.T) {
+func TestFeiniuCuePlayback(t *testing.T) { testFeiniuVerifiedPlayback(t, false) }
+func TestFeiniuDTSPlayback(t *testing.T) { testFeiniuVerifiedPlayback(t, true) }
+
+func testFeiniuVerifiedPlayback(t *testing.T, dts bool) {
 	// The original would serve an entire album. No playback path may ask for it.
 	var originals, starts atomic.Int32
 	var broken, changed atomic.Bool
@@ -43,6 +46,10 @@ func TestFeiniuCuePlayback(t *testing.T) {
 		case "/track/list":
 			song := feiniu.Song{GUID: "cue", Cue: true, Title: "第十首", TrackNo: 10, Duration: 2880}
 			song.Audio.Path, song.Audio.Size, song.Audio.SampleRate, song.Audio.Bits = "disc.flac", 500000000, 48000, 24
+			if dts {
+				song.Title, song.Cue = "远山飞鸟", false
+				song.Audio.Path, song.Audio.Codec = "音轨.wav", "DTS"
+			}
 			reply(map[string]any{"list": []feiniu.Song{song}, "total": 1})
 		case "/track/transcode":
 			starts.Add(1)
@@ -109,6 +116,9 @@ func TestFeiniuCuePlayback(t *testing.T) {
 	song, ok := lib.ByPath("fn:cue")
 	if !ok || song.Size != int64(len(audio)) || song.DurationMS != 1920 || song.Format != "mp3" || song.Bits != 0 {
 		t.Fatalf("track %+v report %+v", song, lib.Status().Last)
+	}
+	if _, err := fn.Open(ctx, song.GUID, ""); !errors.Is(err, feiniu.ErrCue) {
+		t.Fatal(err)
 	}
 	if l, _, err := lib.RemoteLyrics(ctx, song); err != nil || l != "本首歌词" {
 		t.Fatal(l, err)
@@ -192,7 +202,7 @@ func TestFeiniuCuePlayback(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.tech(w, httptest.NewRequest("GET", "/api/tech?track="+id+"&kbps="+choice.Quality+"&codec="+choice.Codec, nil))
 		var v techView
-		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Format != choice.Format || v.Kbps != choice.Kbps || !v.Cue || !v.Known || v.From == "" || v.Origin != "feiniu" || v.MissingTailMS != 960 {
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Format != choice.Format || v.Kbps != choice.Kbps || v.Cue == dts || v.DTS != dts || !v.Known || v.From == "" || v.Origin != "feiniu" || v.MissingTailMS != 960 {
 			t.Fatal(v, err)
 		}
 	}

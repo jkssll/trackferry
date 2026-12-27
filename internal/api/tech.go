@@ -22,6 +22,7 @@ type techView struct {
 	Known bool   `json:"known"` // read from the audio; false: only the format is known
 	// From is the original's label when this is a smaller copy made of it.
 	From          string `json:"from,omitempty"`
+	DTS           bool   `json:"dts,omitempty"`
 	Cue           bool   `json:"cue,omitempty"`
 	MissingTailMS int64  `json:"missing_tail_ms,omitempty"`
 	// Where a library song is kept: folder | feiniu | server; Brand is the server's software.
@@ -158,13 +159,19 @@ func (s *Server) trackTech(t store.TrackRow) techView {
 	if t.Cue != nil && t.Cue.Local == nil {
 		tt.Kbps = 320
 		v := viewOf(tt, true)
-		v.Cue, v.MissingTailMS = true, t.Cue.MissingMS
-		v.Label += " · CUE 仅转码"
+		src := t.Cue.Source
+		v.Cue, v.DTS, v.MissingTailMS = !src.DTS, src.DTS, t.Cue.MissingMS
+		v.From = viewOf(online.Tech{Format: src.Format, SampleRate: src.Rate, Bits: src.Bits}, true).Label
+		if src.DTS {
+			v.Label += " · DTS 转码"
+			v.From = "DTS"
+		} else {
+			v.Label += " · CUE 仅转码"
+			v.From = strings.TrimSpace(v.From + " 整轨")
+		}
 		if t.Cue.MissingMS > 0 {
 			v.Label += fmt.Sprintf(" · 结尾缺约 %.1f 秒", float64(t.Cue.MissingMS)/1000)
 		}
-		src := t.Cue.Source
-		v.From = strings.TrimSpace(viewOf(online.Tech{Format: src.Format, SampleRate: src.Rate, Bits: src.Bits}, true).Label + " 整轨")
 		return v
 	}
 	if t.GUID == "" && t.Cue == nil && !strings.HasPrefix(t.Path, library.RemotePrefix) {

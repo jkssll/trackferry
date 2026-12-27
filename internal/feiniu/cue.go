@@ -84,7 +84,7 @@ func (c *CueCache) write(ctx context.Context, start func() bool, tmp, guid strin
 	return result, size, fmt.Sprintf("%x", hash.Sum(nil)), err
 }
 
-var ErrCueChanged = errors.New("飞牛分轨内容已变化，请重新同步曲库")
+var ErrCueChanged = errors.New("飞牛转码内容已变化，请重新同步曲库")
 
 func (c *CueCache) NeedsCheck(cue *media.Cue) bool {
 	_, ok := c.stale.Load(cue.CacheID)
@@ -131,7 +131,7 @@ func (c *CueCache) Open(ctx context.Context, guid string, cue *media.Cue, size i
 	return f, nil
 }
 
-// convert is the only audio source for an indexed CUE song. A single slot
+// convert is the only audio source for an indexed CUE or DTS song. A single slot
 // keeps background imports from flooding the NAS, and quit is per GUID.
 func (cache *CueCache) convert(ctx context.Context, guid string, src media.CueSource, w io.Writer) (CueResult, error) {
 	m := cache.Manager
