@@ -287,6 +287,7 @@ type favoriteFeiniu struct {
 	remote  []library.RemoteSong
 	deleted []string
 	refuse  string
+	broken  bool
 	reading func() // runs once, while the favourites are read
 }
 
@@ -295,6 +296,9 @@ func (f *favoriteFeiniu) Favorites(context.Context) ([]library.RemoteSong, error
 	if f.reading != nil {
 		f.reading()
 		f.reading = nil
+	}
+	if f.broken {
+		return nil, errors.New("list unavailable")
 	}
 	return f.remote, nil
 }
@@ -311,6 +315,7 @@ func TestFeiniuUnfavorite(t *testing.T) {
 	for _, tc := range []struct {
 		name, refuse  string
 		remote        []library.RemoteSong
+		broken, plain bool // plain: a song without cuts, not known as a favourite
 		remap, failed bool
 		deleted       string
 	}{
@@ -318,12 +323,14 @@ func TestFeiniuUnfavorite(t *testing.T) {
 		{name: "not listed yet", remote: []library.RemoteSong{{GUID: "other"}}, deleted: "g41"},
 		{name: "list cut off", remote: full, deleted: "g1 g41"},
 		{name: "refused and list cut off", remote: full, refuse: "g41", failed: true, deleted: "g1 g41"},
+		{name: "refused, unknown and list cut off", remote: full, plain: true, refuse: "g42", failed: true, deleted: "g42"},
+		{name: "list unavailable", broken: true, failed: true, deleted: "g41"},
 		{name: "cut now means another song", remote: []library.RemoteSong{{GUID: "g1"}, {GUID: "g41"}}, remap: true, deleted: "g41"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s := service(t, nil)
-			srv := &favoriteFeiniu{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}, remote: tc.remote, refuse: tc.refuse}
+			srv := &favoriteFeiniu{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}, remote: tc.remote, refuse: tc.refuse, broken: tc.broken}
 			s.Lib.Servers, s.Lib.CueCache = []library.Server{srv}, fileCache{}
 			must := func(err error) {
 				t.Helper()
@@ -347,16 +354,69 @@ func TestFeiniuUnfavorite(t *testing.T) {
 			if tc.remap {
 				srv.reading = func() { save("fn:g42", nil) }
 			}
-			song, _ := s.Lib.ByPath("fn:g41")
+			path := "fn:g41"
+			if tc.plain {
+				path = "fn:g42"
+			}
+			song, _ := s.Lib.ByPath(path)
 			results, err := s.WriteFavorites(ctx, Song{Track: song.ID}, false, []string{library.KindFeiniu})
 			must(err)
 			slices.Sort(srv.deleted)
 			if len(results) != 1 || (results[0].Status == "failed") != tc.failed || strings.Join(srv.deleted, " ") != tc.deleted {
 				t.Errorf("%+v, deleted %v", results, srv.deleted)
 			}
-			if on, err := s.St.TrackFavorite(ctx, song.ID); err != nil || on != tc.failed {
+			if on, err := s.St.TrackFavorite(ctx, song.ID); err != nil || on != (tc.failed && !tc.plain) {
 				t.Errorf("favourite %v, %v", on, err)
 			}
 		})
+	}
+}
+
+// Without its file, only a single song that fits can stand in for a recovered one.
+func TestFeiniuFileNeedsOneCandidate(t *testing.T) {
+	ctx := t.Context()
+	s := service(t, nil)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Lib.Servers = []library.Server{&favoriteFeiniu{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}}
+	must(s.St.SetSetting(ctx, library.SettingOrder, library.KindFeiniu))
+	must(s.St.SaveTracks(ctx, 1, []store.TrackRow{
+		{Path: "fn:g41", GUID: "g41", Title: "白露", Artist: "青岚", Album: "春山", Tagged: true, Format: "flac", DurationMS: 208000},
+		{Path: "fn:g42", GUID: "g42", Title: "白露", Artist: "青岚", Album: "秋水", Tagged: true, Format: "flac", DurationMS: 212000},
+	}, nil))
+	must(s.Lib.Load(ctx))
+
+	gone := store.ListItem{Ref: "lib:fn:file:gone", Title: "白露", Artist: "青岚"}
+	for ms, want := range map[int64]string{206000: "fn:g41", 210000: "", 214000: "fn:g42", 220000: ""} {
+		gone.DurationMS = ms
+		got := ""
+		e := s.resolve(gone)
+		if e.Track != nil {
+			got = e.Track.Path
+		}
+		if got != want || (e.State == StateMissing) != (want == "") {
+			t.Errorf("%d ms: %q %s, want %q", ms, got, e.State, want)
+		}
+	}
+
+	// Taking out one of the two leaves the entry of the absent file alone.
+	gone.DurationMS = 210000
+	first, _ := s.Lib.ByPath("fn:g41")
+	item, err := s.item(ctx, Song{Track: first.ID})
+	must(err)
+	fav, err := s.St.Favorites(ctx)
+	must(err)
+	_, err = s.St.AddListItems(ctx, fav.ID, []store.ListItem{gone, item})
+	must(err)
+	_, err = s.WriteFavorites(ctx, Song{Track: first.ID}, false, []string{HomeLocal})
+	must(err)
+	left, err := s.St.ListItems(ctx, fav.ID)
+	must(err)
+	if len(left) != 1 || left[0].Ref != gone.Ref {
+		t.Errorf("left %+v", left)
 	}
 }

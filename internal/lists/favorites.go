@@ -345,11 +345,15 @@ func cutOff(r library.Server, songs []library.RemoteSong) bool {
 // Feiniu may hold the real song, its old cuts, or both. Explicit removal takes out
 // the listed entries and always a known favourite itself, which the list may not
 // show yet; if the list is cut off, every possible entry of a known favourite.
+// With an error, only the known favourite itself is left to try.
 // What the cuts mean is asked after the read, which a scan may overtake.
 func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, t store.TrackRow, was bool) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	fav, err := r.Favorites(ctx)
+	if err != nil && was {
+		return []string{t.GUID}, err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -428,10 +432,10 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 			for _, guid := range ids {
 				// A second client may already have made the change. If the provider
 				// returns a refusal, verify the target state there before reporting it.
-				// A list cut off at its limit cannot prove that a known favourite is gone.
+				// A list cut off at its limit cannot prove that a favourite is gone.
 				failed := r.Favorite(c, guid, on)
 				if failed != nil && c.Err() == nil {
-					if remote, read := r.Favorites(c); read == nil && !(was && !on && cutOff(r, remote)) && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == guid }) == on {
+					if remote, read := r.Favorites(c); read == nil && (on || !cutOff(r, remote)) && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == guid }) == on {
 						failed = nil
 					}
 				}

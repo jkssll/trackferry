@@ -343,6 +343,13 @@ func (l *Library) AwaitImportedTrack(ctx context.Context, title, artist, savedRe
 				}
 				if existing, exists := l.ByPath(r.Track.Path); exists {
 					r.Track.ID = existing.ID
+					// Its heart may be that of a leftover cut: only a complete listing can put it out.
+					// Read the row itself, the index may show another server's copy here.
+					if !r.Track.Favorite && len(l.FeiniuCuts(r.Track.Path)) > 0 {
+						if own, err := l.st.TracksAt(ctx, []string{r.Track.Path}); err == nil && len(own) == 1 {
+							r.Track.Favorite = own[0].Favorite
+						}
+					}
 					if existing == r.Track {
 						continue
 					}

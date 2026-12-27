@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
@@ -333,5 +334,55 @@ func TestFeiniuCutFavoriteLightsItsSong(t *testing.T) {
 		check(true, true)
 		cut.Favorite = false
 		check(false, true)
+	}
+}
+
+type recentServer struct{ *fakeServer }
+
+func (recentServer) RecentRows(context.Context, string, int) ([]Row, error) { return []Row{}, nil }
+
+// The page of recent songs shows a song without the heart of its cut.
+func TestFeiniuImportKeepsHeartOfCut(t *testing.T) {
+	for _, copied := range []bool{false, true} {
+		songs, _ := autumnSongs()
+		songs[0].Favorite = !copied
+		f := newRecoveryNAS(t, flacHead("秋水", 210000))
+		f.sync(t, songs)
+		saved := func() bool {
+			t.Helper()
+			rows, err := f.st.TracksAt(t.Context(), []string{"fn:g41"})
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+			return rows[0].Favorite
+		}
+		if saved() == copied {
+			t.Fatal("the song does not follow its cut")
+		}
+		if copied { // shown as the copy of another server, whose heart is its own
+			real, _ := f.ByPath("fn:g41")
+			real.ID, real.Path, real.GUID, real.Favorite = 0, "nd:n41", "n41", true
+			f.Servers = append([]Server{recentServer{&fakeServer{linked: true}}}, f.Servers...)
+			if err := f.st.SaveTracks(t.Context(), 1, []store.TrackRow{real}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.st.SetSetting(t.Context(), SettingOrder, "navidrome,"+KindFeiniu); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Load(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if shown, _ := f.ByPath("fn:g41"); shown.Path != "nd:n41" {
+				t.Fatalf("shown as %s", shown.Path)
+			}
+		}
+		added := song(70, "新雨", "云杉", "新歌/新雨.flac")
+		added.Duration = 180000
+		f.list.Store([]feiniu.Song{added, songs[2], songs[0], songs[1]})
+		f.interrupted.Store(true) // the full scan that follows must not repair it
+		got, _, ok := f.AwaitImportedTrack(t.Context(), "新雨", "云杉", "新歌/新雨.flac", []string{KindFeiniu}, 3*time.Second)
+		if !ok || got.GUID != "g70" || saved() == copied {
+			t.Errorf("copied %v: imported %+v, heart %v", copied, got, saved())
+		}
 	}
 }

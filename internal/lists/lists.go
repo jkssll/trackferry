@@ -404,10 +404,19 @@ func (s *Service) resolve(it store.ListItem) Entry {
 			e.Why = "来自移除或换掉的音乐文件夹，加回来后可播放"
 			return e
 		}
-		// Nothing but its file told this song apart: only the same recording replaces it.
+		// Nothing but its file told this song apart: only the same recording
+		// replaces it, and of two nobody can say which.
 		if strings.HasPrefix(p, store.FeiniuFilePrefix) {
-			if t, ok := s.Lib.Locate(it.Title, it.Artist); ok && sameRecording(t, it) {
-				e.State, e.Track = StateLibrary, &t
+			same := map[int64]store.TrackRow{}
+			s.Lib.Candidates(it.Title, it.Artist, func(t store.TrackRow) bool {
+				if sameRecording(t, it) {
+					same[t.ID] = t
+					e.State, e.Track = StateLibrary, &t
+				}
+				return true
+			})
+			if len(same) > 1 {
+				e.State, e.Track = StateMissing, nil
 			}
 			return e
 		}
