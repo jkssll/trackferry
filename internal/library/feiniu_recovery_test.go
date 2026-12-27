@@ -94,6 +94,7 @@ func newRecoveryNAS(t *testing.T, head []byte) *recoveryNAS {
 	f.manager = m
 	return f
 }
+
 func (f *recoveryNAS) sync(t *testing.T, songs []feiniu.Song) {
 	t.Helper()
 	f.list.Store(slices.Clone(songs))
@@ -135,7 +136,8 @@ func TestFeiniuCueDurationBounds(t *testing.T) {
 		})
 	}
 }
-func wavHead(dataChunkBytes int64, payload []byte) []byte {
+
+func recoveryWAV(dataChunkBytes int64, payload []byte) []byte {
 	b := make([]byte, 44+len(payload))
 	copy(b[0:4], "RIFF")
 	binary.LittleEndian.PutUint32(b[4:8], uint32(36+dataChunkBytes))
@@ -152,7 +154,8 @@ func wavHead(dataChunkBytes int64, payload []byte) []byte {
 	copy(b[44:], payload)
 	return b
 }
-func m4aHead(secs uint32) []byte {
+
+func recoveryM4A(secs uint32) []byte {
 	var b bytes.Buffer
 	// ftyp (16 bytes)
 	binary.Write(&b, binary.BigEndian, uint32(16))
@@ -168,6 +171,7 @@ func m4aHead(secs uint32) []byte {
 	b.Write(mvhd)
 	return b.Bytes()
 }
+
 func TestFeiniuCueWAVGuard(t *testing.T) {
 	const size = 260 * 176400
 	for _, tc := range []struct {
@@ -183,7 +187,7 @@ func TestFeiniuCueWAVGuard(t *testing.T) {
 		{"PCM", 1, size, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			head := wavHead(tc.length, tc.data)
+			head := recoveryWAV(tc.length, tc.data)
 			binary.LittleEndian.PutUint16(head[20:], tc.format)
 			songs := cueListing(1, "霜桥/潮声.wav", 0, 231000, 499000)
 			for i := range songs {
@@ -201,6 +205,7 @@ func TestFeiniuCueWAVGuard(t *testing.T) {
 		})
 	}
 }
+
 func TestFeiniuRecoveredMetadata(t *testing.T) {
 	for _, codec := range []string{"alac", "aac"} {
 		t.Run(codec, func(t *testing.T) {
@@ -208,7 +213,7 @@ func TestFeiniuRecoveredMetadata(t *testing.T) {
 			for i := range songs {
 				songs[i].Audio.Codec, songs[i].Audio.SampleRate, songs[i].Audio.Bits = codec, 44100, 16
 			}
-			f := newRecoveryNAS(t, m4aHead(260))
+			f := newRecoveryNAS(t, recoveryM4A(260))
 			f.sync(t, songs)
 			got, ok := f.ByPath("fn:g1")
 			if !ok || got.Cue != nil || codec == "alac" && got.Format != "alac" || got.DurationMS != 260000 || got.SampleRate != 44100 || got.Bits != 16 {
@@ -232,6 +237,7 @@ func TestFeiniuRecoveredMetadata(t *testing.T) {
 		t.Fatal(albums)
 	}
 }
+
 func TestFeiniuPartialListsKeepHeader(t *testing.T) {
 	ctx := t.Context()
 	f := newRecoveryNAS(t, flac("潮声", "山雀", 260))

@@ -235,7 +235,7 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, c CueChange) error {
 			return err
 		}
 		// 退回整轨期间保留单曲进度。用户若继续听，新的进度会照常覆盖它。
-		if c.Collapse {
+		if c.Collapse || tracks[0].GUID != "" {
 			continue
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE playlist_progress SET track_path=?, position_ms=0 WHERE track_path=?", tracks[0].ListPath(), p); err != nil {

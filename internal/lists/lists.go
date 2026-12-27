@@ -387,7 +387,14 @@ func (s *Service) markLocal(ctx context.Context) error {
 func (s *Service) resolve(it store.ListItem) Entry {
 	e := Entry{Ref: it.Ref, Title: it.Title, Artist: it.Artist, Album: it.Album, DurationMS: it.DurationMS, State: StateMissing, saved: it.Song}
 	if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
-		if t, ok := s.Lib.ByListPath(p); ok {
+		target, recovered := s.Lib.FeiniuListRef(p)
+		if recovered && target == "" {
+			return e
+		}
+		if t, ok := s.Lib.ByListPath(target); ok {
+			if recovered {
+				e.Title, e.Artist, e.Album, e.DurationMS = t.Title, t.Artist, t.Album, t.DurationMS
+			}
 			e.State, e.Track = StateLibrary, &t
 			return e
 		}

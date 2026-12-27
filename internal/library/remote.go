@@ -229,8 +229,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		return err
 	}
 
+	var files map[string]store.FeiniuCueFile
 	var rejected map[string]string
 	if scope != "" {
+		files, err = l.st.FeiniuCueFiles(ctx, scope)
+		if err != nil {
+			return err
+		}
 		rejected, err = l.st.CueRejections(ctx)
 		if err != nil {
 			return err
@@ -344,6 +349,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			t.ID = old.ID
 			if t.Cover == "" && strings.HasPrefix(old.Cover, NetCover) {
 				t.Cover = old.Cover // found online; the server has none
+			}
+			if len(files) > 0 && t.Cue == nil && files[t.FilePath].Single != "" {
+				// A rescan without the sheet may assign a different GUID. Wait for
+				// the complete listing before allocating an ID for this file.
+				s.Track = t
+				cueRows = append(cueRows, s)
+				continue
 			}
 			if t.Cue != nil {
 				t.Cue.Source.Scope = scope
@@ -505,16 +517,22 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		rep.Total = got
 		l.mu.Unlock()
 	}
-	// A CUE can span pages. Decide on the physical file before checking
-	// individual tracks, including previously accepted and rejected ones.
-	var files map[string]store.FeiniuCueFile
-	if scope != "" {
-		files, err = l.st.FeiniuCueFiles(ctx, scope)
+	// A completed scan may have displaced a song at a page boundary. Wait for a
+	// second absence if the two passes never met, even with a stable total.
+	uncertain := totalChanged || got == 0 || (!unknown && got != total) ||
+		(!hitLimit && got != raw) || (hitLimit && !passesMet)
+	var changes store.FeiniuCueChanges
+	if uncertain && scope != "" {
+		// A duplicate page can hide a single cut or the entire file, even twice.
+		// Do not change the selected GUID or the eligibility of the remaining cuts.
+		cueRows = slices.DeleteFunc(cueRows, func(r Row) bool { return r.Track.Cue == nil || !r.Track.Cue.Source.DTS })
+		rejected = nil
+	} else if scope != "" {
+		changes, err = l.resolveCueFiles(ctx, srv, cueRows, files, known, seen, rep.Added > 0)
 		if err != nil {
 			return abort(err)
 		}
 	}
-	updates, moves := resolveCueFiles(ctx, srv, cueRows, files, known, seen)
 	if scope != "" && l.CueCache.Scope() != scope {
 		return abort(feiniu.ErrNotLinked)
 	}
@@ -577,7 +595,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		}
 	}
 	l.mu.Unlock()
-	if err := l.st.SaveFeiniuCues(ctx, id, scope, updates, moves, changed, discarded); err != nil {
+	if err := l.st.SaveFeiniuCues(ctx, id, scope, changes, changed, discarded); err != nil {
 		return abort(err)
 	}
 	l.mu.Lock()
@@ -585,14 +603,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		l.log.Info("曲库　"+srv.Name()+"里这些歌没收进来", "原因", skipReason(why), "首数", n, "例如", strings.Join(rep.SkippedSome[why], "；"))
 	}
 	l.mu.Unlock()
-	// A completed scan may have displaced a song at a page boundary. Wait for a
-	// second absence if the two passes never met, even with a stable total.
-	uncertain := totalChanged || got == 0 || (!unknown && got != total) ||
-		(!hitLimit && got != raw) || (hitLimit && !passesMet)
 	missing := make(map[int64]bool)
 	var gone []int64
 	for p, t := range known {
 		if _, ok := seen[p]; ok {
+			continue
+		}
+		if uncertain && scope != "" && (t.Cue != nil && !t.Cue.Source.DTS || files[t.FilePath].Single == t.GUID) {
 			continue
 		}
 		if uncertain && !previous[t.ID] {
@@ -616,7 +633,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 	pending[prefix] = missing
 	l.mu.Lock()
 	rep.Removed = n
-	same := rep.Added == 0 && n == 0 && len(updates) == 0
+	same := rep.Added == 0 && n == 0 && len(changes.Files) == 0
 	l.mu.Unlock()
 	if same {
 		return nil // the index in memory is this one
