@@ -126,6 +126,8 @@
 
 `/api/tech` 和 `/api/versions` 的音质信息中，`cue: true` 表示飞牛分轨，`dts: true` 表示飞牛转码的 DTS 歌曲，`from` 描述原文件，`missing_tail_ms` 只在缺尾时给出。曲库同步的大小和时长按实际单曲计算。网页、电视、音箱和原生客户端的播放与下载都返回同一份 MP3 320k，忽略其他有效音质档位。原生曲目的 `media_version` 与文件的 ETag 对应，Range 相对单曲开头计算。取不到完整单曲时返回 502。
 
+从残留 CUE 找回的单曲按完整文件播放。省流转码由本机 ffmpeg 完成。没有 ffmpeg 时，网页的 `/api/tech` 返回可选字段 `original_only: true`，表示只能播放原文件，无需轮询转码结果。
+
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/library` · `POST /api/library/scan` | 状态，含自动同步间隔 `every_minutes`；同步 |
