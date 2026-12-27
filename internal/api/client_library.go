@@ -464,6 +464,9 @@ func safeDownloadFilename(t store.TrackRow, kbps int, aac bool) string {
 		} else if ext == "" && t.Format != "" {
 			ext = "." + strings.ToLower(t.Format)
 		}
+		if ext == ".alac" { // the codec's name; the file is an M4A
+			ext = ".m4a"
+		}
 	}
 	return base + ext
 }

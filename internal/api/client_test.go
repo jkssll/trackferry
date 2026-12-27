@@ -892,3 +892,14 @@ func TestClientLibrarySyncCatalogTagChorusAndFallbackAlbum(t *testing.T) {
 		t.Fatalf("changed catalog should resend updated albums/artists, got albums=%d artists=%d", len(changed.Albums), len(changed.Artists))
 	}
 }
+
+func TestDownloadNameOfALAC(t *testing.T) {
+	for want, row := range map[string]store.TrackRow{
+		"山雀 - 潮声.m4a":  {Path: "fn:g1", Artist: "山雀", Title: "潮声", Format: "alac"},
+		"山雀 - 潮声.flac": {Path: "fn:g1", Artist: "山雀", Title: "潮声", Format: "flac"},
+	} {
+		if got := safeDownloadFilename(row, 0, false); got != want {
+			t.Error(got, want)
+		}
+	}
+}
