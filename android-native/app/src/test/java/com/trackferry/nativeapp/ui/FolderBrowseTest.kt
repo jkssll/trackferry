@@ -1,18 +1,31 @@
 package com.trackferry.nativeapp.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
+import com.trackferry.nativeapp.model.RouteKind
+import com.trackferry.nativeapp.model.RouteStatus
 import com.trackferry.nativeapp.model.ServerConfig
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.network.RouteSelector
+import java.io.ByteArrayInputStream
+import java.io.SequenceInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -25,11 +38,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-import java.io.ByteArrayInputStream
-import java.io.SequenceInputStream
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "w360dp-h740dp-xhdpi", application = android.app.Application::class)
@@ -136,9 +144,12 @@ class FolderBrowseTest {
 
     @org.junit.After fun release() { rest.countDown() }
 
-    private fun openLarge(failWide: Boolean = false, replaceTracks: Boolean = false) {
-        val songs = (1..600).map { """{"id":$it,"title":"星光第${it}首","duration_ms":180000}""" }
-        val prefix = """{"folder":{"id":"child","name":"星河","direct_tracks":600,"total_tracks":600},"tracks":[""" +
+    private val host = mutableStateOf<TrackSelection?>(null)
+
+    private fun openLarge(failWide: Boolean = false, replaceTracks: Boolean = false, count: Int = 600,
+                          restore: StateRestorationTester? = null) {
+        val songs = (1..count).map { """{"id":$it,"title":"星光第${it}首","duration_ms":180000}""" }
+        val prefix = """{"folder":{"id":"child","name":"星河","direct_tracks":$count,"total_tracks":$count},"tracks":[""" +
             songs.take(200).joinToString(",") + ","
         val tail = songs.drop(200).joinToString(",") + "]" +
             (if (replaceTracks) ""","tracks":[${songs.reversed().joinToString(",")}]""" else "") + "}"
@@ -149,10 +160,11 @@ class FolderBrowseTest {
                 if (request.url.queryParameter("summary") != null) """{"available":true,"enabled":true}""".toResponseBody()
                 else """{"available":true,"enabled":true,"root_id":"r","nodes":[{"id":"r"}]}""".toResponseBody()
             } else {
-                calls.incrementAndGet()
+                val attempt = calls.incrementAndGet()
                 val suffix = object : ByteArrayInputStream(tail.toByteArray()) {
                     override fun read(bytes: ByteArray, off: Int, len: Int): Int {
-                        check(rest.await(15, TimeUnit.SECONDS))
+                        if (restore == null || attempt == 2) check(rest.await(15, TimeUnit.SECONDS))
+                        if (restore != null && attempt == 2) throw java.io.EOFException()
                         return super.read(bytes, off, len)
                     }
                 }
@@ -164,7 +176,7 @@ class FolderBrowseTest {
         val repo = NetworkRepository(rule.activity.filesDir, api, RouteSelector(api), {
             ServerConfig(lanUrl = "http://127.0.0.1", deviceToken = "demo")
         })
-        rule.setContent {
+        val content: @androidx.compose.runtime.Composable () -> Unit = {
             val actual = androidx.compose.ui.platform.LocalWindowInfo.current
             val window = object : androidx.compose.ui.platform.WindowInfo by actual {
                 override val containerSize get() = androidx.compose.ui.unit.IntSize(if (wide.value) 8000 else 400, 800)
@@ -176,7 +188,60 @@ class FolderBrowseTest {
                 }
             }
         }
+        if (restore == null) rule.setContent(content) else {
+            // 仅提供已连接的本地假服务状态，让多选按钮可用，不启动真实应用服务。
+            val app = TrackFerryApp()
+            fun <T> setFlow(name: String, value: T) {
+                val field = TrackFerryApp::class.java.getDeclaredField(name).apply { isAccessible = true }
+                @Suppress("UNCHECKED_CAST")
+                (field.get(app) as MutableStateFlow<T>).value = value
+            }
+            setFlow("_serverConfig", ServerConfig(lanUrl = "http://127.0.0.1", deviceToken = "demo"))
+            setFlow("_routeStatus", RouteStatus(RouteKind.Lan, "http://127.0.0.1"))
+            val context = object : android.content.ContextWrapper(rule.activity) {
+                override fun getApplicationContext() = app
+            }
+            restore.setContent {
+                CompositionLocalProvider(LocalContext provides context, LocalBatchBar provides host, content = content)
+            }
+        }
         waitFor("本层歌曲")
+    }
+
+    @Test fun selectingCurrentOrderKeepsPreviewAndPendingPlay() {
+        openLarge()
+        rule.onNodeWithText("星光第2首").performClick()
+        rule.onNodeWithText("目录原序").performClick()
+        rule.onNode(hasText("目录原序") and hasAnyAncestor(isPopup())).performClick()
+        rest.countDown()
+        waitFor("定位歌曲，按本层顺序连播")
+        assertEquals(1, calls.get())
+        rule.waitUntil(5000) { played != null }
+        assertEquals("2", played!!.first[played!!.second].id)
+    }
+
+    @Test fun restoredPicksSurviveInterruptedPreviewAndRetry() {
+        val restore = StateRestorationTester(rule)
+        openLarge(restore = restore)
+        waitFor("定位歌曲，按本层顺序连播")
+        rule.onNodeWithText("多选").performClick()
+        rule.runOnIdle {
+            checkNotNull(host.value).apply { toggle(2); toggle(500) }
+        }
+        restore.emulateSavedInstanceStateRestore()
+        waitFor("本层歌曲")
+        rule.runOnIdle { assertNull(host.value) }
+        rest.countDown()
+        waitFor("重试")
+        rule.onNodeWithText("重试").performClick()
+        waitFor("定位歌曲，按本层顺序连播")
+        rule.runOnIdle { assertEquals(listOf("2", "500"), host.value?.ordered()?.map { it.id }) }
+    }
+
+    @Test fun previewGroupsThousands() {
+        openLarge(count = 4451)
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(65)
+        rule.onNodeWithText("4,387", substring = true).assertExists()
     }
 
     private fun waitFor(text: String) = rule.waitUntil(5000) {

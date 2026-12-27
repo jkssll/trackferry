@@ -759,6 +759,20 @@ fun FolderBrowseScreen(
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        // 预览中断后详情会暂时清空。让已恢复的多选一直留在同一个位置，等完整列表再核对。
+                        val tracks = detail?.tracks.orEmpty()
+                        val all = remember(tracks) { FolderRows(tracks) }
+                        // 用包装对象作 key，避免每次重组计算整张列表的 hashCode。
+                        val rows = androidx.compose.runtime.key(all) {
+                            androidx.compose.runtime.produceState(all, trackFilter) {
+                                val filter = trackFilter
+                                value = if (filter.isBlank()) all else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    FolderRows(tracks, filter)
+                                }
+                            }
+                        }.value
+                        val filteredTracks = rows.shown
+                        val selection = rememberTrackSelection("folder:" + activeFolderId, filteredTracks, ready = detail?.preview == false)
                         if (detail == null && (if (currentTree == null) treeError == null else loading)) {
                             FolderSkeleton()
                         } else if (missing && detail == null) {
@@ -797,18 +811,6 @@ fun FolderBrowseScreen(
                             val isMixed = folder.directTracks > 0 && folder.childCount > 0
                             val effSort = trackSort.ifBlank { if (d.listening.byTitle) "title" else "source" }
                             val preview = d.preview
-                            // key(List) 每次重组都会遍历所有歌曲计算 hashCode。
-                            val all = remember(d.tracks) { FolderRows(d.tracks) }
-                            val rows = androidx.compose.runtime.key(all) {
-                                androidx.compose.runtime.produceState(all, trackFilter) {
-                                    val filter = trackFilter
-                                    value = if (filter.isBlank()) all else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                        FolderRows(d.tracks, filter)
-                                    }
-                                }
-                            }.value
-                            val filteredTracks = rows.shown
-                            val selection = rememberTrackSelection("folder:" + activeFolderId, filteredTracks, ready = !preview)
                             val bottomPad = contentBottomClearance(hasNowBar = currentTrackId != null || selection.active)
                             val activeRuleBadges = remember(d.randomExcluded, d.inheritedFrom, d.listening) {
                                 buildList {
@@ -894,12 +896,7 @@ fun FolderBrowseScreen(
                                                         if (folder.childCount > 0) FolderMeta("", folder.childCount, " 个子目录")
                                                         if (folder.directTracks > 0) FolderMeta("", folder.directTracks, " 首本层歌曲")
                                                         if (folder.totalTracks > folder.directTracks) FolderMeta("共 ", folder.totalTracks, " 首")
-                                                        if (folder.directTracks > 512) {
-                                                            // 在首屏预留时长的行宽，避免补齐时换行推走歌曲。
-                                                            Box(Modifier.width(DesignTokens.Layout.folderSortWidthDp)) {
-                                                                FolderMeta(duration)
-                                                            }
-                                                        } else if (duration.isNotEmpty()) FolderMeta(duration)
+                                                        if (folder.directTracks <= 512 && duration.isNotEmpty()) FolderMeta(duration)
                                                         if (d.randomExcluded || d.inheritedFrom != null) {
                                                             FolderMeta(
                                                                 if (d.randomExcluded) "不参与随机" else "继承排除：${d.inheritedFrom?.name}",
@@ -907,6 +904,8 @@ fun FolderBrowseScreen(
                                                             )
                                                         }
                                                     }
+                                                    // 大目录的时长独占一行，读完后不会挤动其他信息或歌曲。
+                                                    if (folder.directTracks > 512) FolderMeta(if (preview) "正在统计时长…" else duration)
                                                     ListAboutBlock(d.about, Modifier.padding(top = DesignTokens.Layout.spaceSmDp))
                                                 }
                                             }
@@ -1277,7 +1276,8 @@ fun FolderBrowseScreen(
                                         Column(Modifier.padding(bottom = DesignTokens.Layout.spaceSmDp)) {
                                             FolderSectionHead("本层歌曲", if (preview) folder.directTracks else filteredTracks.size) {
                                                 FolderSortPick(trackSorts, effSort) {
-                                                    if (preview && it != trackSort) {
+                                                    if (it == effSort) return@FolderSortPick
+                                                    if (preview) {
                                                         playJob?.cancel()
                                                         detail = null
                                                     }
@@ -1344,7 +1344,7 @@ fun FolderBrowseScreen(
                                             }, onToggleFavorite = { favoriteAction?.invoke(song) }, onOpenMenu = { onOpenTrackMenu(song) })
                                     }
                                     if (preview) item(key = "reading") {
-                                        Text("正在读取其余 ${folder.directTracks - d.tracks.size} 首…",
+                                        Text("正在读取其余 ${grouped(folder.directTracks - d.tracks.size)} 首…",
                                             color = palette.ink2, fontSize = DesignTokens.TypeSize.folderNote,
                                             modifier = Modifier.padding(vertical = DesignTokens.Layout.spaceXlDp))
                                     }
