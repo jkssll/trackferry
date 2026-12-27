@@ -4,12 +4,12 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './browser.mjs';
 
-const assets = process.env.TF_BROWSER_DIST ?? fileURLToPath(new URL('../../internal/webui/dist', import.meta.url));
+const assets = fileURLToPath(new URL('../../internal/webui/dist', import.meta.url));
 let browser;
 before(async () => { browser = await launchBrowser(); });
 after(() => browser.close());
 
-async function open(t, path, count, folders = 0) {
+async function open(t, path, count, folders = 0, dist = assets) {
   const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -25,7 +25,7 @@ async function open(t, path, count, folders = 0) {
   await page.route('**/*', route => {
     const { origin, pathname, searchParams } = new URL(route.request().url());
     if (origin !== 'http://localhost') return route.abort();
-    if (pathname === '/' || pathname.startsWith('/assets/')) return route.fulfill({ path: assets + (pathname === '/' ? '/index.html' : pathname) });
+    if (pathname === '/' || pathname.startsWith('/assets/')) return route.fulfill({ path: dist + (pathname === '/' ? '/index.html' : pathname) });
     const send = json => route.fulfill({ json });
     switch (decodeURIComponent(pathname)) {
       case '/api/session': return send({ authenticated: true, user: { id: 1, name: '测试', role: 'member' }, server_id: 'demo',
@@ -35,6 +35,11 @@ async function open(t, path, count, folders = 0) {
       case '/api/library/folders/r':
         if (folders) return send({ folder: root, breadcrumbs: [root], children, tracks: [], list_id: 'libfolder:r', listening: {} });
         return send({ folder: root, breadcrumbs: [root], children, tracks: searchParams.get('sort') === 'added' ? tracks.slice().reverse() : tracks, list_id: 'libfolder:r', listening: {} });
+      case '/api/lists/chart:netease:hot': return send({
+        list: { guid: 'chart:netease:hot', name: '虚构热歌榜', trackCount: count, local: false },
+        entries: tracks.map(track => ({ ...track, ref: 'c:' + track.id, title: '榜单歌' + track.id, state: 'online' })), tracks: [],
+        summary: { total: count, library: 0, online: count, by_name: 0, missing: 0 }, random_excluded: false,
+      });
       case '/api/library/artist': return send({ tracks });
       case '/api/library/albums/p': return send({ album: { id: 'p', name: '虚构专辑', artist: '虚构歌手', tracks: count }, tracks });
       case '/api/library/favorites': return send({ tracks, total: count });
@@ -60,23 +65,39 @@ async function bottom(page, selector, title) {
   }, [selector, title], { timeout: 120000 });
 }
 
-test('五千首目录点开首屏，连续滚到最后一首', async t => {
-  const page = await open(t, 'folders', 5000, 1);
+async function firstScreen(t, dist) {
+  const page = await open(t, 'folders', 5000, 1, dist);
   const link = page.locator('.folder-card-link');
   await link.evaluate(el => el.addEventListener('click', () => performance.mark('open-folder'), { once: true }));
   await link.click();
   await page.waitForFunction(() => document.querySelector('.tracks li'));
-  const first = await page.evaluate(async () => {
-    await new Promise(requestAnimationFrame);
+  const sample = await page.evaluate(async () => {
     await new Promise(requestAnimationFrame);
     return { ms: performance.measure('first-screen', 'open-folder').duration,
       rows: document.querySelectorAll('.tracks li').length, nodes: document.querySelectorAll('*').length };
   });
-  t.diagnostic(JSON.stringify(first));
-  // 2fe31ab64 在同一份假数据下首屏为 60 行、1669 个元素，约 100ms。
-  assert.equal(first.rows, 60);
-  assert.ok(first.nodes <= 1669);
-  assert.ok(first.ms < 500, '点开目录到首屏超过半秒');
+  assert.equal(sample.rows, 60);
+  return { page, ...sample };
+}
+
+test('五千首目录点开首屏，连续滚到最后一首', async t => {
+  // 指定 2fe31ab64 的构建目录时同机交替测五轮，比较中位数，允许相差一帧。
+  const baseline = process.env.TF_FOLDER_BASELINE;
+  const old = [], current = [];
+  const rounds = baseline ? 5 : 1;
+  let page;
+  for (let i = 0; i < rounds; i++) {
+    const base = baseline && await firstScreen(t, baseline);
+    if (base) { old.push(base.ms); await base.page.close(); }
+    const sample = await firstScreen(t, assets);
+    current.push(sample.ms);
+    assert.ok(sample.nodes <= (base?.nodes ?? 1669), '首屏元素数增加到 ' + sample.nodes);
+    page = sample.page;
+    if (i + 1 < rounds) await page.close();
+    t.diagnostic(JSON.stringify({ baseline: base?.ms, ms: sample.ms, nodes: sample.nodes }));
+  }
+  const median = times => times.sort((a, b) => a - b)[Math.floor(times.length / 2)];
+  assert.ok(median(current) <= (baseline ? median(old) + 1000 / 60 : 250), '点开目录到首屏变慢');
   await bottom(page, '.tracks li', '虚构歌曲5000');
   assert.equal(await page.locator('.tracks li').last().locator('.track-no').innerText(), '5000');
 });
@@ -107,11 +128,11 @@ test('子目录，换列数和列表模式后能到末尾', async t => {
   await bottom(page, '.folder-card', '示例179');
 });
 
-for (const [path, selector, title] of [
+for (const [path, selector] of [
   ['album/p', '.tracks li'], ['artist/p', '.tracks li'], ['favorites', '.tracks li'],
   ['playlist/local:p', '.entries li'],
 ]) test(path + ' 长列表可以连续滚到底', async t => {
-  await bottom(await open(t, path, 180), selector, title ?? '虚构歌曲180');
+  await bottom(await open(t, path, 180), selector, '虚构歌曲180');
 });
 
 test('从歌手返回原目录保留位置，按收录时间重排后末首可见', async t => {
@@ -135,25 +156,24 @@ test('从歌手返回原目录保留位置，按收录时间重排后末首可�
 
 test('点红心、放到队尾、移出歌单后滚出再滚回不丢状态与提示', async t => {
   const page = await open(t, 'folders', 200);
-  await page.route('**/api/library/tracks/1/favorite', route =>
-    route.fulfill({ json: { favorite: true } }),
-  );
+  const reply = Promise.withResolvers();
+  await page.route('**/api/library/tracks/1/favorite', async route => {
+    await reply.promise;
+    await route.fulfill({ json: { favorite: true, targets: [
+      { id: 'a', name: '甲', status: 'changed' }, { id: 'b', name: '乙', status: 'failed' },
+    ] } });
+  });
   const firstHeart = page.locator('.tracks li').first().locator('button.heart');
   await firstHeart.waitFor();
   assert.equal(await firstHeart.getAttribute('aria-pressed'), 'false');
   await firstHeart.click();
-  await page.waitForFunction(() =>
-    document.querySelector('.tracks li button.heart')?.getAttribute('aria-pressed') === 'true',
-  );
   await bottom(page, '.tracks li', '虚构歌曲200');
-  await page.evaluate(() => scrollTo(0, 0));
-  await page.waitForFunction(() =>
-    document.querySelector('.tracks li .track-no')?.textContent === '1',
-  );
-  assert.equal(
-    await page.locator('.tracks li').first().locator('button.heart').getAttribute('aria-pressed'),
-    'true',
-  );
+  reply.resolve();
+  const dialog = page.getByRole('dialog', { name: '收藏结果' });
+  await dialog.getByRole('button', { name: /重试/ }).waitFor();
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await firstHeart.scrollIntoViewIfNeeded();
+  assert.equal(await firstHeart.getAttribute('aria-pressed'), 'true');
 
   // 文件夹内先起播一首，再点第 1 首「更多 → 放到队尾」并滚到底，提示不能丢失
   await page.locator('.tracks li').nth(1).locator('.track-more').click();
@@ -236,7 +256,7 @@ test('横屏旋转后播放队列能滚到末尾', async t => {
   assert.match(transform, /^matrix\(0,\s*1,\s*-1,\s*0,/, `mv.css 旋转样式未生效: ${transform}`);
   const last = page.locator('.q-songs li').last();
   await page.locator('.sheet-body').evaluate(el => { el.scrollTop = el.scrollHeight; });
-  assert.match(await last.innerText(), /队列歌曲200/);
+  await page.waitForFunction(() => document.querySelector('.q-songs li:last-child')?.innerText.includes('队列歌曲200'));
   assert.ok(await last.evaluate(el => {
     const r = el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
@@ -244,33 +264,7 @@ test('横屏旋转后播放队列能滚到末尾', async t => {
 });
 
 test('榜单滚到底部仍只有前三名高亮', async t => {
-  const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' });
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
-  page.setDefaultTimeout(6000);
-  const entries = Array.from({ length: 200 }, (_, i) => ({
-    ref: 'c:' + (i + 1), title: '榜单歌' + (i + 1), artist: '虚构歌手', state: 'online', duration_ms: 180000,
-  }));
-  await page.route('**/*', route => {
-    const { origin, pathname } = new URL(route.request().url());
-    if (origin !== 'http://localhost') return route.abort();
-    if (pathname === '/' || pathname.startsWith('/assets/'))
-      return route.fulfill({ path: assets + (pathname === '/' ? '/index.html' : pathname) });
-    const send = json => route.fulfill({ json });
-    switch (decodeURIComponent(pathname)) {
-      case '/api/session': return send({ authenticated: true, user: { id: 1, name: '测试', role: 'member' }, server_id: 'demo',
-        experience: { mode: 'local_player', policy: 'local_only', can_change_mode: false }, can: { settings: false }, build: { version: 'test', commit: 'test' } });
-      case '/api/lists/chart:netease:hot': return send({
-        list: { guid: 'chart:netease:hot', name: '虚构热歌榜', trackCount: 200, local: false },
-        entries, tracks: [],
-        summary: { total: 200, library: 0, online: 200, by_name: 0, missing: 0 },
-        random_excluded: false,
-      });
-      default: return route.abort();
-    }
-  });
-  await page.goto('http://localhost/#/library/playlist/chart%3Anetease%3Ahot');
+  const page = await open(t, 'playlist/chart%3Anetease%3Ahot', 200);
   await page.locator('.entries li').first().waitFor();
   await bottom(page, '.entries li', '榜单歌200');
   const colors = await page.locator('.entry-rank').evaluateAll(rows => rows.map(el => getComputedStyle(el).color));
