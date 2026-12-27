@@ -7,6 +7,21 @@ using TrackFerry.CoreBridge.Models;
 
 namespace TrackFerry.Desktop.ViewModels;
 
+// 先读取、后绑定的列表在读取期间还没有表格分页版本，由页面判断是否已经切走。
+internal sealed class LibraryPageRequests
+{
+    private int _version;
+    public int Begin() => ++_version;
+    public bool IsCurrent(int version) => version == _version;
+
+    public async Task BindAsync(Task<IReadOnlyList<TrackItem>> read, Action<IReadOnlyList<TrackItem>> bind)
+    {
+        var version = _version;
+        var rows = await read;
+        if (IsCurrent(version)) bind(rows);
+    }
+}
+
 public enum TrackSortColumn
 {
     Default,

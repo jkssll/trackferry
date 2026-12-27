@@ -15,6 +15,25 @@ public sealed class LargeListTests
         TimeSpan.FromMinutes(3), "flac", 0, 0, 0, null, 0, 0, false, false, false, "曲库", "");
 
     [Fact]
+    public async Task LateFavoritesCannotReplaceAllSongsAfterSwitchingTabs()
+    {
+        var requests = new LibraryPageRequests();
+        var favorites = new TaskCompletionSource<IReadOnlyList<TrackItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        IReadOnlyList<TrackItem> displayed = [];
+        var old = requests.Begin();
+        var pending = requests.BindAsync(favorites.Task, rows => displayed = rows);
+
+        var current = requests.Begin();
+        await requests.BindAsync(Task.FromResult<IReadOnlyList<TrackItem>>([Song(1), Song(2)]), rows => displayed = rows);
+        favorites.SetResult([Song(2)]);
+        await pending;
+
+        Assert.Equal(new[] { "1", "2" }, displayed.Select(song => song.Id));
+        Assert.False(requests.IsCurrent(old));
+        Assert.True(requests.IsCurrent(current));
+    }
+
+    [Fact]
     public async Task ReplacingSongsNotifiesOnceAndKeepsOrder()
     {
         var view = new LibraryViewModel();
