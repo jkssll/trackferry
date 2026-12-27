@@ -251,3 +251,63 @@ func TestCueRestoresInterleavedAlbums(t *testing.T) {
 		})
 	}
 }
+
+func TestCueFirstPregapWithTrackCountChange(t *testing.T) {
+	ctx := t.Context()
+	const before = "FILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 序\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 尾\nINDEX 01 00:02:00\n"
+	const intro = "FILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 序改\nINDEX 00 00:00:00\nINDEX 01 00:00:30\n"
+	const tail = "TRACK 02 AUDIO\nTITLE 尾\nINDEX 01 00:02:00\nTRACK 03 AUDIO\nTITLE 加\nINDEX 01 00:03:00\n"
+	for _, tc := range []struct {
+		name, after string
+		follow      bool
+	}{
+		{"首轨只改前隙", intro + tail, true},
+		{"首轨拆成两首", intro + "TRACK 02 AUDIO\nTITLE 间奏\nINDEX 01 00:01:00\nTRACK 03 AUDIO\nTITLE 尾\nINDEX 01 00:02:00\n", false},
+		{"已有旧歌占用首轨", "FILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 尾\nINDEX 01 00:02:00\n", false},
+		{"首轨合并两首", intro, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, dir := newLib(t, map[string][]byte{"disc.wav": wave(4), "disc.cue": []byte(before)})
+			first := func() store.TrackRow {
+				t.Helper()
+				for _, r := range l.AllTracks() {
+					if r.TrackNo == 1 {
+						return r
+					}
+				}
+				t.Fatal("first track missing")
+				return store.TrackRow{}
+			}
+			scan(t, l, 2)
+			old := first()
+			fav, err := l.st.Favorites(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pl, err := l.st.CreateList(ctx, "首轨")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []int64{fav.ID, pl.ID} {
+				if _, err := l.st.AddListItems(ctx, id, []store.ListItem{{Ref: "lib:" + old.ListPath(), Title: old.Title}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(t, dir, "disc.cue", []byte(tc.after))
+			if err := l.Scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := first()
+			want := "lib:" + old.ListPath()
+			if tc.follow {
+				want = "lib:" + got.ListPath()
+			}
+			for _, id := range []int64{fav.ID, pl.ID} {
+				items, err := l.st.ListItems(ctx, id)
+				if err != nil || len(items) != 1 || items[0].Ref != want {
+					t.Fatalf("items = %+v, err = %v, want %q", items, err, want)
+				}
+			}
+		})
+	}
+}

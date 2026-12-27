@@ -729,7 +729,15 @@ func cueMatches(a store.CueAsset, starts []int64) []string {
 // 新区间内只有这一个旧起点时才有唯一的列表去向。
 func cueTrackAt(starts, previous []int64, start int64) int {
 	i, exact := slices.BinarySearch(starts, start)
-	if exact || i == 0 || i == len(starts) || len(previous) == 0 {
+	if exact || i == len(starts) || len(previous) < 2 {
+		return -1
+	}
+	// 首轨前隙变长时，旧起点落在所有新区间之前。只有首轨终点没变，
+	// 才能排除首轨被拆分或与下一首合并的情况。
+	if i == 0 {
+		if start == previous[0] && starts[1] == previous[1] {
+			return 0
+		}
 		return -1
 	}
 	previous = previous[:len(previous)-1] // 不计整轨终点
