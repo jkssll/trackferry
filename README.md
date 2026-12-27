@@ -1,3 +1,7 @@
+<!-- readme:notice -->
+<p align="center"><a href="#参与"><picture><source media="(max-width: 767px)" srcset="docs/images/readme/notice-m.svg"><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/notice-dark.svg"><img src="docs/images/readme/notice-light.svg" align="top" alt="船靠岸啦，喇叭照响。iOS 赞助凑齐之前，本项目停止更新。功能早就远超我自己家的需要，满足得很。现有版本照常下载、照常用，攒满 ¥3000 就起锚，下一站 iOS + Mac。点这里看实时进度"></picture></a></p>
+<!-- /readme:notice -->
+
 <!-- readme:hero -->
 <p align="center"><img src="docs/images/poster-hero.webp" alt="TrackFerry · 家里的喇叭，都听你的。手机翻曲库，电脑同步显示《Mojito》的歌词" width="816"></p>
 
