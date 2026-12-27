@@ -55,6 +55,12 @@ func keep(t *testing.T, f *recoveryNAS, guid string) kept {
 	if !ok || row.Cue == nil {
 		t.Fatal(guid, row)
 	}
+	return keepRow(t, f, row)
+}
+
+func keepRow(t *testing.T, f *recoveryNAS, row store.TrackRow) kept {
+	t.Helper()
+	guid := row.ListPath()
 	pl, err := f.st.CreateList(t.Context(), "歌单"+guid)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +71,7 @@ func keep(t *testing.T, f *recoveryNAS, guid string) kept {
 	}
 	k := kept{row.ID, setCueAlarm(t, f, row), []int64{pl.ID, fav.ID}, "at" + guid}
 	for _, id := range k.lists {
-		if _, err := f.st.AddListItems(t.Context(), id, []store.ListItem{{Ref: "lib:fn:" + guid, Title: row.Title}}); err != nil {
+		if _, err := f.st.AddListItems(t.Context(), id, []store.ListItem{{Ref: "lib:" + guid, Title: row.Title}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,7 +113,7 @@ func (k kept) check(t *testing.T, f *recoveryNAS, at int, want string) {
 			t.Fatal(items, err)
 		}
 		it := items[n*at] // alone in the playlist, in order in the favourites
-		if got, _ := f.LocalListRef(strings.TrimPrefix(it.Ref, "lib:")); got != want || found && it.Title != row.Title {
+		if got, _ := resolvedCut(t, f.Library, strings.TrimPrefix(it.Ref, "lib:")); got != want || found && it.Title != row.Title {
 			t.Errorf("list entry %+v reaches %q, want %q", it, got, want)
 		}
 	}
@@ -179,7 +185,7 @@ func TestFeiniuLeftoverAlbums(t *testing.T) {
 						if guid != "" {
 							want = "fn:" + guid
 						}
-						if ref, ok := f.FeiniuListRef(fmt.Sprintf("fn:g%d", i+1)); !ok || ref != want {
+						if ref, ok := resolvedCut(t, f.Library, fmt.Sprintf("fn:g%d", i+1)); !ok || ref != want {
 							t.Errorf("cut %d is %q, want %q", i+1, ref, want)
 						}
 					}
@@ -217,8 +223,8 @@ func TestFeiniuUnknownCutLeavesFirstAlone(t *testing.T) {
 			var number int64
 			for range 2 {
 				f.sync(t, songs)
-				got, ok := f.ByPath("fn:g1")
-				if !ok || got.Title != "月落" || got.ID == refs[0].id || number != 0 && got.ID != number || !f.FeiniuLent(got.Path) {
+				got, ok := f.ByPath(feiniuFilePath("test", songs[0].Audio.Path))
+				if !ok || got.Title != "月落" || got.ID == refs[0].id || number != 0 && got.ID != number || got.GUID != "" || got.StreamGUID != "g1" {
 					t.Fatal(got)
 				}
 				number = got.ID
@@ -229,12 +235,12 @@ func TestFeiniuUnknownCutLeavesFirstAlone(t *testing.T) {
 				resp.Body.Close()
 				for i, want := range []string{first, "", "fn:g41"} {
 					refs[i].check(t, f, i, want)
-					if ref, ok := f.FeiniuListRef(fmt.Sprintf("fn:g%d", i+1)); !ok || ref != want {
+					if ref, ok := resolvedCut(t, f.Library, fmt.Sprintf("fn:g%d", i+1)); !ok || ref != want {
 						t.Fatal(i, ref, want)
 					}
 				}
 				// An entry made from now on is the song itself.
-				if ref, _ := f.LocalListRef("fn:g1"); ref != "fn:g1" {
+				if ref, _ := resolvedCut(t, f.Library, got.Path); ref != got.Path {
 					t.Fatal(ref)
 				}
 			}
@@ -244,7 +250,7 @@ func TestFeiniuUnknownCutLeavesFirstAlone(t *testing.T) {
 				songs[i].Created = 9
 			}
 			f.sync(t, songs)
-			if got, ok := f.Track(number); !ok || got.Path != "fn:g4" || f.FeiniuLent(got.Path) {
+			if got, ok := f.Track(number); !ok || got.Path != "fn:g4" || got.GUID != "g4" {
 				t.Fatal(got)
 			}
 			refs[0].check(t, f, 0, first)
@@ -375,4 +381,17 @@ func TestFeiniuRecoveredAlbumID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Check the actual destination, including that a missing entry cannot be played.
+func resolvedCut(t *testing.T, l *Library, p string) (string, bool) {
+	t.Helper()
+	dest, ok := l.FeiniuListRef(p)
+	if strings.HasPrefix(dest, missingCutPrefix) {
+		if song, found := l.ByListPath(dest); found {
+			t.Fatal("missing cut played", song)
+		}
+		return "", ok
+	}
+	return dest, ok
 }

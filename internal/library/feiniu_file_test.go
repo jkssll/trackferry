@@ -149,11 +149,11 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 	fail.Store(false)
 	scanAll()
 	// No cut is this file, so the song that streams by g1 is not the first cut.
-	got, ok := l.ByPath("fn:g1")
+	got, ok := l.ByPath(feiniuFilePath("test", a[0].Audio.Path))
 	if !ok || got.Cue != nil || got.ID == wrong.ID || got.Title != "灯塔" || got.Artist != "河狸" || got.Album != "雾港" || got.DurationMS != 267600 || got.Size != 28<<20 || got.SampleRate != 44100 || got.Bits != 16 || got.Format != "flac" || got.Cover != "cg1" {
 		t.Fatal(got)
 	}
-	if t2, ok := l.ByPath("fn:g11"); !ok || t2.Title != "夜渡" || t2.Artist != "溪谷" || t2.DurationMS != 263000 || t2.Tagged {
+	if t2, ok := l.ByPath(feiniuFilePath("test", b[0].Audio.Path)); !ok || t2.Title != "夜渡" || t2.Artist != "溪谷" || t2.DurationMS != 263000 || t2.Tagged {
 		t.Fatal(t2)
 	}
 	if stale, err := l.st.CueRejections(ctx); err != nil || len(stale) != 2 {
@@ -169,7 +169,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 		}
 	}
 	for id, want := range map[string]string{"g1": "", "g2": "fn:g41", "g3": "", "g4": "", "g5": "", "g10": ""} {
-		if p, found := l.FeiniuListRef("fn:" + id); !found || p != want {
+		if p, found := resolvedCut(t, l, "fn:"+id); !found || p != want {
 			t.Fatal(id, p, found)
 		}
 	}
@@ -219,7 +219,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 		}
 	}
 	scanAll()
-	if row, ok := l.Track(got.ID); !ok || row.GUID != "replacement" || l.Size() != 11 {
+	if row, ok := l.Track(got.ID); !ok || row.StreamGUID != "replacement" || row.GUID != "" || l.Size() != 11 {
 		t.Fatal(row, l.Size())
 	}
 	// A normal rescan and a replacement album must both displace the exception.
@@ -232,7 +232,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 	}
 	songs = a
 	scanAll()
-	if !l.OriginalOnly("fn:g1") {
+	if !l.OriginalOnly(got.Path) {
 		t.Fatal("single not restored")
 	}
 	headers["g1"] = flac("唱片", "河狸", 2400)
@@ -245,7 +245,7 @@ func TestFeiniuSinglesAndAlbums(t *testing.T) {
 	if _, err := m.Open(ctx, "g1", ""); !errors.Is(err, feiniu.ErrCue) {
 		t.Fatal(err)
 	}
-	if _, ok := l.ByPath("fn:g1"); ok {
+	if _, ok := l.ByPath(got.Path); ok {
 		t.Fatal("unverified original still indexed")
 	}
 	if err := l.verifyCues(ctx, <-l.cueJobs); err != nil || !l.IsCue("g1") || l.Size() != 7 {

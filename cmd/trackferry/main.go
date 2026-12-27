@@ -1200,7 +1200,7 @@ func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Man
 			if t.Cue != nil {
 				continue
 			}
-			if srv := lib.ServerOf(t.Path); srv != nil && t.GUID != "" && srv.Ready() {
+			if srv := lib.ServerOf(t.Path); srv != nil && t.Remote() && srv.Ready() {
 				out = append(out, copyAt{srv, t})
 			}
 		}
@@ -1220,7 +1220,7 @@ func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Man
 		}
 		return func(ctx context.Context, rng string) (resp *http.Response, err error) {
 			for i, c := range all {
-				if resp, err = c.srv.Open(ctx, c.t.GUID, rng); err == nil || ctx.Err() != nil {
+				if resp, err = c.srv.Open(ctx, c.t.AudioGUID(), rng); err == nil || ctx.Err() != nil {
 					if err == nil && i > 0 {
 						log.Info("曲库　换一份放", "歌", c.t.Title, "从", c.srv.Name())
 					}
@@ -1237,6 +1237,10 @@ func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Man
 		}
 		var err error
 		for _, c := range all {
+			if c.t.GUID == "" {
+				err = feiniu.ErrCue
+				continue
+			}
 			cw := &countWriter{w: w}
 			var short time.Duration
 			short, err = c.srv.MP3(ctx, c.t.GUID, kbps, c.t.SampleRate, cw)

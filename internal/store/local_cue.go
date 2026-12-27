@@ -14,6 +14,7 @@ import (
 type CueAsset struct {
 	ID, Scope, Path, Fingerprint string
 	Size, Modified               int64
+	ParkedScan                   int64 `json:",omitempty"`
 	Members                      []string
 	Starts                       []int64
 	TrackIDs                     map[string]int64     `json:",omitempty"`
@@ -138,6 +139,7 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 	// Keep its fingerprint, virtual paths, saved IDs and frame data intact.
 	if old := c.Displaced; old != nil {
 		old.Path = ""
+		old.ParkedScan = scanID
 		raw, err := json.Marshal(old)
 		if err != nil {
 			return err
@@ -148,6 +150,9 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 	}
 	// 退回整轨时可能只剩曲目，没有能回写的专辑描述。
 	if a := c.Asset; a != nil && a.ID != "" {
+		if a.Path != "" {
+			a.ParkedScan = 0
+		}
 		raw, err := json.Marshal(a)
 		if err != nil {
 			return err

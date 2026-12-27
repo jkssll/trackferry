@@ -25,11 +25,14 @@ import (
 // and playlists deliberately omit audioSpec and creation times.
 type recoveryNAS struct {
 	*Library
-	manager *feiniu.Manager
-	list    atomic.Value
-	probes  atomic.Int32
-	offline atomic.Bool
-	heads   map[string][]byte // by GUID, instead of the common one
+	manager       *feiniu.Manager
+	list          atomic.Value
+	probes        atomic.Int32
+	offline       atomic.Bool
+	interrupted   atomic.Bool
+	writes        atomic.Int32
+	lyricRequests atomic.Int32
+	heads         map[string][]byte // by GUID, instead of the common one
 }
 
 func flacHead(title string, ms uint64, tags ...string) []byte {
@@ -48,6 +51,9 @@ func newRecoveryNAS(t *testing.T, head []byte) *recoveryNAS {
 	lib, _ := newLib(t, nil)
 	f := &recoveryNAS{Library: lib}
 	nas := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && !strings.HasSuffix(r.URL.Path, "/shared-library/scan-all") {
+			f.writes.Add(1)
+		}
 		songs := f.list.Load().([]feiniu.Song)
 		reply := func(page []feiniu.Song) {
 			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"list": page, "total": len(songs)}})
@@ -55,6 +61,10 @@ func newRecoveryNAS(t *testing.T, head []byte) *recoveryNAS {
 		switch strings.TrimPrefix(r.URL.Path, "/music/api/v1") {
 		case "/track/list":
 			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			if page > 1 && f.interrupted.Load() {
+				http.Error(w, "interrupted", 503)
+				return
+			}
 			i := min(len(songs), (page-1)*2)
 			reply(songs[i:min(i+2, len(songs))])
 		case "/favorite-track/list", "/track/playlist-detail/list":
@@ -63,6 +73,9 @@ func newRecoveryNAS(t *testing.T, head []byte) *recoveryNAS {
 				partial = append(partial, feiniu.Song{GUID: s.GUID, Cue: s.Cue, Title: s.Title})
 			}
 			reply(partial)
+		case "/lyric/list":
+			f.lyricRequests.Add(1)
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"list": []map[string]string{{"guid": "l1", "content": "[00:01.00]松林深处起清风"}}, "preferred": "l1"}})
 		case "/track/stream":
 			if r.Header.Get("Range") == "" {
 				w.Write([]byte("whole"))
@@ -147,7 +160,7 @@ func TestFeiniuCueDurationBounds(t *testing.T) {
 			for i, n := range tc.lengths {
 				songs[i].Duration = float64(n)
 			}
-			want := "fn:g1"
+			want := feiniuFilePath("test", songs[0].Audio.Path)
 			if tc.last != "" {
 				last := &songs[len(songs)-1]
 				last.Title, want = tc.last, "fn:"+last.GUID
@@ -238,7 +251,7 @@ func TestFeiniuCueWAVGuard(t *testing.T) {
 			if resp != nil {
 				resp.Body.Close()
 			}
-			if f.probes.Load() != 1 || f.OriginalOnly("fn:g1") != tc.allow || tc.allow && err != nil || !tc.allow && !errors.Is(err, feiniu.ErrCue) {
+			if f.probes.Load() != 1 || f.OriginalOnly(feiniuFilePath("test", songs[0].Audio.Path)) != tc.allow || tc.allow && err != nil || !tc.allow && !errors.Is(err, feiniu.ErrCue) {
 				t.Fatal(tc.name, f.probes.Load(), err)
 			}
 		})
@@ -254,7 +267,7 @@ func TestFeiniuRecoveredMetadata(t *testing.T) {
 			}
 			f := newRecoveryNAS(t, recoveryM4A(260))
 			f.sync(t, songs)
-			got, ok := f.ByPath("fn:g1")
+			got, ok := f.ByPath(feiniuFilePath("test", songs[0].Audio.Path))
 			if !ok || got.Cue != nil || codec == "alac" && got.Format != "alac" || got.DurationMS != 260000 || got.SampleRate != 44100 || got.Bits != 16 {
 				t.Fatal(got)
 			}
@@ -268,7 +281,7 @@ func TestFeiniuRecoveredMetadata(t *testing.T) {
 	}
 	f := newRecoveryNAS(t, flac("", "", 263))
 	f.sync(t, songs)
-	got, ok := f.ByPath("fn:g1")
+	got, ok := f.ByPath(feiniuFilePath("test", songs[0].Audio.Path))
 	if !ok || got.Album != "" || got.AlbumID != "" {
 		t.Fatal(got)
 	}

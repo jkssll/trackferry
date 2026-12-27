@@ -3,7 +3,9 @@ package library
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -33,8 +35,10 @@ type cueGroup struct {
 	rows      []*Row
 	old, file store.FeiniuCueFile
 	kind      cueKind
-	song      *store.TrackRow // the whole file as one song
-	match     []int           // cut -> index into the songs of its directory
+	song      *store.TrackRow  // the whole file as one song
+	identity  string           // scoped file path, independent of the listed GUIDs
+	prior     []store.TrackRow // indexed cuts absent from the new listing
+	match     []int            // cut -> index into the songs of its directory
 }
 
 // cueFile tells a leftover sheet from an album. The listed lengths must overrun
@@ -152,13 +156,16 @@ func cueTracks(group []*Row) []store.FeiniuCueTrack {
 
 // resolveCueFiles recovers single songs from leftover sheets, and finds the real
 // file of every cut. Discarded cuts have counted towards pagination already;
-// their rejection keys are left for the normal end-of-scan cleanup.
-func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, files map[string]store.FeiniuCueFile, known map[string]store.TrackRow, seen map[string]bool, fresh [][2]string) (store.FeiniuCueChanges, error) {
+// their rejection keys are left for the normal end-of-scan cleanup. The song of a
+// cut that is a favourite is marked in hearts.
+func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, files map[string]store.FeiniuCueFile, known map[string]store.TrackRow, seen map[string]bool, fresh [][2]string, hearts map[string]bool) (store.FeiniuCueChanges, error) {
 	change := store.FeiniuCueChanges{Files: map[string]store.FeiniuCueFile{}, Moves: map[string]string{}, Refs: map[string]store.FeiniuCueRef{}, Drop: map[string]bool{}}
 	f, _ := srv.(Feiniu)
 	reader, _ := f.FeiniuAPI.(cueHeaderReader)
 	byPath := map[string]*cueGroup{}
+	loved := map[string]bool{}
 	for i := range rows {
+		loved[rows[i].GUID] = rows[i].Track.Cue != nil && rows[i].Track.Favorite
 		p := rows[i].Track.FilePath
 		if p == "" {
 			continue
@@ -188,7 +195,7 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 		dir := path.Dir(g.path)
 		switch g.kind {
 		case cueHeld:
-			if t := known[RemotePrefix+g.old.Single]; t.ID != 0 && t.FilePath == g.path {
+			if t := known[g.old.SongPath]; t.ID != 0 && t.FilePath == g.path {
 				g.song = &t
 				dirs[dir] = append(slices.Clip(dirs[dir]), g.song)
 			}
@@ -213,7 +220,7 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 	}
 	for _, g := range groups {
 		if g.kind == cueSingle {
-			l.recoverSingle(g, dirs[path.Dir(g.path)], real[path.Dir(g.path)])
+			recoverSingle(g, dirs[path.Dir(g.path)], real[path.Dir(g.path)])
 		} else if g.kind == cueHeld {
 			// Keep the record, the song and its number until the header can be read.
 			for _, r := range g.rows {
@@ -231,12 +238,22 @@ func (l *Library) resolveCueFiles(ctx context.Context, srv Server, rows []Row, f
 	// Only now does every song have its final path.
 	for _, g := range groups {
 		delete(files, g.path)
-		if g.kind != cueHeld {
+		tracks := g.file.Tracks
+		if g.kind == cueHeld {
+			tracks = g.old.Tracks
+		} else {
 			g.references(&change, dirs[path.Dir(g.path)], known, seen)
 		}
+		for _, cut := range tracks {
+			if loved[cut.GUID] {
+				hearts[cut.Target] = true
+			}
+		}
 	}
-	for p := range files {
-		change.Files[p] = store.FeiniuCueFile{}
+	for p, file := range files {
+		if file.SongPath == "" {
+			change.Files[p] = store.FeiniuCueFile{}
+		}
 	}
 	return change, nil
 }
@@ -264,8 +281,22 @@ func (l *Library) cueNeighbours(ctx context.Context, dirs map[string][]*store.Tr
 		add(t)
 	}
 	for p, t := range known {
-		if _, listed := seen[p]; listed && !changed[p] && groups[t.FilePath] == nil {
+		_, listed := seen[p]
+		g := groups[t.FilePath]
+		if g == nil && listed && !changed[p] {
 			add(t)
+		}
+		// A plain song can acquire a sheet and change GUID in the same scan.
+		// In 1.32 all indexed virtual cuts, unlike a plain song, had Cue set.
+		if g == nil || g.old.SongPath != "" {
+			continue
+		}
+		if t.Cue != nil {
+			if !listed && !t.Cue.Source.DTS {
+				g.prior = append(g.prior, t)
+			}
+		} else if !listed || slices.ContainsFunc(g.rows, func(r *Row) bool { return r.GUID == t.GUID }) {
+			g.old.SongPath, g.old.SongID = p, t.ID
 		}
 	}
 	for _, g := range groups {
@@ -279,17 +310,29 @@ func (l *Library) cueNeighbours(ctx context.Context, dirs map[string][]*store.Tr
 	return nil
 }
 
-// recoverSingle turns the cut that is this file into the whole file. With no such
-// cut the first one only lends the GUID the file streams by.
-func (l *Library) recoverSingle(g *cueGroup, songs, real []*store.TrackRow) {
+// A file and an unresolved cut each have their own local name. Neither name
+// can become a Feiniu song when the server recycles a GUID.
+const missingCutPrefix = RemotePrefix + "cut:"
+
+func feiniuFilePath(scope, file string) string {
+	return fmt.Sprintf("%s%x", store.FeiniuFilePrefix, sha256.Sum256([]byte(scope+"\x00"+file)))
+}
+
+func cutPath(file string, t store.FeiniuCueTrack) string {
+	key := fmt.Sprintf("%s\x00%d/%d/%d/%s", file, t.DiscNo, t.TrackNo, t.DurationMS, t.Title)
+	return fmt.Sprintf("%s%x", missingCutPrefix, sha256.Sum256([]byte(key)))
+}
+
+func recoverSingle(g *cueGroup, songs, real []*store.TrackRow) {
 	tracks := cueTracks(g.rows)
 	g.match = matchCue(tracks, songs)
-	own := slices.Index(songs, g.song)
-	i := slices.Index(g.match, own)
+	i := slices.Index(g.match, slices.Index(songs, g.song))
 	chosen := g.rows[max(i, 0)]
 	*g.song = originalSong(chosen.Track, g.file.Meta, real)
+	g.identity = feiniuFilePath(chosen.Track.Cue.Source.Scope, g.path)
 	if i < 0 {
-		g.song.Favorite = false // the heart is that of the first cut
+		g.song.Path = g.identity
+		g.song.StreamGUID, g.song.GUID, g.song.Favorite = chosen.GUID, "", false
 	}
 	g.file.Single, g.file.Key, g.file.Tracks = chosen.GUID, chosen.cueKey, tracks
 	for _, r := range g.rows {
@@ -300,120 +343,119 @@ func (l *Library) recoverSingle(g *cueGroup, songs, real []*store.TrackRow) {
 
 func (g *cueGroup) references(change *store.FeiniuCueChanges, songs []*store.TrackRow, known map[string]store.TrackRow, seen map[string]bool) {
 	old, file := g.old, g.file
-	changed := file.Key != old.Key || file.WAVChecked != old.WAVChecked || file.Single != old.Single || !slices.Equal(file.Tracks, old.Tracks)
-	if changed {
-		change.Files[g.path] = file
-	}
 	to := g.song
 	if g.kind != cueSingle {
-		if len(g.rows) != 1 || g.rows[0].Track.Cue != nil {
-			return
+		to = nil
+		if len(g.rows) == 1 && g.rows[0].Track.Cue == nil {
+			to = &g.rows[0].Track    // no stream exception while the sheet is gone
+			file.Tracks = old.Tracks // a missing cut can still return with its old number
 		}
-		to = &g.rows[0].Track // the sheet is gone
 	}
-	// The same file under another GUID keeps its number, also when an import
-	// saved the new one before this scan.
-	prev := RemotePrefix + old.Single
-	moved := false
-	if old.Single != "" && prev != to.Path && known[prev].FilePath == g.path {
-		_, listed := seen[prev]
-		if !listed || slices.ContainsFunc(g.rows, func(r *Row) bool { return r.GUID == old.Single }) {
-			moved = true
-			change.Moves[prev] = to.Path
-			change.Refs[prev] = store.FeiniuCueRef{ID: known[prev].ID, Target: *to}
-			if to.ID != 0 {
-				change.Refs[to.Path] = store.FeiniuCueRef{ID: to.ID, Target: *to}
+	if to != nil {
+		prev := old.SongPath
+		file.SongPath, file.SongID = to.Path, old.SongID
+		seen[to.Path] = true
+		to.ID = known[to.Path].ID
+		if prev != "" && prev != to.Path {
+			if known[prev].FilePath == g.path {
+				change.Moves[prev] = to.Path
+				delete(known, prev)
+			}
+			change.Refs[prev] = store.FeiniuCueRef{ID: old.SongID, Target: *to}
+			if to.ID != 0 { // the new GUID may have arrived via a recent import
 				change.Drop[to.Path] = true
+				change.Refs[to.Path] = store.FeiniuCueRef{ID: to.ID, Target: *to}
 			}
-			delete(known, prev)
 		}
 	}
-	if g.kind != cueSingle || !changed {
-		return
+	// Persist the match itself. A neighbour can appear later without changing
+	// the sheet or the file header. Keep an unresolved cut's old numeric ID too.
+	type priorCut struct {
+		path string
+		id   int64
 	}
-	// 1.32 may have indexed the wrong cuts. The cut that is this file keeps its
-	// number, and each of the others moves to a song of its own or goes missing.
-	for i, track := range file.Tracks {
+	priorCuts := map[string]priorCut{}
+	for _, prior := range old.Tracks {
+		if prior.MissingID != 0 {
+			priorCuts[prior.Target] = priorCut{id: prior.MissingID}
+		}
+	}
+	// Feiniu may have renumbered the cuts before the first upgrade scan.
+	// Compare the declared length, not the duration of the verified MP3.
+	if g.kind == cueSingle {
+		for _, t := range g.prior {
+			cut := store.FeiniuCueTrack{DiscNo: t.DiscNo, TrackNo: t.TrackNo, DurationMS: t.Cue.Source.DeclaredMS}
+			if t.Tagged {
+				cut.Title = t.Title
+			}
+			missing := cutPath(g.identity, cut)
+			priorCuts[missing] = priorCut{path: t.Path, id: t.ID}
+			change.Refs[t.Path] = store.FeiniuCueRef{Target: store.TrackRow{Path: missing}}
+			change.Drop[t.Path] = true
+		}
+	}
+	for i, j := range g.match {
+		track := &file.Tracks[i]
+		missing := cutPath(g.identity, *track)
+		prior := priorCuts[missing]
 		from := RemotePrefix + track.GUID
-		if from == prev && (moved || prev == to.Path) {
-			continue // this path already meant the whole file
-		}
-		j := g.match[i]
+		target := store.TrackRow{Path: missing}
 		if j >= 0 {
-			change.Refs[from] = store.FeiniuCueRef{ID: known[from].ID, Target: *songs[j]}
+			target = *songs[j]
 		}
-		if from == to.Path && (j < 0 || songs[j] != g.song) {
-			// The file only borrows this GUID. Entries of the cut must not follow.
-			change.Drop[from] = true
-			if j < 0 {
-				change.Refs[from] = store.FeiniuCueRef{Target: store.TrackRow{Path: lentPrefix + track.GUID}}
+		track.Target = target.Path
+		if j < 0 {
+			track.MissingID = cmp.Or(prior.id, known[from].ID)
+		}
+		if i < len(old.Tracks) && old.Tracks[i] == *track && old.Key == file.Key {
+			continue
+		}
+		if from != old.SongPath {
+			change.Refs[from] = store.FeiniuCueRef{ID: known[from].ID, Target: target}
+		}
+		if j >= 0 {
+			change.Refs[missing] = store.FeiniuCueRef{ID: prior.id, Target: target}
+			if prior.path != "" {
+				change.Refs[prior.path] = store.FeiniuCueRef{Target: target}
 			}
 		}
+	}
+	if to != nil && to.ID == 0 || file.Key != old.Key || file.WAVChecked != old.WAVChecked ||
+		file.Single != old.Single || file.SongPath != old.SongPath || !slices.Equal(file.Tracks, old.Tracks) {
+		change.Files[g.path] = file
 	}
 }
-
-// lentPrefix names, in local lists, a cut whose GUID streams another song.
-const lentPrefix = RemotePrefix + "cue:"
 
 type feiniuCues struct {
 	scope   string
-	singles map[string]string // GUID -> key of the file that may be streamed whole
-	refs    map[string]string // path of a cut -> its song, "" when missing
-}
-
-// lent says that a recovered song streams by the GUID of a different cut.
-func (c feiniuCues) lent(p string) bool {
-	target, ok := c.refs[p]
-	return ok && target != p && c.singles[strings.TrimPrefix(p, RemotePrefix)] != ""
+	singles map[string]string // stream GUID -> verified file key
+	refs    map[string]string // cut -> song or missing entry
 }
 
 func feiniuSingles(rows []store.TrackRow, files map[string]store.FeiniuCueFile) (singles, refs map[string]string) {
-	dirs := map[string][]*store.TrackRow{}
-	for p, f := range files {
-		if f.Single != "" {
-			dirs[path.Dir(p)] = nil
-		}
-	}
-	if len(dirs) == 0 {
+	if len(files) == 0 {
 		return nil, nil
 	}
 	singles, refs = map[string]string{}, map[string]string{}
 	for i := range rows {
 		t := &rows[i]
-		if t.Cue != nil || t.FilePath == "" || !strings.HasPrefix(t.Path, RemotePrefix) {
+		file := files[t.FilePath]
+		if t.Cue != nil || file.Single == "" || file.Single != t.AudioGUID() || !strings.HasPrefix(t.Path, RemotePrefix) ||
+			file.Meta.Duration.Round(time.Millisecond).Milliseconds() != t.DurationMS {
 			continue
 		}
-		if file := files[t.FilePath]; file.Single != "" {
-			if file.Single != t.GUID || file.Meta.Duration.Round(time.Millisecond).Milliseconds() != t.DurationMS {
-				continue // the same file imported again, until the next full scan
+		// A duration alone does not prove that a WAV contains readable PCM.
+		if t.Format == "wav" && !file.WAVChecked {
+			refs[t.Path] = ""
+			for _, cut := range file.Tracks {
+				refs[RemotePrefix+cut.GUID] = ""
 			}
-			// Before the first rescan, never grant a WAV exception based on the
-			// old tag reader, which accepted truncated data and DTS-CD headers.
-			if t.Format == "wav" && !file.WAVChecked {
-				refs[t.Path] = ""
-				for _, cut := range file.Tracks {
-					refs[RemotePrefix+cut.GUID] = ""
-				}
-				continue
-			}
-			singles[t.GUID] = file.Key
-		}
-		dir := path.Dir(t.FilePath)
-		if _, ok := dirs[dir]; ok {
-			dirs[dir] = append(dirs[dir], t)
-		}
-	}
-	for p, f := range files {
-		if singles[f.Single] == "" {
 			continue
 		}
-		songs := dirs[path.Dir(p)]
-		for i, j := range matchCue(f.Tracks, songs) {
-			from := RemotePrefix + f.Tracks[i].GUID
-			refs[from] = ""
-			if j >= 0 {
-				refs[from] = songs[j].Path
-			}
+		singles[file.Single] = file.Key
+		refs[t.Path] = t.Path
+		for _, cut := range file.Tracks {
+			refs[RemotePrefix+cut.GUID] = cut.Target
 		}
 	}
 	return singles, refs
@@ -426,34 +468,32 @@ func (l *Library) IsFeiniuSingle(guid, key string) bool {
 }
 
 func (l *Library) OriginalOnly(rel string) bool {
-	guid, ok := strings.CutPrefix(rel, RemotePrefix)
-	return ok && l.IsFeiniuSingle(guid, "")
+	t, _ := l.cueAt(rel)
+	return t.Remote() && l.IsFeiniuSingle(t.AudioGUID(), "")
 }
 
-// FeiniuLent says that Feiniu knows this song's GUID as a different cut, so its
-// favourites and playlists there cannot hold the song.
-func (l *Library) FeiniuLent(rel string) bool { return l.index().feiniu.lent(rel) }
+// FeiniuCuts are the other GUIDs a song can have in Feiniu favourites: the
+// leftover cuts that mean it.
+func (l *Library) FeiniuCuts(p string) []string {
+	var guids []string
+	for cut, target := range l.index().feiniu.refs {
+		if target == p && cut != p {
+			guids = append(guids, strings.TrimPrefix(cut, RemotePrefix))
+		}
+	}
+	return guids
+}
 
-// FeiniuListRef finds the song a GUID stands for in Feiniu's own lists.
+// FeiniuListRef resolves a cut the same way in local and server lists.
 func (l *Library) FeiniuListRef(p string) (string, bool) {
 	if !strings.HasPrefix(p, RemotePrefix) {
 		return p, false
 	}
-	x := l.index()
-	if target, ok := x.feiniu.refs[p]; ok {
+	if strings.HasPrefix(p, missingCutPrefix) {
+		return "", true
+	}
+	if target, ok := l.index().feiniu.refs[p]; ok {
 		return target, true
 	}
-	return p, x.feiniu.singles[strings.TrimPrefix(p, RemotePrefix)] != ""
-}
-
-// LocalListRef is FeiniuListRef for lists kept here, where the path of a
-// recovered song always means that song.
-func (l *Library) LocalListRef(p string) (string, bool) {
-	if guid, ok := strings.CutPrefix(p, lentPrefix); ok {
-		return l.FeiniuListRef(RemotePrefix + guid)
-	}
-	if l.FeiniuLent(p) {
-		return p, true
-	}
-	return l.FeiniuListRef(p)
+	return p, false
 }

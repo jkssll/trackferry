@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"trackferry/internal/media"
@@ -26,12 +27,14 @@ type TrackRow struct {
 	SampleRate int    `json:"sample_rate"`
 	Bits       int    `json:"bits"`
 	Tagged     bool   `json:"tagged"`
-	// Set for tracks of a music server, whose Path is its prefix ("fn:", "nd:"…) + GUID.
-	GUID     string `json:"guid,omitempty"`
-	Cover    string `json:"cover,omitempty"`
-	AlbumID  string `json:"album_id,omitempty"`
-	Favorite bool   `json:"favorite,omitempty"`
-	AddedMS  int64  `json:"added_ms,omitempty"`
+	// GUID identifies a song on its server. A file without a song there has
+	// only a stream handle, never a GUID for lists, favourites or metadata.
+	GUID       string `json:"guid,omitempty"`
+	StreamGUID string `json:"-"`
+	Cover      string `json:"cover,omitempty"`
+	AlbumID    string `json:"album_id,omitempty"`
+	Favorite   bool   `json:"favorite,omitempty"`
+	AddedMS    int64  `json:"added_ms,omitempty"`
 	// Where it stands on its album, as a music server numbers it; 0: not said.
 	TrackNo int `json:"track_no,omitempty"`
 	DiscNo  int `json:"disc_no,omitempty"`
@@ -45,11 +48,30 @@ type TrackRow struct {
 	ListRel string `json:"-"`
 }
 
+const FeiniuFilePrefix = "fn:file:"
+
+func (t TrackRow) Remote() bool { return t.GUID != "" || t.StreamGUID != "" }
+
+// The nonempty guid column separates server and folder rows in SQL. Only
+// the file namespace stores a stream handle instead of a song identifier.
+func (t *TrackRow) splitStreamGUID() {
+	if strings.HasPrefix(t.Path, FeiniuFilePrefix) {
+		t.StreamGUID, t.GUID = t.GUID, ""
+	}
+}
+
+func (t TrackRow) AudioGUID() string {
+	if t.StreamGUID != "" {
+		return t.StreamGUID
+	}
+	return t.GUID
+}
+
 func (t TrackRow) ListPath() string {
-	if t.GUID == "" && t.ListRoot != "" && t.ListRel != "" {
+	if !t.Remote() && t.ListRoot != "" && t.ListRel != "" {
 		return "/" + t.ListRoot + "/" + t.ListRel
 	}
-	if t.GUID == "" && t.ListRoot != "" {
+	if !t.Remote() && t.ListRoot != "" {
 		return "/" + t.ListRoot + "/" + t.Path
 	}
 	return t.Path
@@ -66,6 +88,7 @@ func scanTrack(rows *sql.Rows, t *TrackRow) error {
 	}
 	t.Tagged, t.Favorite = tagged == 1, fav == 1
 
+	t.splitStreamGUID()
 	if cue != "" {
 		t.Cue = &media.Cue{}
 		if err := json.Unmarshal([]byte(cue), t.Cue); err != nil {
@@ -202,7 +225,7 @@ func saveTracks(ctx context.Context, tx *sql.Tx, scanID int64, changed []TrackRo
 				}
 			}
 			if err := upsert.QueryRowContext(ctx,
-				restore, t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo, t.FilePath, cue).Scan(&id); err != nil {
+				restore, t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.AudioGUID(), t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo, t.FilePath, cue).Scan(&id); err != nil {
 				return err
 			}
 			if cueIDs != nil {

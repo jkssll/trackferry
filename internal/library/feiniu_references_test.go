@@ -18,9 +18,9 @@ func TestFeiniuUncertainPageKeepsSingle(t *testing.T) {
 	pad := song(40, "小径", "雨燕", "霜桥/小径.flac")
 	songs := append([]feiniu.Song{pad}, cueListing(1, "霜桥/潮声.flac", 0, 231000, 499000, 818000)...)
 	f.sync(t, songs)
-	got, _ := f.ByPath("fn:g1")
+	got, _ := f.ByPath(feiniuFilePath("test", "霜桥/潮声.flac"))
 	pl, _ := f.st.CreateList(t.Context(), "长途")
-	if _, err := f.st.AddListItems(t.Context(), pl.ID, []store.ListItem{{Ref: "lib:fn:g1"}}); err != nil {
+	if _, err := f.st.AddListItems(t.Context(), pl.ID, []store.ListItem{{Ref: "lib:" + got.Path}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, page := range [][]feiniu.Song{{pad, pad, songs[2], songs[3], songs[4]}, {pad, songs[1], pad, songs[3], songs[4]}, {pad, pad}, {pad, pad}, songs} {
@@ -28,7 +28,7 @@ func TestFeiniuUncertainPageKeepsSingle(t *testing.T) {
 		if row, ok := f.Track(got.ID); !ok || row.Path != got.Path || !f.OriginalOnly(got.Path) || f.Status().Last.CuePending != 0 {
 			t.Fatal(row, f.Status().Last)
 		}
-		if items, err := f.st.ListItems(t.Context(), pl.ID); err != nil || len(items) != 1 || items[0].Ref != "lib:fn:g1" {
+		if items, err := f.st.ListItems(t.Context(), pl.ID); err != nil || len(items) != 1 || items[0].Ref != "lib:"+got.Path {
 			t.Fatal(items, err)
 		}
 	}
@@ -39,9 +39,9 @@ func TestFeiniuSingleSwitchAndRemoval(t *testing.T) {
 	f := newRecoveryNAS(t, flac("潮声", "山雀", 267))
 	songs := cueListing(1, "霜桥/潮声.flac", 0, 231000, 499000, 818000)
 	f.sync(t, songs)
-	before, _ := f.ByPath("fn:g1")
+	before, _ := f.ByPath(feiniuFilePath("test", "霜桥/潮声.flac"))
 	pl, _ := f.st.CreateList(ctx, "长途")
-	if _, err := f.st.AddListItems(ctx, pl.ID, []store.ListItem{{Ref: "lib:fn:g1"}, {Ref: "lib:fn:g2"}}); err != nil {
+	if _, err := f.st.AddListItems(ctx, pl.ID, []store.ListItem{{Ref: "lib:" + before.Path, Title: before.Title}, {Ref: "lib:fn:g2"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.SavePlaylistProgress(ctx, "long", store.PlaylistProgress{TrackID: before.ID, Position: 42000}); err != nil {
@@ -53,14 +53,14 @@ func TestFeiniuSingleSwitchAndRemoval(t *testing.T) {
 	check := func(guid string, original bool) {
 		t.Helper()
 		got, ok := f.Track(before.ID)
-		if !ok || got.GUID != guid || f.OriginalOnly(got.Path) != original {
+		if !ok || got.AudioGUID() != guid || f.OriginalOnly(got.Path) != original {
 			t.Fatal(got, guid)
 		}
 		items, err := f.st.ListItems(ctx, pl.ID)
 		if err != nil || len(items) != 2 || items[0].Ref != "lib:"+got.Path || items[0].Title != got.Title {
 			t.Fatal(items, err)
 		}
-		if ref, _ := f.LocalListRef(strings.TrimPrefix(items[1].Ref, "lib:")); ref == got.Path {
+		if ref, _ := f.FeiniuListRef(strings.TrimPrefix(items[1].Ref, "lib:")); ref == got.Path {
 			t.Fatal(items)
 		}
 		if p, err := f.st.PlaylistProgress(ctx, "long"); err != nil || p.TrackID != got.ID || p.Position != 42000 {
@@ -218,7 +218,7 @@ func TestFeiniuSecondTrackAndAmbiguousFirst(t *testing.T) {
 		{songs, ""}, {slices.Concat(songs, []feiniu.Song{real}), "fn:g40"}, {slices.Concat(songs, []feiniu.Song{real, other}), ""},
 	} {
 		f.sync(t, tc.rows)
-		if ref, ok := f.FeiniuListRef("fn:g1"); !ok || ref != tc.first {
+		if ref, ok := resolvedCut(t, f.Library, "fn:g1"); !ok || ref != tc.first {
 			t.Fatal(ref, ok)
 		}
 		if ref, ok := f.FeiniuListRef("fn:g2"); !ok || ref != "fn:g2" || !f.OriginalOnly(ref) {
