@@ -234,7 +234,7 @@ func (s *Service) listOn(ctx context.Context, id string) (library.Server, string
 // server belong to whichever is on.
 func (s *Service) copyOn(r library.Server, id int64) (store.TrackRow, bool) {
 	if t, ok := s.Lib.CopyOn(id, r.Kind()); ok {
-		return t, true
+		return t, !s.Lib.FeiniuLent(t.Path)
 	}
 	t, ok := s.Lib.Track(id)
 	return t, ok && r.Kind() == library.KindFeiniu && t.GUID != "" && s.Lib.ServerOf(t.Path) == nil
@@ -387,7 +387,14 @@ func (s *Service) markLocal(ctx context.Context) error {
 func (s *Service) resolve(it store.ListItem) Entry {
 	e := Entry{Ref: it.Ref, Title: it.Title, Artist: it.Artist, Album: it.Album, DurationMS: it.DurationMS, State: StateMissing, saved: it.Song}
 	if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
-		if t, ok := s.Lib.ByListPath(p); ok {
+		target, recovered := s.Lib.LocalListRef(p)
+		if recovered && target == "" {
+			return e
+		}
+		if t, ok := s.Lib.ByListPath(target); ok {
+			if recovered {
+				e.Title, e.Artist, e.Album, e.DurationMS = t.Title, t.Artist, t.Album, t.DurationMS
+			}
 			e.State, e.Track = StateLibrary, &t
 			return e
 		}
@@ -450,8 +457,15 @@ func (s *Service) notDead(e Entry) Entry {
 func (s *Service) fromRemote(r library.Server, f library.RemoteSong) Entry {
 	p := r.Prefix() + f.GUID
 	e := Entry{Ref: refLibrary + p, Title: f.Title, Artist: f.Artist, Album: f.Album, DurationMS: f.DurationMS, State: StateMissing}
+	var recovered bool
+	if r.Kind() == library.KindFeiniu {
+		p, recovered = s.Lib.FeiniuListRef(p)
+	}
 	if t, ok := s.Lib.ByPath(p); ok {
 		e.State, e.Track = StateLibrary, &t
+		if recovered {
+			e.Album, e.DurationMS = t.Album, t.DurationMS
+		}
 		e.Title, e.Artist = t.Title, t.Artist
 	}
 	return e
