@@ -29,6 +29,7 @@ func TestCueRestoresEachListSelection(t *testing.T) {
 		return p.ID
 	}
 	mixed, moved, removed, added, again := create("穿插"), create("调序"), create("删掉"), create("新加"), create("重新加")
+	movedPair := create("整轨挪到最后")
 	add := func(id int64, refs ...string) {
 		var items []store.ListItem
 		for _, ref := range refs {
@@ -52,6 +53,7 @@ func TestCueRestoresEachListSelection(t *testing.T) {
 	add(fav.ID, "on:x", second, "on:y")
 	add(mixed, "on:x", second, "on:y", first, "on:z")
 	add(moved, second, "on:y")
+	add(movedPair, second, "on:y", first, "on:z")
 	add(removed, first)
 	add(again, second)
 	p := store.PlaylistProgress{TrackID: two.ID, TrackPath: two.ListPath(), Position: 500, SessionMS: 11, SampleMS: 12}
@@ -72,11 +74,13 @@ func TestCueRestoresEachListSelection(t *testing.T) {
 			}
 			add(added, whole)
 			add(again, whole)
-			items, err := l.st.ListItems(ctx, moved)
-			must(err)
-			slices.Reverse(items)
-			_, err = l.st.ReplaceListItems(ctx, moved, items)
-			must(err)
+			for _, id := range []int64{moved, movedPair} {
+				items, err := l.st.ListItems(ctx, id)
+				must(err)
+				slices.Reverse(items)
+				_, err = l.st.ReplaceListItems(ctx, id, items)
+				must(err)
+			}
 			add(mixed, "on:new")
 		} else {
 			check(mixed, "on:x", whole, "on:y", "on:z", "on:new")
@@ -87,6 +91,7 @@ func TestCueRestoresEachListSelection(t *testing.T) {
 		check(fav.ID, "on:x", second, "on:y")
 		check(mixed, "on:x", second, "on:y", first, "on:z", "on:new")
 		check(moved, "on:y", second)
+		check(movedPair, "on:z", "on:y", second, first)
 		check(removed)
 		check(added, first, second)
 		check(again, first, second)
@@ -172,5 +177,77 @@ func TestCueRestoresAfterWholeCopiedThenMoved(t *testing.T) {
 				t.Fatalf("track %d became %+v", song.ID, got)
 			}
 		}
+	}
+}
+
+func TestCueRestoresInterleavedAlbums(t *testing.T) {
+	ctx := t.Context()
+	l, dir := newLib(t, map[string][]byte{
+		"a/disc.wav": wave(3), "a/disc.cue": []byte(sheet),
+		"b/disc.wav": wave(3), "b/disc.cue": []byte(sheet),
+	})
+	scan(t, l, 4)
+	var a, b [3]string
+	for _, r := range l.AllTracks() {
+		if r.Cue.Local.Path == "a/disc.wav" {
+			a[r.TrackNo] = "lib:" + r.ListPath()
+		} else {
+			b[r.TrackNo] = "lib:" + r.ListPath()
+		}
+	}
+	for _, tc := range []struct {
+		name                 string
+		before, remove, want []string
+		first                string
+	}{
+		{"同时恢复", []string{a[1], a[2], b[1], "on:x", b[2]}, nil, []string{a[1], a[2], b[1], "on:x", b[2]}, ""},
+		{"先恢复前一张", []string{a[1], b[1], b[2], a[2]}, nil, []string{a[1], b[1], b[2], a[2]}, "a"},
+		{"先恢复后一张", []string{a[1], b[1], a[2], b[2]}, nil, []string{a[1], b[1], a[2], b[2]}, "b"},
+		{"删掉前面和中间的歌", []string{"on:x", a[1], "on:y", b[1], "on:z", a[2], b[2]}, []string{"on:x", "on:y"}, []string{a[1], b[1], "on:z", a[2], b[2]}, ""},
+		{"删掉穿插的整轨", []string{a[1], b[1], "on:y", b[2], a[2], "on:z"}, []string{"lib:b/disc.wav"}, []string{a[1], "on:y", a[2], "on:z"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pl, err := l.st.CreateList(ctx, tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var add []store.ListItem
+			for _, ref := range tc.before {
+				add = append(add, store.ListItem{Ref: ref})
+			}
+			if _, err := l.st.AddListItems(ctx, pl.ID, add); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"a", "b"} {
+				if err := os.Remove(filepath.Join(dir, name, "disc.cue")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan(t, l, 2)
+			for _, ref := range tc.remove {
+				if ok, err := l.st.RemoveListItem(ctx, pl.ID, store.ListItem{Ref: ref}); err != nil || !ok {
+					t.Fatalf("remove %s: %v, %v", ref, ok, err)
+				}
+			}
+			if tc.first != "" {
+				put(t, dir, tc.first+"/disc.cue", []byte(sheet))
+				scan(t, l, 3)
+			}
+			for _, name := range []string{"a", "b"} {
+				put(t, dir, name+"/disc.cue", []byte(sheet))
+			}
+			scan(t, l, 4)
+			items, err := l.st.ListItems(ctx, pl.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, it := range items {
+				got = append(got, it.Ref)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

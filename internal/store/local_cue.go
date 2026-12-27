@@ -115,32 +115,88 @@ func cueListItem(t TrackRow, added int64) ListItem {
 	return ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: added}
 }
 
-func restoreCueSelection(items, saved []ListItem, replace map[string][]TrackRow) []ListItem {
+// 每张整轨只显示一次，标记里记下其余单曲在完整列表中的位置。
+// 先补齐所有专辑的空位，再改列表，恢复顺序就不依赖各张专辑的扫描顺序。
+const cueSlotsPrefix = `{"cue":[`
+
+func expandCueSlots(items []ListItem) []ListItem {
+	hidden := map[int]ListItem{}
 	for i, it := range items {
-		if it.Song != cuePlaceholder {
+		if !strings.HasPrefix(it.Song, cueSlotsPrefix) {
 			continue
 		}
-		tracks := replace[strings.TrimPrefix(it.Ref, "lib:")]
-		if len(tracks) == 0 {
+		var slots struct{ Cue []int }
+		if json.Unmarshal([]byte(it.Song), &slots) != nil {
 			continue
 		}
-		current := make(map[string]TrackRow, len(tracks))
-		for _, t := range tracks {
-			current["lib:"+t.ListPath()] = t
+		items[i].Song = cuePlaceholder
+		for _, pos := range slots.Cue {
+			hidden[pos] = items[i]
 		}
-		// 没动过时还原穿插在其他歌之间的位置。整轨被挪过就跟着它走。
-		items = slices.Delete(items, i, i+1)
-		for j, pick := range saved {
-			pos := pick.Pos
-			if i != saved[0].Pos {
-				pos = i + j
-			}
-			if t, ok := current[pick.Ref]; ok {
-				pick = cueListItem(t, pick.AddedMS)
-			}
-			items = slices.Insert(items, min(pos, len(items)), pick)
+	}
+	if len(hidden) == 0 {
+		return items
+	}
+	out := make([]ListItem, len(items)+len(hidden))
+	for i := range out {
+		if it, ok := hidden[i]; ok {
+			out[i] = it
+		} else if len(items) > 0 {
+			out[i], items = items[0], items[1:]
+		} else {
+			return out[:i]
 		}
-		break
+	}
+	return out
+}
+
+func foldCueSlots(items []ListItem) []ListItem {
+	first := map[string]int{}
+	hidden := map[int][]int{}
+	out := items[:0]
+	for pos, it := range items {
+		if it.Song == cuePlaceholder {
+			if i, ok := first[it.Ref]; ok {
+				hidden[i] = append(hidden[i], pos)
+				continue
+			}
+			first[it.Ref] = len(out)
+		}
+		out = append(out, it)
+	}
+	for i, slots := range hidden {
+		raw, _ := json.Marshal(slots)
+		out[i].Song = `{"cue":` + string(raw) + "}"
+	}
+	return out
+}
+
+func restoreCueSelection(items, saved []ListItem, replace map[string][]TrackRow) []ListItem {
+	var positions []int
+	for i, it := range items {
+		if it.Song == cuePlaceholder && len(replace[strings.TrimPrefix(it.Ref, "lib:")]) > 0 {
+			positions = append(positions, i)
+		}
+	}
+	if len(positions) == 0 {
+		return items
+	}
+	first := positions[0]
+	current := map[string]TrackRow{}
+	for _, t := range replace[strings.TrimPrefix(items[first].Ref, "lib:")] {
+		current["lib:"+t.ListPath()] = t
+	}
+	for i, pick := range saved {
+		if t, ok := current[pick.Ref]; ok {
+			saved[i] = cueListItem(t, pick.AddedMS)
+		}
+	}
+	if len(positions) == 1 {
+		// 用户重新排过整轨时，按新的位置一起展开。
+		return slices.Replace(items, first, first+1, saved...)
+	}
+	for i, pos := range positions[:min(len(positions), len(saved))] {
+		items[pos] = saved[i]
 	}
 	return items
 }
@@ -190,13 +246,14 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, c CueChange) error {
 		if err != nil {
 			return err
 		}
+		items = expandCueSlots(items)
 		if saved := selections[id]; len(saved) > 0 {
 			items = restoreCueSelection(items, saved, replace)
 		}
 		var out []ListItem
 		seen := map[string]bool{}
 		add := func(item ListItem) {
-			if item.Ref != "" && seen[item.Ref] {
+			if item.Ref != "" && seen[item.Ref] && item.Song != cuePlaceholder {
 				return
 			}
 			seen[item.Ref] = true
@@ -224,23 +281,31 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, c CueChange) error {
 				add(cueListItem(tracks[i], it.AddedMS))
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM list_items WHERE list_id=?", id); err != nil {
+		if err := writeCueList(ctx, tx, id, out); err != nil {
 			return err
 		}
-		stmt, err := tx.PrepareContext(ctx, "INSERT INTO list_items(list_id,pos,ref,title,artist,album,duration_ms,song,added_ms) VALUES(?,?,?,?,?,?,?,?,?)")
-		if err != nil {
+	}
+	return nil
+}
+
+func writeCueList(ctx context.Context, tx *sql.Tx, id int64, items []ListItem) error {
+	out := foldCueSlots(items)
+	if _, err := tx.ExecContext(ctx, "DELETE FROM list_items WHERE list_id=?", id); err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, "INSERT INTO list_items(list_id,pos,ref,title,artist,album,duration_ms,song,added_ms) VALUES(?,?,?,?,?,?,?,?,?)")
+	if err != nil {
+		return err
+	}
+	for i, it := range out {
+		if _, err = stmt.ExecContext(ctx, id, i, it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, it.AddedMS); err != nil {
+			stmt.Close()
 			return err
 		}
-		for i, it := range out {
-			if _, err = stmt.ExecContext(ctx, id, i, it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, it.AddedMS); err != nil {
-				stmt.Close()
-				return err
-			}
-		}
-		stmt.Close()
-		if _, err = tx.ExecContext(ctx, "UPDATE lists SET updated_ms=? WHERE id=?", time.Now().UnixMilli(), id); err != nil {
-			return err
-		}
+	}
+	stmt.Close()
+	if _, err = tx.ExecContext(ctx, "UPDATE lists SET updated_ms=? WHERE id=?", time.Now().UnixMilli(), id); err != nil {
+		return err
 	}
 	return nil
 }
