@@ -86,7 +86,10 @@ object DiagLog {
                 else -> continue
             }
             val trace = runCatching {
-                exit.traceInputStream?.let { exitTrace(it, exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) }
+                val native = exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                // Android 11 只提供原生崩溃的退出信息，Android 12 起才有 tombstone。
+                if (native && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) null
+                else exit.traceInputStream?.let { exitTrace(it, native) { exit.traceInputStream } }
             }.getOrNull()
             val message = buildString {
                 append("$reason · 状态码 ${exit.status} · PSS ${exit.pss} KB · RSS ${exit.rss} KB")
