@@ -2,6 +2,7 @@ package com.trackferry.tv
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,6 +86,32 @@ class StageDrawingTest {
         }
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun hiddenLibraryStopsReadingPositionAndCatchesUpOnReturn() {
+        val host = StageHost()
+        var reads = 0L
+        val player = object : androidx.media3.common.ForwardingPlayer(androidx.media3.exoplayer.ExoPlayer.Builder(host.activity).build()) {
+            override fun getCurrentPosition(): Long = ++reads
+        }
+        val playing = player.snapshot().copy(playing = true)
+        host.show { rememberPosition(player, playing, 50) }
+        try {
+            host.advance()
+            assertTrue(reads > 2)
+            host.controller.pause().stop()
+            host.advance(3)
+            val stopped = reads
+            host.advance()
+            assertEquals(stopped, reads)
+            host.controller.restart().start().resume()
+            host.advance()
+            assertTrue(reads > stopped)
+        } finally {
+            host.close()
+            player.release()
+        }
+    }
+
     @Test fun movingFramesDoNotRecomposeOrLoseStateWhenHiddenOrThrottled() {
         val host = StageHost()
         val covered = mutableStateOf(false)
@@ -119,6 +146,98 @@ class StageDrawingTest {
         } finally {
             host.close()
         }
+    }
+
+    @Test fun levelMaskSurvivesToneAndSongChangesButFollowsSize() {
+        val host = StageHost()
+        val tone = mutableStateOf(Teal)
+        val width = mutableStateOf(840.dp)
+        lateinit var view: android.view.View
+        var mask: Bitmap? = null
+        host.show {
+            view = LocalView.current
+            PlayerWave(Modifier.requiredSize(width.value, 92.dp), StageWave.Blocks, true, true, tone.value, stage, Accent)
+        }
+        try {
+            val canvas = object : Canvas(Bitmap.createBitmap(900, 92, Bitmap.Config.ARGB_8888)) {
+                override fun drawBitmap(bitmap: Bitmap, src: android.graphics.Rect?, dst: android.graphics.Rect, paint: Paint?) {
+                    if (bitmap.config == Bitmap.Config.ALPHA_8) mask = bitmap
+                    super.drawBitmap(bitmap, src, dst, paint)
+                }
+            }
+            fun capture(): Bitmap {
+                stage.advance(signal, true, .033f)
+                host.advance()
+                mask = null
+                view.draw(canvas)
+                return checkNotNull(mask)
+            }
+            val first = capture()
+            tone.value = Accent
+            assertTrue(first === capture())
+            width.value = 900.dp
+            assertEquals(900, capture().width)
+        } finally { host.close() }
+    }
+
+    @Test fun recordAt4KUsesOneFullResolutionBodyAcrossSongs() {
+        val host = StageHost()
+        val tone = mutableStateOf(Teal)
+        lateinit var view: android.view.View
+        val bodies = mutableListOf<Bitmap>()
+        host.show {
+            view = LocalView.current
+            PlayerCover("Lake", null, tone.value, Modifier.requiredSize(1080.dp), 20, 40.dp, StageCover.Vinyl, stage)
+        }
+        try {
+            val canvas = object : Canvas(Bitmap.createBitmap(1080, 1080, Bitmap.Config.ARGB_8888)) {
+                override fun drawBitmap(bitmap: Bitmap, left: Float, top: Float, paint: Paint?) {
+                    if (bitmap.width == 1080 && bitmap.height == 1080) bodies += bitmap
+                    super.drawBitmap(bitmap, left, top, paint)
+                }
+            }
+            for (color in listOf(Teal, Accent)) {
+                tone.value = color
+                stage.advance(signal, true, .033f)
+                host.advance()
+                view.draw(canvas)
+            }
+            assertEquals(2, bodies.size)
+            assertTrue(bodies[0] === bodies[1])
+        } finally { host.close() }
+    }
+
+    @Test fun sweepingLyricsKeepTheEdgeRowsDuringLineChanges() {
+        val host = StageHost()
+        lateinit var view: android.view.View
+        val position = mutableLongStateOf(3100L)
+        val index = mutableStateOf(1)
+        val lines = List(15) { LyricLine(it * 2000L, "Gypsy, why so quiet? Déjà vu / gypsy $it") }
+        host.show {
+            view = LocalView.current
+            LyricFlow(lines, index.value, position, 0, false, Teal, Modifier.requiredSize(850.dp, 440.dp), 33.sp, 16.dp, .42f)
+        }
+        try {
+            host.advance(40)
+            val image = Bitmap.createBitmap(850, 440, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            fun brightest(from: Int, to: Int): Int {
+                var high = 0
+                for (y in from until to) for (x in 0 until image.width) high = maxOf(high, image.getPixel(x, y) ushr 24)
+                return high
+            }
+            view.draw(canvas)
+            val middle = brightest(180, 232)
+            val lower = brightest(345, 397)
+            val edge = brightest(400, 440)
+            assertTrue("$middle / $lower / $edge", middle > lower && lower > edge && edge > 0)
+            index.value = 2
+            position.longValue = 4200L
+            host.advance(7)
+            image.eraseColor(0)
+            view.draw(canvas)
+            assertTrue("滑动时下方的行仍应可见", brightest(345, 425) > 0)
+        } finally { host.close() }
     }
 
     @Test fun wrappedLyricsAndTranslations() {

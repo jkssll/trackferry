@@ -63,7 +63,7 @@ internal fun TrackTitle(title: String, current: Boolean, playing: Boolean, size:
 
 @Composable
 private fun TrackSoundBars() {
-    val elapsed = rememberClock(true)
+    val elapsed = rememberClock(true, indicator = true)
     Canvas(Modifier.size(width = 11.dp, height = 12.dp)) {
         val width = 2.5.dp.toPx()
         fun bar(x: Float, level: Float) {
@@ -174,24 +174,21 @@ internal fun TideBackdrop(tone: Color, playback: Boolean = false) {
                 listOf(Color.Transparent, StageVoid.copy(alpha = .36f), StageVoid.copy(alpha = .60f)),
                 startY = size.height * .55f,
             )
+            if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+            val wash = washState.value
+            val secondary = shiftHue(wash, 36f)
+            val top = Brush.radialGradient(
+                listOf(wash.copy(alpha = .78f), wash.copy(alpha = .34f), Color.Transparent),
+                Offset(size.width * .84f, size.height * .05f), size.width * .88f,
+            )
+            val bottom = Brush.radialGradient(
+                listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
+                Offset(size.width * .16f, size.height * .96f), size.width * .84f,
+            )
             onDrawBehind {
-                val wash = washState.value
-                val secondary = shiftHue(wash, 36f)
                 drawRect(StageVoid)
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(wash.copy(alpha = .78f), wash.copy(alpha = .34f), Color.Transparent),
-                        Offset(size.width * .84f, size.height * .05f),
-                        size.width * .88f,
-                    ),
-                )
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
-                        Offset(size.width * .16f, size.height * .96f),
-                        size.width * .84f,
-                    ),
-                )
+                drawRect(top)
+                drawRect(bottom)
                 drawRect(leftScrim)
                 drawRect(bottomScrim)
             }

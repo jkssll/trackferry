@@ -272,7 +272,7 @@ internal fun GlassScrim(outside: () -> Unit, dim: Float? = null, shoot: Boolean 
         window?.setWindowAnimations(if (full) R.style.GlassWindow else 0)
         onDispose { }
     }
-    // 普通弹窗拍下背景后可停掉背后的连续绘制。舞台面板需要边选边看，保留实时预览。
+    // 普通弹窗的截图和过渡不参与性能判断，背后可见的动画继续走。
     val frames = LocalFrames.current
     if (shoot && frames != null) DisposableEffect(frames) {
         frames.dialogs++

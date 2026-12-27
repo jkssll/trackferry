@@ -96,7 +96,7 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
         var error by remember { mutableStateOf("") }
         val first = remember { FocusRequester() }
         val close = remember { FocusRequester() }
-        LaunchedEffect(nas) {
+        if (stageVisible(LocalMvHost.current?.show != null)) LaunchedEffect(nas) {
             while (true) {
                 try {
                     list = withContext(Dispatchers.IO) { nas.follows() }
@@ -216,7 +216,8 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
             }
         }
     }
-    LaunchedEffect(nas, target) {
+    val visible = stageVisible(LocalMvHost.current?.show != null)
+    if (visible) LaunchedEffect(nas, target) {
         var misses = 0
         while (true) {
             try {
@@ -234,7 +235,8 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
     val song = d?.song
     val songKey = song?.let { if (it.id > 0) "t${it.id}" else it.online.ifBlank { it.title + "\u0000" + it.artist } }.orEmpty()
     var anchorKey by remember(target) { mutableStateOf("") }
-    LaunchedEffect(d) {
+    RetryMotion(songKey.takeIf { it.isNotEmpty() })
+    if (visible) LaunchedEffect(d) {
         if (d == null) return@LaunchedEffect
         val at = SystemClock.elapsedRealtime()
         val told = d.position + if (d.playing) at - d.at else 0
@@ -245,17 +247,19 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
             else -> position.longValue + off / 2 // 小偏差每次收一半，几次就收拢，不跳行
         }
         anchorKey = songKey
-        position.longValue = start
+        // 回到前台时还在用上次的设备回报，第一帧也不能走过曲尾。
+        val end = d.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        position.longValue = start.coerceAtMost(end)
         while (d.playing) {
             delay(33)
-            val moved = start + SystemClock.elapsedRealtime() - at
-            position.longValue = if (d.duration > 0) moved.coerceAtMost(d.duration) else moved
+            position.longValue = (start + SystemClock.elapsedRealtime() - at).coerceAtMost(end)
         }
     }
-    var lyrics by remember(songKey) { mutableStateOf<TrackLyrics?>(null) }
-    var reading by remember(songKey) { mutableStateOf(song != null) }
-    LaunchedEffect(nas, songKey) {
+    var lyrics by remember(nas, songKey) { mutableStateOf<TrackLyrics?>(null) }
+    var reading by remember(nas, songKey) { mutableStateOf(song != null) }
+    if (visible) LaunchedEffect(nas, songKey) {
         val s = song ?: return@LaunchedEffect
+        if (!lyrics?.lines.isNullOrEmpty()) return@LaunchedEffect
         reading = true
         // 音箱刚开始放时服务器可能还在找歌词：读到空的也隔几秒再问，别一次没有就一直空着
         for (attempt in 0 until 4) {
@@ -277,9 +281,10 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
         reading = false
     }
     // 和正常播放页一样写出这首从哪来：曲库歌要问服务器它存在哪
-    var tech by remember(songKey) { mutableStateOf<TvTech?>(null) }
-    LaunchedEffect(nas, songKey) {
+    var tech by remember(nas, songKey) { mutableStateOf<TvTech?>(null) }
+    if (visible) LaunchedEffect(nas, songKey) {
         val s = song ?: return@LaunchedEffect
+        if (tech != null) return@LaunchedEffect
         val ref = if (s.id > 0) s.id.toString() else s.online.ifBlank { return@LaunchedEffect }
         tech = nas.techCache.get(ref) ?: try {
             withContext(Dispatchers.IO) { nas.sourceLabels(); nas.tech(ref) }.also { nas.techCache.put(ref, it) }
@@ -350,7 +355,7 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                                 GlowCover(seed, art, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
                                     val b = breath.floatValue; scaleX = b; scaleY = b
                                 }, radius = 20, glow = if (short) 22.dp else 40.dp)
-                                if (!short) CommentBubbles(talk.items, Modifier.matchParentSize(), d.playing)
+                                if (visible && !short) CommentBubbles(talk.items, Modifier.matchParentSize(), d.playing)
                             }
                         }
                         val words: @Composable (Modifier) -> Unit = { room ->
@@ -406,7 +411,8 @@ private fun FollowChip(target: FollowTarget, state: String, lit: Boolean, modifi
 @Composable
 private fun FollowTimes(position: LongState, duration: Long, paused: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(clock(position.longValue), color = Muted, fontSize = 13.sp)
+        val seconds by remember(position) { derivedStateOf { position.longValue / 1000 } }
+        Text(clock(seconds * 1000), color = Muted, fontSize = 13.sp)
         Spacer(Modifier.weight(1f))
         if (paused) Text("已暂停", Modifier.padding(end = 10.dp), color = Teal, fontSize = 13.sp)
         if (duration > 0) Text(clock(duration), color = Muted, fontSize = 13.sp)

@@ -172,7 +172,7 @@ internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier, playing:
         up.forEach { f ->
             key(f.n) {
                 val t = remember { mutableFloatStateOf(0f) }
-                MotionTick(playing) { dt ->
+                MotionTick(true) { dt ->
                     t.floatValue = (t.floatValue + dt * 1000f / f.life).coerceAtMost(1f)
                     if (!still && f.height > 0 && rise * Rise.transform(t.floatValue) > f.height + gap) f.clear = true
                     if (t.floatValue >= 1f) up.remove(f)
@@ -182,8 +182,9 @@ internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier, playing:
                     .onSizeChanged { f.height = it.height }
                     .offset(x = maxWidth * f.lane)
                     .graphicsLayer {
-                        val v = if (still) .35f else Rise.transform(t.floatValue)
-                        translationY = -(h * .78f * v).roundToPx().toFloat()
+                        val v = if (still) t.floatValue else Rise.transform(t.floatValue)
+                        val height = if (still) .35f else v
+                        translationY = -(h * .78f * height).roundToPx().toFloat()
                         alpha = when { v < .1f -> v / .1f; v > .72f -> ((1f - v) / .28f).coerceAtLeast(0f); else -> 1f }
                     })
             }

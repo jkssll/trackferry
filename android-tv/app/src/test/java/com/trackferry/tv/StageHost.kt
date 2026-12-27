@@ -17,8 +17,8 @@ import java.time.Duration
 
 /** Robolectric 用例之间会重置 Choreographer。各自驱动 Compose 帧，避免复用上次的窗口时钟。 */
 internal class StageHost(scale: Float = 1f) {
-    private val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    val activity: ComponentActivity = host.get()
+    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    val activity: ComponentActivity = controller.get()
     private val clock = BroadcastFrameClock()
     private val scope = CoroutineScope(Dispatchers.Main.immediate + clock + object : MotionDurationScale {
         override val scaleFactor: Float = scale
@@ -37,17 +37,17 @@ internal class StageHost(scale: Float = 1f) {
         }
     }
 
-    fun advance(frames: Int = 12) {
+    fun advance(frames: Int = 12, stepNs: Long = 40_000_000L) {
         repeat(frames) {
             Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
-            time += 40_000_000L
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofNanos(stepNs))
+            time += stepNs
             clock.sendFrame(time)
         }
     }
 
     fun close() {
-        host.pause().stop().destroy()
+        controller.pause().stop().destroy()
         recomposer.cancel()
         runner.cancel()
         shadowOf(Looper.getMainLooper()).idle()

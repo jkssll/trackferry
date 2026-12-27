@@ -247,7 +247,17 @@ class CarPagesTest {
         assertEquals("进存歌页后焦点在页里", "全部重试", focused())
     }
 
+    // 两次测量之间可能跨分钟。只固定这个测试里的 HH:mm，保留真实字体和精确的边界断言。
+    @org.robolectric.annotation.Implements(android.text.format.DateFormat::class)
+    class FixedClock {
+        companion object {
+            @JvmStatic @org.robolectric.annotation.Implementation
+            fun format(pattern: CharSequence, time: Long): CharSequence = "12:34"
+        }
+    }
+
     /** 有没有提醒，导航和内容都在原处；提醒不碰到导航。带「文件夹」时最挤。 */
+    @Config(shadows = [FixedClock::class])
     @Test fun hintLeavesNavigationAndContentWhereTheyWere() {
         for ((w, h) in listOf(1920 to 1080, 1920 to 720, 2560 to 720, 1080 to 1920)) for (size in listOf(CarSize.Auto, CarSize.Huge)) for (folders in listOf(false, true)) {
             RuntimeEnvironment.setQualifiers("w${w}dp-h${h}dp-${if (w > h) "land" else "port"}-mdpi")

@@ -548,12 +548,14 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val hasCover = panel == PlayerPanel.Main || (!tall && (panel == PlayerPanel.Lyrics || panel == PlayerPanel.Queue))
         val hasWave = hasCover && !low && panel != PlayerPanel.Queue
         val reactive = (hasCover && effects && style.cover != StageCover.Original) || (hasWave && style.wave.usesBands)
-        val motion = rememberStageMotion(visible && reactive, playback.playing, hasCover && effects && style.cover == StageCover.Vinyl)
         val showTime = panel == PlayerPanel.Main || panel == PlayerPanel.Lyrics
+        // 队列等面板没有进度时钟，仍需统计正在绘制的背景和唱片。
+        val motion = rememberStageMotion(visible && reactive, playback.playing,
+            hasCover && effects && style.cover == StageCover.Vinyl, sample = !stageOpen && !showTime)
         MotionTick(visible && showTime && playback.playing, interval = 31_000_000L, sample = !stageOpen, media = true) {
             position.longValue = player.currentPosition.coerceAtLeast(0)
         }
-        PlayerScene(style.scene, bitmap, tone, playback.playing && visible, sample = false)
+        PlayerScene(style.scene, bitmap, tone, playback.playing && visible, sample = !stageOpen)
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -995,6 +997,7 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
         }
         val sung = remember(tone) { lerp(Color(0xFFFFD9B8), tone, .18f) }
         val inset = if (centered) (top / maxHeight.coerceAtLeast(1.dp)).coerceIn(.05f, .30f) else .30f
+        // 换句时各行独立平移，字形也可能伸出行框。等整列画完再渐隐，避免按行裁掉笔画。
         val fade = remember(inset) { Brush.verticalGradient(0f to Color.Transparent, inset to Color.Black, 1f - inset to Color.Black, 1f to Color.Transparent) }
         LazyColumn(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {

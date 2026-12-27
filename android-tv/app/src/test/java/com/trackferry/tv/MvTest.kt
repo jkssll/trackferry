@@ -62,7 +62,7 @@ class MvTest {
 
     // ---- 歌怎么停、怎么接
 
-    private class Deck(var track: Long?, var on: Boolean = true, var count: Int = 3) : MvDeck {
+    internal class Deck(var track: Long?, var on: Boolean = true, var count: Int = 3) : MvDeck {
         val did = mutableListOf<String>()
         var key = "a"
         var free = false

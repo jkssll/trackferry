@@ -46,7 +46,7 @@ internal fun PlayerScene(scene: StageScene, cover: Bitmap?, tone: Color, playing
     DisposableEffect(light) { PageLight.wash = light; onDispose {} }
     val lake = scene == StageScene.Lake
     val shimmer = remember { mutableFloatStateOf(0f) }
-    MotionTick(playing && lake && LocalGlassEffects.current, interval = 80_000_000L, sample = sample) { dt ->
+    MotionTick(playing && lake && LocalGlassEffects.current, interval = 80_000_000L, sample = sample, maxStep = 130_000_000L) { dt ->
         shimmer.floatValue += dt
     }
     if (!lake) {
