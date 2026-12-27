@@ -4,13 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"trackferry/internal/audio"
 	"trackferry/internal/media"
 	"trackferry/internal/stream"
 )
@@ -201,4 +206,30 @@ func (s *cueSlot) notify() {
 		close(s.changed)
 		s.changed = nil
 	}
+}
+
+// CueFileKey identifies the listed file independently of its virtual track IDs.
+func (s Song) CueFileKey() string {
+	data, _ := json.Marshal([]any{s.Audio, s.Created})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// CueHeader is the only exception to the original-stream guard. It gives the
+// scanner metadata only, never a reader that could reach a player.
+func (m *Manager) CueHeader(ctx context.Context, guid, format string, size int64) (audio.Meta, bool) {
+	c, err := m.client()
+	if err != nil {
+		return audio.Meta{}, false
+	}
+	return audio.RemoteMeta(ctx, format, size, func(ctx context.Context, rng string) (*http.Response, error) {
+		resp, err := c.media(ctx, c.audio, "/track/stream", url.Values{"guid": {guid}}, rng)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusPartialContent || !strings.HasSuffix(resp.Header.Get("Content-Range"), fmt.Sprintf("/%d", size)) {
+			resp.Body.Close()
+			return nil, io.ErrUnexpectedEOF
+		}
+		return resp, nil
+	})
 }

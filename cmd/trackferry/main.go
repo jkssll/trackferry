@@ -1181,7 +1181,9 @@ func (c *countWriter) Write(p []byte) (int, error) {
 func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Manager, log *slog.Logger) {
 	lib.CueCache = &feiniu.CueCache{Manager: fn, MP3: streams.MP3}
 	fn.IndexedCue = lib.IsCue
+	fn.IndexedSingle = lib.IsFeiniuSingle
 	streams.Media = lib.Media
+	streams.OriginalOnly = lib.OriginalOnly
 	for _, srv := range lib.Servers {
 		streams.RemotePrefixes = append(streams.RemotePrefixes, srv.Prefix())
 	}

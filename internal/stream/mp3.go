@@ -744,6 +744,9 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any, aac bool)
 		}, kbps)
 	}
 	if s.remote(rel) {
+		if s.OriginalOnly != nil && s.OriginalOnly(rel) {
+			return "", ErrNoConverter
+		}
 		open, ext := s.Remote(rel)
 		if open == nil {
 			return "", errors.New("song is no longer in the library")

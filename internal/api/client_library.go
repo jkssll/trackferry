@@ -558,7 +558,7 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 		}
 
 		local := t.Cue != nil && t.Cue.Local != nil
-		if local && !s.Stream.FFmpeg() {
+		if local && !s.Stream.FFmpeg() || s.Library.OriginalOnly(t.Path) {
 			kbps = 0
 		}
 		aac := codec == "aac"

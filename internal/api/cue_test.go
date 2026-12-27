@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,6 +112,35 @@ func TestFeiniuCuePlayback(t *testing.T) {
 	}
 	if l, _, err := lib.RemoteLyrics(ctx, song); err != nil || l != "本首歌词" {
 		t.Fatal(l, err)
+	}
+	// Restart without a listing. The persisted entry must serve only the
+	// verified audio, even before markCue sees this GUID again.
+	restarted, err := feiniu.NewManager(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := library.New(t.TempDir(), s.Store, s.Log)
+	reopened.Servers = []library.Server{library.Feiniu{FeiniuAPI: restarted}}
+	reopened.CueCache = &feiniu.CueCache{Manager: restarted, MP3: s.Stream.MP3}
+	restarted.IndexedCue, restarted.IndexedSingle = reopened.IsCue, reopened.IsFeiniuSingle
+	if err := reopened.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.Open(ctx, song.GUID, ""); !errors.Is(err, feiniu.ErrCue) {
+		t.Fatal(err)
+	}
+	m := reopened.Media(song.Path)
+	if m == nil {
+		t.Fatal("lost media on restart")
+	}
+	reader, err := m.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(io.NewSectionReader(reader, 0, m.Size))
+	reader.Close()
+	if err != nil || !bytes.Equal(body, audio) {
+		t.Fatal(err, len(body))
 	}
 	id := strconv.FormatInt(song.ID, 10)
 	h := s.Handler()

@@ -75,6 +75,7 @@ type Server interface {
 // Row is one song a server listed: its index row, or why it was left out (see skipReasons)
 // with the name to show for it.
 type Row struct {
+	cueKey   string // physical file listed for a Feiniu virtual track
 	Track    store.TrackRow
 	GUID     string // raw server ID, kept even when Skip != "" so dedup does not double-count
 	FilePath string

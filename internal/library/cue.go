@@ -26,11 +26,22 @@ type CueCache interface {
 
 // Older clients display unfamiliar reasons verbatim.
 const (
-	cueNoDuration  = "CUE 分轨缺少有效时长，请在飞牛重新扫描"
-	cueBadStart    = "CUE 分轨起点无效，请核对整轨文件"
-	cueBadLength   = "CUE 分轨时长不符，请核对整轨文件"
+	cueNoDuration  = "飞牛没有给出这首歌的时长，请在飞牛音乐里重新扫描后再同步"
+	cueBadStart    = "飞牛无法从这首歌的起点开始转码，请检查 CUE 起点是否超出音频结尾，再让飞牛重新扫描"
+	cueBadLength   = "飞牛转出的单曲与标注时长不符，请检查 CUE 和音频是否配套，再让飞牛重新扫描"
 	cueUnavailable = "飞牛未能提供完整的 CUE 单曲，下次同步重试"
 )
+
+// Older databases store the text shown at the time of rejection.
+func currentCueReason(reason string) string {
+	switch reason {
+	case "CUE 分轨起点无效，请核对整轨文件":
+		return cueBadStart
+	case "CUE 分轨时长不符，请核对整轨文件":
+		return cueBadLength
+	}
+	return reason
+}
 
 // Include the same listing fields as a verified cache hit. A repair, a new
 // import or a different account must not inherit the earlier failure.
@@ -265,6 +276,9 @@ func (l *Library) cueAt(rel string) (store.TrackRow, bool) {
 }
 
 func (l *Library) IsCue(guid string) bool {
+	if _, hidden := l.index().feiniuRefs[RemotePrefix+guid]; hidden {
+		return true
+	}
 	_, ok := l.cueAt(RemotePrefix + guid)
 	return ok
 }

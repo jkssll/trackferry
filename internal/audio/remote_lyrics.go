@@ -133,3 +133,17 @@ func (r *tagRanges) ReadAt(p []byte, off int64) (int, error) {
 	}
 	return n, nil
 }
+
+// RemoteMeta reads only bounded tag windows. A failed range must not turn
+// a truncated response into evidence that an album is a single song.
+func RemoteMeta(ctx context.Context, format string, size int64, open func(context.Context, string) (*http.Response, error)) (Meta, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	r := &tagRanges{ctx: ctx, open: open, left: 2 << 20}
+	m, err := ReadMeta(io.NewSectionReader(r, 0, size), "."+format, size)
+	if err != nil || r.failed || m.Duration <= 0 {
+		return Meta{}, false
+	}
+	m.Title, m.Artist, m.Album, m.AlbumArtist = clean(m.Title), clean(m.Artist), clean(m.Album), clean(m.AlbumArtist)
+	return m, true
+}

@@ -450,8 +450,15 @@ func (s *Service) notDead(e Entry) Entry {
 func (s *Service) fromRemote(r library.Server, f library.RemoteSong) Entry {
 	p := r.Prefix() + f.GUID
 	e := Entry{Ref: refLibrary + p, Title: f.Title, Artist: f.Artist, Album: f.Album, DurationMS: f.DurationMS, State: StateMissing}
+	var recovered bool
+	if r.Kind() == library.KindFeiniu {
+		p, recovered = s.Lib.FeiniuListRef(p)
+	}
 	if t, ok := s.Lib.ByPath(p); ok {
 		e.State, e.Track = StateLibrary, &t
+		if recovered {
+			e.Album, e.DurationMS = t.Album, t.DurationMS
+		}
 		e.Title, e.Artist = t.Title, t.Artist
 	}
 	return e
