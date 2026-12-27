@@ -213,7 +213,7 @@ class TrackFerryPlaybackService : MediaLibraryService() {
     /**
      * 锁屏与通知栏高清封面加载器：
      * - 真实 HTTP(S) 封面自动附带 `Authorization: Bearer <token>` 并按原有上限采样解码；
-     * - 离线或请求失败先读应用封面缓存和音频内嵌图片，最后用请求曲目的配色画底图。
+     * - 离线时先查缓存和内嵌图，在线时先请求封面，都取不到再用曲目配色画底图。
      */
     internal class TrackFerryArtworkBitmapLoader(
         private val app: TrackFerryApp,
@@ -236,6 +236,8 @@ class TrackFerryPlaybackService : MediaLibraryService() {
 
         override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
             return executor.submit<Bitmap> {
+                // 冷启动探测线路前也是离线。只判断一次，避免加载中切换线路导致漏发或重复请求。
+                val localFirst = app.routeStatus.value.kind == RouteKind.Offline
                 val url: String?
                 val trackId: String?
                 when (uri.scheme?.lowercase()) {
@@ -243,7 +245,7 @@ class TrackFerryPlaybackService : MediaLibraryService() {
                         val raw = uri.toString()
                         url = raw.substringBeforeLast(TRACK_FRAGMENT)
                         trackId = if (url == raw) null else Uri.decode(raw.substringAfterLast(TRACK_FRAGMENT))
-                        if (app.routeStatus.value.kind != RouteKind.Offline) {
+                        if (!localFirst) {
                             fetchRemoteBitmap(url)?.let { return@submit it }
                         }
                         cachedBitmap(url)?.let { return@submit it }
@@ -261,7 +263,11 @@ class TrackFerryPlaybackService : MediaLibraryService() {
                     ?: if (trackId != null) app.repository.getTrack(trackId)
                     else app.repository.library.value.tracks.firstOrNull(::matches)
                 // 曲库里已找不到的歌，仍可能有完整下载。
-                (trackId ?: track?.id)?.let { embeddedBitmap(it) } ?: renderFallbackArtwork(track?.artwork)
+                (trackId ?: track?.id)?.let(::embeddedBitmap)?.let { return@submit it }
+                if (localFirst && url != null) {
+                    fetchRemoteBitmap(url)?.let { return@submit it }
+                }
+                renderFallbackArtwork(track?.artwork)
             }
         }
 

@@ -16,6 +16,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.sun.net.httpserver.HttpServer
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.model.ArtworkPalette
+import com.trackferry.nativeapp.model.RouteKind
 import com.trackferry.nativeapp.model.Track
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -129,8 +130,10 @@ class SessionArtworkTest {
     }
 
     @Test fun plainHttpUriMatchesFullCoverUrlAndNeverTheTrackWithTheSameNumber() {
+        enableRequests()
         app.playbackStore.setQueue(listOf(current.copy(coverUrl = null), next), autoPlay = false)
         assertEquals(Color.BLUE, load(Uri.parse(url)).getPixel(0, 0))
+        assertEquals(1, requests.size)
     }
 
     @Test fun customUriUsesTheDecodedTrackIdOnceAndNeverGoesOnline() {
@@ -146,6 +149,14 @@ class SessionArtworkTest {
         app.audioCacheManager.putLocalFile(current.id, png(Color.RED), isPinned = true)
         app.audioCacheManager.putLocalFile(next.id, png(Color.YELLOW), "320", isPinned = true)
         assertEquals(Color.YELLOW, load().getPixel(0, 0))
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun offlineAtStartupWithoutLocalArtworkFetchesCoverOnce() {
+        assertEquals(RouteKind.Offline, app.routeStatus.value.kind)
+        response = png(Color.GREEN)
+        val result = load(current.sessionArtworkUri())
+        assertEquals(Color.GREEN, result.getPixel(0, 0))
         assertEquals(1, requests.size)
     }
 
