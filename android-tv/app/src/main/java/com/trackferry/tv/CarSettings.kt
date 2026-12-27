@@ -147,9 +147,9 @@ private sealed interface SpaceAsk {
 /** 打开设置时直接落在哪一行：从「存歌上车」返回，或从「去设置里清理」过来。 */
 internal enum class CarSpot { Keep, Space }
 
-/** [spot] 不是 null 时滚到那一行并放上焦点，落好了回 [landed]。[open] 打开「存歌上车」。 */
+/** [spot] 是 [CarSpot.Space] 时滚到「占用和清理」并放上焦点，落好了回 [landed]。 */
 @Composable
-internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boolean, spot: CarSpot?, landed: () -> Unit, open: () -> Unit,
+internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boolean, spot: CarSpot?, landed: () -> Unit,
                              option: @Composable (label: String, desc: String, chosen: Boolean, onClick: () -> Unit) -> Unit) {
     val context = LocalContext.current
     val size = rememberSize()
@@ -188,10 +188,6 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
         }
     }
 
-    val door = remember { intArrayOf(0) }
-    val entry = remember { FocusRequester() }
-    LaunchedEffect(spot) { if (spot == CarSpot.Keep) { scroll.land(entry, door); landed() } }
-    KeepEntry(short, Modifier.onPlaced { door[0] = it.positionInParent().y.roundToInt() }.focusRequester(entry), open)
     Column {
         GroupTitle("存歌音质", "改了只管以后勾的歌", short)
         keepRates.forEach { (rate, label, note) -> option(label, note, rate == kbps) { choose(rate) } }
@@ -220,7 +216,7 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
     val row = remember { FocusRequester() }
     LaunchedEffect(spot, space != null || broken) {
         if (spot != CarSpot.Space || space == null && !broken) return@LaunchedEffect
-        scroll.land(row, top)
+        scroll.land(row) { top[0] }
         landed()
     }
     Column(Modifier.onPlaced { top[0] = it.positionInParent().y.roundToInt() }) {
@@ -278,18 +274,18 @@ internal fun CarKeepSettings(nas: NasConnection, scroll: ScrollState, short: Boo
     }
 }
 
-private suspend fun ScrollState.land(row: FocusRequester, top: IntArray) {
+internal suspend fun ScrollState.land(row: FocusRequester, top: () -> Int) {
     snapshotFlow { maxValue }.first { it != Int.MAX_VALUE } // 排好版才知道在哪
     withFrameNanos {}
     withFrameNanos {} // 左栏先拿一次焦点，等它拿完
     row.take()
     withFrameNanos {}
-    scrollTo(top[0])
+    scrollTo(top())
 }
 
-/** 进「存歌上车」的那一行，小字是现在存得怎么样。进度每秒都变，单独一个函数，不连累整栏。 */
+/** 「车机模式」页最上面、进「存歌上车」的那一行，小字是现在存得怎么样。进度每秒都变，单独一个函数，不连累整栏。 */
 @Composable
-private fun KeepEntry(short: Boolean, modifier: Modifier, open: () -> Unit) {
+internal fun KeepEntry(short: Boolean, modifier: Modifier, open: () -> Unit) {
     val (summary, notice) = rememberKeep()
     SpaceRow("存歌上车", keepLine(summary, notice), null, short, modifier, alert = notice.alert, go = true, onClick = open)
 }

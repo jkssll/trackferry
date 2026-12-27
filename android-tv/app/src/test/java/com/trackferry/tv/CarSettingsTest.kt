@@ -276,7 +276,7 @@ class CarSettingsTest {
         focus.moveFocus(FocusDirection.Down); host.advance()
         assertTrue(focused(), focused().contains("旧家"))
         repeat(24) { focus.moveFocus(FocusDirection.Up); host.advance() }
-        assertTrue("往上能回到头：${focused()}", focused().contains("打开"))
+        assertTrue("往上能回到头：${focused()}", focused().startsWith("存歌上车"))
     }
 
     // ——— 解除配对和换服务器 ———
@@ -350,7 +350,7 @@ class CarSettingsTest {
         CarMode.choose(app, true); CarMode.choose(app, false) // 停在「车机模式」这一项
         state.section = TvSection.Mine
         open(car = false)
-        shows("和电视上一样"); hides("存歌音质"); hides("占用和清理")
+        shows("和电视上一样"); hides("存歌上车"); hides("存歌音质"); hides("占用和清理")
     }
 
     /** 四种屏、两档大小都看一遍，图在 build/car-pages。 */

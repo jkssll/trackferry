@@ -615,9 +615,15 @@ private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, on
 private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester, spot: CarSpot?, landed: () -> Unit, openKeep: () -> Unit) {
     val context = LocalContext.current
     PaneTitle("车机模式", short, if (on) "已打开，手指和旋钮都能用" else "装在车上用时打开")
+    // 存歌的主要入口，放在最上面，进来不用滚。从左栏进来先停在它上面，不停在开关上
+    val keeps = LocalCarFrame.current != null
+    if (keeps) {
+        LaunchedEffect(spot) { if (spot == CarSpot.Keep) { scroll.land(focus) { 0 }; landed() } }
+        KeepEntry(short, Modifier.focusRequester(focus), openKeep)
+    }
     Column {
         listOf(Triple(true, "打开", "按钮放大，能点能滑，适应各种形状的屏幕"), Triple(false, "关闭", "和电视上一样，用遥控器操作")).forEach { (want, label, desc) ->
-            OptionRow(label, desc, on == want, short, if (on == want) Modifier.focusRequester(focus) else Modifier) { if (on != want) CarMode.choose(context, want) }
+            OptionRow(label, desc, on == want, short, if (on == want && !keeps) Modifier.focusRequester(focus) else Modifier) { if (on != want) CarMode.choose(context, want) }
         }
     }
     if (on) Column {
@@ -625,7 +631,7 @@ private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: 
         CarSize.entries.forEach { s -> OptionRow(s.label, s.note, s == size, short) { CarMode.choose(context, s) } }
         Text("屏幕放不下时会自动收小一些。", Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
     }
-    if (LocalCarFrame.current != null) CarKeepSettings(nas, scroll, short, spot, landed, openKeep) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) }
+    if (keeps) CarKeepSettings(nas, scroll, short, spot, landed) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) }
 }
 
 /* ==================== 5. 应用更新 ==================== */

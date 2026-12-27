@@ -135,9 +135,8 @@ class CarPagesTest {
         CarPageKit.show(progress(KeepStatus.Saving, everything, (31L..60L).associateWith { KeepPhase.Pending }, left = 480))
         CarPageKit.stored((1L..30L).map { song(it) })
         state.section = TvSection.Mine
-        state.spot = CarSpot.Keep
         open()
-        land()
+        tap(host, "车机模式"); land()
         shows("正在存歌，存好 41 首，共 71 首")
         tap(host, "存歌上车"); settle()
         shows("存好 41 首，共 71 首"); shows("大约还要 8 分钟"); shows("我喜欢的音乐"); shows("320 首 · 约")
@@ -584,8 +583,13 @@ class CarPagesTest {
             open()
             check("首页")
             state.section = TvSection.Mine
-            state.spot = CarSpot.Keep
             land()
+            tap(host, "车机模式"); land()
+            // 不滚动就整行都在屏里，排在开关前面
+            val page = CarPageKit.nodes(host.activity.window)
+            val entry = page.first { it.text == "存歌上车" }.clickable!!
+            assertTrue("$w×$h ${size.key} 入口要滚才看得全 $entry", entry.height >= 48 * carDensity(w, h, w, h, size) - 2 && entry.bottom < h * .95f)
+            assertTrue("入口在开关前面", entry.bottom <= page.first { it.text == "打开" }.bounds.top)
             shows("存歌在等你确认网络")
             check("设置入口")
             state.section = TvSection.Home
