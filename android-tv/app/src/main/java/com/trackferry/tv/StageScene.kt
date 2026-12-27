@@ -7,13 +7,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -38,9 +36,9 @@ internal enum class StageScene(override val id: String, override val label: Stri
 }
 
 @Composable
-internal fun PlayerScene(scene: StageScene, cover: Bitmap?, tone: Color, playing: Boolean, modifier: Modifier = Modifier) {
+internal fun PlayerScene(scene: StageScene, cover: Bitmap?, tone: Color, playing: Boolean, modifier: Modifier = Modifier, sample: Boolean = true) {
     if (scene == StageScene.Aurora) {
-        AmbientStage(cover, tone, playing, modifier, focus = Offset(.25f, .46f))
+        AmbientStage(cover, tone, playing, modifier, focus = Offset(.25f, .46f), sample = sample)
         return
     }
     val wash = remember(tone) { enrichStageTone(tone) }
@@ -48,19 +46,8 @@ internal fun PlayerScene(scene: StageScene, cover: Bitmap?, tone: Color, playing
     DisposableEffect(light) { PageLight.wash = light; onDispose {} }
     val lake = scene == StageScene.Lake
     val shimmer = remember { mutableFloatStateOf(0f) }
-    // 流光由 AmbientStage 采样帧间隔。换到静态底后也要能发现音波、封面带来的卡顿。
-    LaunchedEffect(playing, lake) {
-        if (!playing) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        var emitted = last
-        while (true) withFrameNanos { now ->
-            Motion.frame(now - last)
-            last = now
-            if (lake && now - emitted >= 80_000_000L) {
-                shimmer.floatValue += (now - emitted).coerceAtMost(130_000_000L) / 1e9f
-                emitted = now
-            }
-        }
+    MotionTick(playing && lake && LocalGlassEffects.current, interval = 80_000_000L, sample = sample) { dt ->
+        shimmer.floatValue += dt
     }
     if (!lake) {
         Box(modifier.fillMaxSize().drawWithCache {

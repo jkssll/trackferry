@@ -6,7 +6,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -21,7 +20,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -59,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlin.math.pow
 import kotlin.math.max
 import kotlin.math.min
 
@@ -107,15 +106,18 @@ internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, 
     val brand by TvBrand.state.collectAsState()
     val anchor = if (brand.preset == "koi") .72f else .5f
     val painter = rememberTvBrandPainter(animate = playing)
-    Canvas(modifier.height(fish)) {
-        val f = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
-        val y = size.height / 2
-        val h = 3.dp.toPx()
-        drawRoundRect(Color.White.copy(alpha = .20f), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
-        drawRoundRect(Brush.horizontalGradient(listOf(FishLow, FishHigh), 0f, size.width), Offset(0f, y - h / 2), Size(size.width * f, h), CornerRadius(h))
-        val side = fish.toPx()
-        translate(size.width * f - side * anchor, y - side / 2) { with(painter) { draw(Size(side, side)) } }
-    }
+    Box(modifier.height(fish).drawWithCache {
+        val progress = Brush.horizontalGradient(listOf(FishLow, FishHigh), 0f, size.width)
+        onDrawBehind {
+            val f = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
+            val y = size.height / 2
+            val h = 3.dp.toPx()
+            drawRoundRect(Color.White.copy(alpha = .20f), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
+            drawRoundRect(progress, Offset(0f, y - h / 2), Size(size.width * f, h), CornerRadius(h))
+            val side = fish.toPx()
+            translate(size.width * f - side * anchor, y - side / 2) { with(painter) { draw(Size(side, side)) } }
+        }
+    })
 }
 
 /**
@@ -137,7 +139,7 @@ internal fun FishSeekBar(
     val hand = Modifier.dragToSeek(duration, drag, { pressed = it }) { aim = it }
     val grow by animateFloatAsState(if (focused || lit || pressed) 1f else 0f, tween(220), label = "fish focus")
     val shimmerClock = rememberClock(buffering)
-    val calm by Motion.calm.collectAsState()
+    val calm = !LocalGlassEffects.current
     val brand by TvBrand.state.collectAsState()
     val anchor = if (brand.preset == "koi") .72f else .5f
     val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null)
@@ -164,34 +166,34 @@ internal fun FishSeekBar(
             if (seekable) setProgress { seek((it * duration).toLong()); true }
         }
         .focusable(seekable).then(hand)) {
-        Canvas(Modifier.matchParentSize()) {
-            val at = aim ?: position.longValue
-            val f = if (duration > 0) (at.toFloat() / duration).coerceIn(0f, 1f) else 0f
-            val y = size.height * .62f
-            val h = (3 + 3 * grow).dp.toPx()
-            drawRoundRect(Color.White.copy(alpha = .20f + .08f * grow), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
-            if (buffering && !calm) {
-                val p = (shimmerClock.floatValue % 1.75f) / 1.75f
-                val bandW = size.width * .36f
-                val sx = -bandW + (size.width + bandW * 2f) * p
-                drawRoundRect(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, FishLow.copy(alpha = .45f), Accent.copy(alpha = .58f), Color.Transparent),
-                        startX = sx,
-                        endX = sx + bandW,
-                    ),
-                    Offset(0f, y - h / 2),
-                    Size(size.width, h),
-                    CornerRadius(h),
-                )
+        Box(Modifier.matchParentSize().drawWithCache {
+            val progress = Brush.horizontalGradient(listOf(FishLow, FishHigh), 0f, size.width)
+            val bandW = size.width * .36f
+            val shimmer = Brush.horizontalGradient(
+                listOf(Color.Transparent, FishLow.copy(alpha = .45f), Accent.copy(alpha = .58f), Color.Transparent),
+                0f, bandW,
+            )
+            onDrawBehind {
+                val at = aim ?: position.longValue
+                val f = if (duration > 0) (at.toFloat() / duration).coerceIn(0f, 1f) else 0f
+                val y = size.height * .62f
+                val h = (3 + 3 * grow).dp.toPx()
+                drawRoundRect(Color.White.copy(alpha = .20f + .08f * grow), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
+                if (buffering && !calm) {
+                    val p = (shimmerClock.floatValue % 1.75f) / 1.75f
+                    val sx = -bandW + (size.width + bandW * 2f) * p
+                    translate(sx, 0f) {
+                        drawRoundRect(shimmer, Offset(-sx, y - h / 2), Size(size.width, h), CornerRadius(h))
+                    }
+                }
+                drawRoundRect(progress, Offset(0f, y - h / 2), Size(size.width * f, h), CornerRadius(h))
+                val side = (30 + 12 * grow).dp.toPx()
+                val head = size.width * f
+                if (grow > 0f) drawCircle(FishHigh.copy(alpha = .22f * grow), side * .62f, Offset(head, y))
+                translate(head - side * anchor, y - side / 2) { with(painter) { draw(Size(side, side)) } }
+                if (grow > .05f) bubble(measurer, "${clock(at)} / ${clock(duration)}", head, y - side * .62f, grow)
             }
-            drawRoundRect(Brush.horizontalGradient(listOf(FishLow, FishHigh), 0f, size.width), Offset(0f, y - h / 2), Size(size.width * f, h), CornerRadius(h))
-            val side = (30 + 12 * grow).dp.toPx()
-            val head = size.width * f
-            if (grow > 0f) drawCircle(FishHigh.copy(alpha = .22f * grow), side * .62f, Offset(head, y))
-            translate(head - side * anchor, y - side / 2) { with(painter) { draw(Size(side, side)) } }
-            if (grow > .05f) bubble(measurer, "${clock(at)} / ${clock(duration)}", head, y - side * .62f, grow)
-        }
+        })
     }
 }
 
@@ -262,42 +264,36 @@ internal fun StageClock(size: Int = 14) {
 @Composable
 internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = FishHigh, points: Int = 28, animate: Boolean = true) {
     val shown = remember(points) { FloatArray(points) }
-    val frame = remember { FloatArray(Spectrum.BANDS) }
     // Each band against its own recent quiet and loud: a fixed scale leaves music sitting high and
     // nearly still, this shows how it moves. Slow to adapt, so a loud passage still reads loud.
     val floor = remember(points) { FloatArray(points) { 1f } }
     val ceil = remember(points) { FloatArray(points) }
     val smooth = remember(points) { FloatArray(points) }
     val tick = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(playing, points, animate) {
-        if (!animate) {
-            shown.fill(0f)
-            tick.longValue = 0L
-            return@LaunchedEffect
-        }
-        var rest = 0
-        while (true) {
-            val nowNs = withFrameNanos { it }
-            val heard = playing && Spectrum.now(frame)
-            var moving = false
-            for (i in 0 until points) {
-                val raw = if (heard) bandOf(frame, i, points) else 0f
-                if (heard) {
-                    floor[i] = if (raw < floor[i]) raw else floor[i] + (raw - floor[i]) * .004f
-                    ceil[i] = if (raw > ceil[i]) raw else ceil[i] - (ceil[i] - raw) * .006f
-                }
-                val span = max(.12f, ceil[i] - floor[i])
-                val lift = ((raw - floor[i]) / span).coerceIn(0f, 1f)
-                val target = if (heard) .15f * raw + .85f * lift * lift else 0f
-                val now = shown[i]
-                // Rise at once nearly, fall quickly too: the beat is seen, not smeared.
-                val next = if (target > now) now + (target - now) * .7f else max(target, now - .045f)
-                if (kotlin.math.abs(next - now) > .001f) moving = true
-                shown[i] = next
+    var fading by remember(playing, points) { mutableStateOf(!playing && shown.any { it > 0f }) }
+    MotionTick(animate && (playing || fading)) { dt ->
+        val frame = if (playing) spectrum() else null
+        val heard = frame != null
+        val steps = if (motion.tier == MotionTier.Full) 1f else (dt * motion.hz).coerceAtLeast(1f)
+        val attack = 1f - .3f.pow(steps)
+        var moving = false
+        for (i in 0 until points) {
+            val raw = if (frame != null) bandOf(frame, i, points) else 0f
+            if (heard) {
+                floor[i] = if (raw < floor[i]) raw else floor[i] + (raw - floor[i]) * .004f
+                ceil[i] = if (raw > ceil[i]) raw else ceil[i] - (ceil[i] - raw) * .006f
             }
-            if (heard || moving || rest == 0) tick.longValue = nowNs
-            if (moving || heard) rest = 0 else if (++rest > 3 && !playing) break
+            val span = max(.12f, ceil[i] - floor[i])
+            val lift = ((raw - floor[i]) / span).coerceIn(0f, 1f)
+            val target = if (heard) .15f * raw + .85f * lift * lift else 0f
+            val now = shown[i]
+            // Rise at once nearly, fall quickly too: the beat is seen, not smeared.
+            val next = if (target > now) now + (target - now) * attack else max(target, now - .045f * steps)
+            if (kotlin.math.abs(next - now) > .001f) moving = true
+            shown[i] = next
         }
+        if (heard || moving) tick.longValue = now
+        if (!playing && !moving) fading = false
     }
     val low = lerp(FishLow, tone, .25f)
     Box(modifier.drawWithCache {

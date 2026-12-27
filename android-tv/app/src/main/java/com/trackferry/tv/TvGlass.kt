@@ -50,7 +50,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -273,8 +272,14 @@ internal fun GlassScrim(outside: () -> Unit, dim: Float? = null, shoot: Boolean 
         window?.setWindowAnimations(if (full) R.style.GlassWindow else 0)
         onDispose { }
     }
-    val frost = remember { Frost() }
-    LaunchedEffect(page, shoot) {
+    // 普通弹窗拍下背景后可停掉背后的连续绘制。舞台面板需要边选边看，保留实时预览。
+    val frames = LocalFrames.current
+    if (shoot && frames != null) DisposableEffect(frames) {
+        frames.dialogs++
+        onDispose { frames.dialogs-- }
+    }
+    val frost = remember(full) { Frost() }
+    LaunchedEffect(page, shoot, full) {
         val decor = page?.peekDecorView()
         if (!shoot || !full || decor == null || decor.width == 0 || Build.VERSION.SDK_INT < 26) return@LaunchedEffect
         val at = IntArray(2).also(decor::getLocationOnScreen)
@@ -314,20 +319,24 @@ internal fun Modifier.glass(shape: Shape, kind: Glass = Glass.Sheet, bright: Boo
  * 套在页面内容外面：内容到胶囊上沿就淡完，再往下什么都不画，胶囊里外露出的就是页面背景本身。
  * 只有淡出的那一窄条开离屏图层；别处照常画，滚动时不多花。没有胶囊时和原来一样。
  */
-internal fun Modifier.dockClear(dock: DockRoom): Modifier = drawWithContent {
-    if (dock.px == 0) { drawContent(); return@drawWithContent }
+internal fun Modifier.dockClear(dock: DockRoom): Modifier = drawWithCache {
+    if (dock.px == 0) return@drawWithCache onDrawWithContent { drawContent() }
     val end = size.height - dock.px + DockEdge.toPx()
     val start = end - DockFade.toPx()
     val far = 1e5f // 只裁下边，别处的光照样能伸出去
-    clipRect(-far, -far, size.width + far, start) { this@drawWithContent.drawContent() }
     val band = Rect(0f, start, size.width, end)
-    drawIntoCanvas { it.saveLayer(band, Paint()) }
-    clipRect(band.left, band.top, band.right, band.bottom) {
-        this@drawWithContent.drawContent()
-        drawRect(Brush.verticalGradient(0f to Color.Black, .35f to Color.Black.copy(alpha = .62f), .7f to Color.Black.copy(alpha = .16f), 1f to Color.Transparent, startY = start, endY = end),
-            band.topLeft, band.size, blendMode = BlendMode.DstIn)
+    val paint = Paint()
+    val fade = Brush.verticalGradient(0f to Color.Black, .35f to Color.Black.copy(alpha = .62f),
+        .7f to Color.Black.copy(alpha = .16f), 1f to Color.Transparent, startY = start, endY = end)
+    onDrawWithContent {
+        clipRect(-far, -far, size.width + far, start) { this@onDrawWithContent.drawContent() }
+        clipRect(band.left, band.top, band.right, band.bottom) {
+            drawIntoCanvas { it.saveLayer(band, paint) }
+            this@onDrawWithContent.drawContent()
+            drawRect(fade, band.topLeft, band.size, blendMode = BlendMode.DstIn)
+            drawIntoCanvas { it.restore() }
+        }
     }
-    drawIntoCanvas { it.restore() }
 }
 
 /** 和页面一起出现的浮层淡入；简化动效时直接到位。 */

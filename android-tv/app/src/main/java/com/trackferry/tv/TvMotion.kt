@@ -17,15 +17,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -47,19 +47,18 @@ import kotlin.math.sin
 /** The easing used for everything that arrives: quick to start, long and soft to settle. */
 internal val Settle = CubicBezierEasing(.16f, 1f, .3f, 1f)
 
+/** 与 tween 的默认缓动和 Reverse 往返一致，时间只在绘制时读取。 */
+internal fun reverseTween(t: Float, duration: Float): Float {
+    val phase = (t / duration) % 2f
+    return androidx.compose.animation.core.FastOutSlowInEasing.transform(if (phase <= 1f) phase else 2f - phase)
+}
+
 /** Seconds since this was first shown, ticking every frame while [running]; still otherwise. */
 @Composable
 internal fun rememberClock(running: Boolean): MutableFloatState {
     val t = remember { mutableFloatStateOf(0f) }
-    val calm by Motion.calm.collectAsState()
-    LaunchedEffect(running, calm) {
-        if (!running || calm) return@LaunchedEffect
-        var last = 0L
-        while (true) withFrameNanos { now ->
-            if (last != 0L) t.floatValue += minOf(now - last, 50_000_000L) / 1e9f
-            last = now
-        }
-    }
+    val calm = !LocalGlassEffects.current
+    MotionTick(running && !calm) { dt -> t.floatValue += dt }
     return t
 }
 
@@ -68,10 +67,10 @@ internal fun rememberClock(running: Boolean): MutableFloatState {
  * then a glint of light along the name. Only layer properties change, so it costs one small redraw.
  */
 @Composable
-internal fun LivingBrand(mark: Int = 39, text: Int = 21) {
-    val t = rememberClock(true)
+internal fun LivingBrand(mark: Int = 39, text: Int = 21, running: Boolean = true) {
+    val t = rememberClock(running)
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(rememberTvBrandPainter(animate = true), contentDescription = null, modifier = Modifier.size(mark.dp).graphicsLayer {
+        Image(rememberTvBrandPainter(animate = running), contentDescription = null, modifier = Modifier.size(mark.dp).graphicsLayer {
             val s = t.floatValue
             translationY = sin(s * 2f * PI.toFloat() / 3.6f) * 1.6.dp.toPx()
             translationX = sin(s * 2f * PI.toFloat() / 7.2f) * 1.2.dp.toPx()
@@ -105,57 +104,48 @@ internal fun Modifier.rise(progress: Animatable<Float, *>, order: Int): Modifier
 @Composable
 internal fun rememberBreath(playing: Boolean): MutableFloatState {
     val breath = remember { mutableFloatStateOf(1f) }
-    val calm by Motion.calm.collectAsState()
+    val calm = !LocalGlassEffects.current
+    val from = remember(playing, calm) { breath.floatValue }
+    var t by remember(playing, calm) { mutableFloatStateOf(0f) }
     LaunchedEffect(playing, calm) {
-        val from = breath.floatValue
-        if (!playing || calm) {
-            androidx.compose.animation.core.animate(from, 1f, animationSpec = tween(600)) { v, _ -> breath.floatValue = v }
-            return@LaunchedEffect
-        }
-        val start = withFrameNanos { it }
-        while (true) withFrameNanos { now ->
-            val t = (now - start) / 1e9f
-            val wave = 1f + .009f * (1f - cos(t * 2f * PI.toFloat() / 6.2f))
-            breath.floatValue = if (t < 1f) from + (wave - from) * t else wave
-        }
+        if (!playing || calm) androidx.compose.animation.core.animate(from, 1f, animationSpec = tween(600)) { v, _ -> breath.floatValue = v }
+    }
+    MotionTick(playing && !calm) { dt ->
+        t += dt
+        val wave = 1f + .009f * (1f - cos(t * 2f * PI.toFloat() / 6.2f))
+        breath.floatValue = if (t < 1f) from + (wave - from) * t else wave
     }
     return breath
 }
 
-/** 缓冲等待时的液态水光环 + 细水波脉冲，与网页端同源的深海暖金质感，尊重 Motion.calm。 */
+/** 缓冲等待时的液态水光环 + 细水波脉冲，与网页端同源的深海暖金质感。 */
 internal fun Modifier.liquidHalo(active: Boolean): Modifier = composed {
     if (!active) return@composed this
     val t = rememberClock(true)
-    val calm by Motion.calm.collectAsState()
-    drawWithContent {
-        drawContent()
+    val calm = !LocalGlassEffects.current
+    drawWithCache {
         val r = size.minDimension / 2f - 2.dp.toPx()
-        if (r <= 0f) return@drawWithContent
-        val stroke = 2.4.dp.toPx()
-        val angle = if (calm) 0f else (t.floatValue * 265f) % 360f
-        rotate(angle) {
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    0.00f to Color.Transparent,
-                    0.42f to Color.Transparent,
-                    0.62f to FishLow.copy(alpha = .28f),
-                    0.80f to FishLow.copy(alpha = .82f),
-                    0.94f to Accent,
-                    0.99f to Color(0xFFFFF6DA),
-                    1.00f to Color.Transparent,
-                ),
-                radius = r,
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
-        }
-        if (!calm) {
-            val pulse = (t.floatValue % 2.2f) / 2.2f
-            val eased = Settle.transform(pulse)
-            drawCircle(
-                color = FishLow.copy(alpha = .42f * (1f - eased)),
-                radius = r * (.96f + .44f * eased),
-                style = Stroke(width = 1.dp.toPx()),
-            )
+        val ring = Brush.sweepGradient(
+            0.00f to Color.Transparent,
+            0.42f to Color.Transparent,
+            0.62f to FishLow.copy(alpha = .28f),
+            0.80f to FishLow.copy(alpha = .82f),
+            0.94f to Accent,
+            0.99f to Color(0xFFFFF6DA),
+            1.00f to Color.Transparent,
+        )
+        val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+        val thin = Stroke(width = 1.dp.toPx())
+        onDrawWithContent {
+            drawContent()
+            if (r <= 0f) return@onDrawWithContent
+            val angle = if (calm) 0f else (t.floatValue * 265f) % 360f
+            rotate(angle) { drawCircle(ring, r, style = stroke) }
+            if (!calm) {
+                val pulse = (t.floatValue % 2.2f) / 2.2f
+                val eased = Settle.transform(pulse)
+                drawCircle(FishLow.copy(alpha = .42f * (1f - eased)), r * (.96f + .44f * eased), style = thin)
+            }
         }
     }
 }

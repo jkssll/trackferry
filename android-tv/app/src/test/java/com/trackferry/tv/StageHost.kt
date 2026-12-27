@@ -27,7 +27,15 @@ internal class StageHost(scale: Float = 1f) {
     private val runner = scope.launch { recomposer.runRecomposeAndApplyChanges() }
     private var time = 0L
 
-    fun show(draw: @Composable () -> Unit) = activity.setContent(recomposer, draw)
+    lateinit var motion: Motion
+        private set
+
+    fun show(draw: @Composable () -> Unit) = activity.setContent(recomposer) {
+        MotionHost {
+            motion = checkNotNull(LocalFrames.current).motion
+            draw()
+        }
+    }
 
     fun advance(frames: Int = 12) {
         repeat(frames) {

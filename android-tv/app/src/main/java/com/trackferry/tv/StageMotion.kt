@@ -1,15 +1,12 @@
 package com.trackferry.tv
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.MotionDurationScale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.exp
@@ -32,18 +29,6 @@ internal data class StageStyle(
 internal fun stageVisible(covered: Boolean): Boolean {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     return !covered && lifecycle.isAtLeast(Lifecycle.State.STARTED)
-}
-
-/** Compose 的系统动画倍率也覆盖 API 23–25。MV 盖住播放页时 Activity 仍在前台。 */
-@Composable
-internal fun stageMotionEnabled(covered: Boolean): Boolean {
-    val visible = stageVisible(covered)
-    val calm by Motion.calm.collectAsState()
-    val enabled by produceState(true) {
-        val scale = coroutineContext[MotionDurationScale] ?: return@produceState
-        snapshotFlow { scale.scaleFactor > 0f }.collect { value = it }
-    }
-    return enabled && visible && !calm
 }
 
 /** 一份出声时刻的频谱同时供唱片和音波读取。仅在 draw / graphicsLayer 里订阅帧号。 */
@@ -118,20 +103,12 @@ internal class StageMotion {
 
 @Composable
 internal fun rememberStageMotion(enabled: Boolean, playing: Boolean, vinyl: Boolean): StageMotion {
-    val motion = remember(enabled) { StageMotion() }
-    LaunchedEffect(enabled, playing, vinyl, motion) {
-        if (!enabled || (!playing && motion.time == 0f)) return@LaunchedEffect
-        val raw = FloatArray(Spectrum.BANDS)
-        var last = withFrameNanos { it }
-        val start = last
-        // 暂停后让最长的涟漪走完，随后不再申请帧。
-        while (playing || last - start < 2_650_000_000L) withFrameNanos { now ->
-            // 和帧同步，普通 60Hz 电视隔帧更新一次，节拍和唱片的速度仍按时间计算。
-            if (now - last < 31_000_000L) return@withFrameNanos
-            val dt = minOf(now - last, 80_000_000L) / 1e9f
-            last = now
-            motion.advance(if (playing && Spectrum.now(raw)) raw else null, playing, dt, vinyl)
-        }
+    val motion = remember { StageMotion() }
+    var coast by remember(playing) { mutableStateOf(!playing && motion.time > 0f) }
+    val start = remember(playing) { motion.time }
+    MotionTick(enabled && (playing || coast), interval = 31_000_000L) { dt ->
+        motion.advance(if (playing) spectrum() else null, playing, dt, vinyl)
+        if (!playing && motion.time - start >= 2.65f) coast = false
     }
     return motion
 }

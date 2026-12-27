@@ -586,7 +586,9 @@ private fun QualityPane(title: String, away: Boolean, chosen: Int, short: Boolea
 /* ==================== 4. 屏保 ==================== */
 
 @Composable
-private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, onChoose: (Boolean) -> Unit) {
+internal fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, onChoose: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    val mode by ScreenSettings.motion.collectAsState()
     PaneTitle("屏保", short, "暂停后始终按系统时间进入屏保")
     Column {
         OptionRow(
@@ -605,6 +607,12 @@ private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, on
             modifier = if (!awake) Modifier.focusRequester(focus) else Modifier,
             onClick = { onChoose(false) },
         )
+    }
+    PaneTitle("画面动效", short, "系统关闭动画时，动效会简化")
+    Column {
+        MotionMode.entries.forEach { option ->
+            OptionRow(option.label, option.description, mode == option, short) { ScreenSettings.choose(context, option) }
+        }
     }
 }
 
@@ -731,7 +739,7 @@ private fun formatUpdatePct(done: Long, total: Long): String =
 @Composable
 private fun ThinProgressLine(fraction: Float?, pulsing: Boolean) {
     val t = rememberClock(pulsing)
-    val calm by Motion.calm.collectAsState()
+    val calm = !LocalGlassEffects.current
     Canvas(Modifier.fillMaxWidth().height(4.dp)) {
         val h = size.height
         val r = CornerRadius(h / 2f)

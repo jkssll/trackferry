@@ -70,7 +70,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Motion.markLaunch()
         intro = savedInstanceState == null
         ScreenSettings.load(this)
         CommentSettings.load(this)

@@ -109,7 +109,7 @@ class StagePanelTest {
         val host = StageHost()
         host.show {
             Box(Modifier.fillMaxSize()) {
-                StageDialog(StageStyle(), animate = false, select = {}, close = {})
+                StageDialog(StageStyle(), select = {}, close = {})
             }
         }
         try {
@@ -253,14 +253,12 @@ class StagePanelTest {
     }
 
     @Test fun calmStageExplainsMotionWithoutBlockingCoverOrLyrics() {
-        Motion.reset()
+        val host = StageHost()
         try {
-            repeat(240) { Motion.frame(40_000_000L) }
-            assertTrue(Motion.calm.value)
-            val host = StageHost()
+            ScreenSettings.choose(host.activity, MotionMode.Simple)
             host.show {
                 Box(Modifier.fillMaxSize()) {
-                    StageDialog(StageStyle(), animate = false, select = {}, close = {})
+                    StageDialog(StageStyle(), select = {}, close = {})
                 }
             }
             try {
@@ -282,14 +280,14 @@ class StagePanelTest {
                     node.children.forEach(::collect)
                 }
                 collect(root.semanticsOwner.unmergedRootSemanticsNode)
-                assertTrue("降动效时应说明有的样式不会动", "这台电视已简化动效，有些样式不会动" in labels)
+                assertTrue("简化时告知调整入口", labels.any { "画面动效" in it })
                 val bottom = boxes.maxOf { it.bottom }
                 assertTrue("降动效说明也不能让面板挡住封面和歌词（bottom=$bottom）", bottom <= 120f)
             } finally {
                 host.close()
             }
         } finally {
-            Motion.reset()
+            ScreenSettings.choose(host.activity, MotionMode.Auto)
         }
     }
 

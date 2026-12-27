@@ -82,18 +82,16 @@ class StageDrawingTest {
             assertTrue(view.isLaidOut)
         } finally {
             host.close()
-            Motion.reset()
         }
     }
 
-    @Test fun movingFramesDoNotRecomposeAndStopWhenHiddenOrCalm() {
-        Motion.reset()
+    @Test fun movingFramesDoNotRecomposeOrLoseStateWhenHiddenOrThrottled() {
         val host = StageHost()
         val covered = mutableStateOf(false)
         lateinit var motion: StageMotion
         var compositions = 0
         host.show {
-            motion = rememberStageMotion(stageMotionEnabled(covered.value), playing = true, vinyl = true)
+            motion = rememberStageMotion(stageVisible(covered.value), playing = true, vinyl = true)
             androidx.compose.runtime.SideEffect { compositions++ }
             PlayerCover("Lake", null, Teal, Modifier.requiredSize(240.dp), 20, 40.dp, StageCover.Vinyl, motion)
         }
@@ -106,16 +104,20 @@ class StageDrawingTest {
             assertEquals(before, compositions)
             covered.value = true
             host.advance()
-            assertEquals(0f, motion.time)
+            val paused = motion.time
+            host.advance()
+            assertTrue(paused > 0f)
+            assertEquals(paused, motion.time)
             covered.value = false
             host.advance()
-            assertTrue(motion.time > 0f)
-            repeat(120) { Motion.frame(40_000_000L) }
+            assertTrue(motion.time > paused)
+            val original = motion
+            repeat(400) { host.motion.frame(40_000_000L) }
             host.advance()
-            assertEquals(0f, motion.time)
+            assertEquals(MotionTier.Reduced, host.motion.tier)
+            assertTrue(motion === original && motion.time > paused)
         } finally {
             host.close()
-            Motion.reset()
         }
     }
 
@@ -141,7 +143,6 @@ class StageDrawingTest {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun playerSpectrumDiff(style: StageStyle = StageStyle(), calm: Boolean = false, scale: Float = 1f): Pair<Int, Int> {
-        Motion.reset()
         Spectrum.clear()
         val brandField = TvBrand::class.java.getDeclaredField("_state").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
@@ -169,10 +170,7 @@ class StageDrawingTest {
         val controller = future.get()
         try {
             brandFlow.value = TvBrandState(preset = "custom", custom = true, customMark = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888))
-            if (calm) {
-                repeat(120) { Motion.frame(40_000_000L) }
-                assertTrue(Motion.calm.value)
-            }
+            if (calm) ScreenSettings.choose(host.activity, MotionMode.Simple)
             lateinit var composeView: android.view.View
             host.show {
                 composeView = LocalView.current
@@ -212,13 +210,55 @@ class StageDrawingTest {
             }
             return lit to if (maxY >= minY) maxY - minY else 0
         } finally {
+            ScreenSettings.choose(host.activity, MotionMode.Auto)
             brandFlow.value = savedBrand
             controller.release()
             session.release()
             host.close()
             Spectrum.clear()
             Spectrum.playoutUs = Long.MIN_VALUE
-            Motion.reset()
+        }
+    }
+
+    @Test fun switchingWavesAfterSlowFramesStillShowsTheSignal() {
+        Spectrum.clear()
+        val host = StageHost()
+        val style = mutableStateOf(StageWave.Ridge)
+        lateinit var view: android.view.View
+        host.show {
+            view = LocalView.current
+            val motion = rememberStageMotion(style.value.usesBands, true, false)
+            PlayerWave(Modifier.requiredSize(900.dp, 104.dp), style.value, true, true, Teal, motion, Accent)
+        }
+        fun capture(): Bitmap {
+            host.advance(12)
+            return Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        try {
+            capture()
+            repeat(400) { host.motion.frame(40_000_000L) }
+            assertEquals(MotionTier.Reduced, host.motion.tier)
+            for (tier in listOf(MotionTier.Reduced, MotionTier.Simple, MotionTier.Full)) {
+                if (tier == MotionTier.Simple) repeat(120) { host.motion.frame(110_000_000L) }
+                if (tier == MotionTier.Full) {
+                    host.motion.interrupt(retry = true)
+                    repeat(900) { host.motion.frame(16_666_667L) }
+                }
+                assertEquals(tier, host.motion.tier)
+                for (wave in StageWave.entries.filter { it != StageWave.Off }) {
+                    Spectrum.clear()
+                    style.value = wave
+                    host.advance(48)
+                    val quiet = capture()
+                    Spectrum.add(1_000_000L, signal)
+                    Spectrum.playoutUs = 1_000_000L
+                    assertTrue("$tier / $wave", !quiet.sameAs(capture()))
+                }
+            }
+        } finally {
+            host.close()
+            Spectrum.clear()
+            Spectrum.playoutUs = Long.MIN_VALUE
         }
     }
 
@@ -227,10 +267,10 @@ class StageDrawingTest {
         assertTrue("calm 为 true 且有频谱时，默认山影应当有起伏（lit=$lit,span=$span）", lit > 500 && span >= 12)
     }
 
-    @Test fun defaultStageMatchesOriginalWhenSystemAnimationsOffAndStopsCustomWavesWhenCalm() {
-        val (lit, span) = playerSpectrumDiff(calm = true, scale = 0f)
+    @Test fun systemOffAndSimpleStillShowTheSignal() {
+        val (lit, span) = playerSpectrumDiff(scale = 0f)
         assertTrue("系统动画关闭时，默认山影仍应有起伏（lit=$lit,span=$span）", lit > 500 && span >= 12)
         val (customLit, _) = playerSpectrumDiff(style = StageStyle(wave = StageWave.Bars), calm = true)
-        assertEquals("自选新音波在 calm 为 true 时应保持静止", 0, customLit)
+        assertTrue("简化时柱状也应有起伏", customLit > 500)
     }
 }

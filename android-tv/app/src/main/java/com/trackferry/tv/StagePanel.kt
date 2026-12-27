@@ -14,9 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -70,15 +68,12 @@ internal class StagePreferences(context: Context) {
 internal const val STAGE_SCRIM = .06f
 
 @Composable
-internal fun StageDialog(style: StageStyle, animate: Boolean, select: (StageChoice) -> Unit, close: () -> Unit) {
-    val effects = LocalGlassEffects.current && animate
+internal fun StageDialog(style: StageStyle, select: (StageChoice) -> Unit, close: () -> Unit) {
     val end = if (LocalCarFrame.current == null) 36.dp else 12.dp
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CarScaled {
-            CompositionLocalProvider(LocalGlassEffects provides effects) {
-                GlassScrim(close, dim = STAGE_SCRIM, shoot = false) {
-                    StagePanel(style, select, close, Modifier.align(Alignment.TopEnd).padding(top = 12.dp, start = 12.dp, end = end))
-                }
+            GlassScrim(close, dim = STAGE_SCRIM, shoot = false) {
+                StagePanel(style, select, close, Modifier.align(Alignment.TopEnd).padding(top = 12.dp, start = 12.dp, end = end))
             }
         }
     }
@@ -91,7 +86,7 @@ internal fun StagePanel(style: StageStyle, select: (StageChoice) -> Unit, close:
     val tabs = remember { StageGroup.entries.associateWith { FocusRequester() } }
     val options = remember { StageGroup.entries.flatMap { it.choices }.associateWith { FocusRequester() } }
     val touching = carTouching()
-    val calm by Motion.calm.collectAsState()
+    val calm = !LocalGlassEffects.current
     val active = group
     val selected = active.current(style)
     LaunchedEffect(Unit) {
@@ -129,7 +124,7 @@ internal fun StagePanel(style: StageStyle, select: (StageChoice) -> Unit, close:
             }
         }
         if (calm) Text(
-            if (LocalCarFrame.current == null) "这台电视已简化动效，有些样式不会动" else "这台车机已简化动效，有些样式不会动",
+            "已简化动效，可在「设置 → 屏保 → 画面动效」调整",
             Modifier.padding(horizontal = 4.dp), color = Muted, fontSize = 11.sp, lineHeight = 11.sp)
     }
 }

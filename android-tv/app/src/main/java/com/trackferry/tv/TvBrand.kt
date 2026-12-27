@@ -124,8 +124,8 @@ internal fun rememberTvBrandPainter(animate: Boolean = false): Painter {
         if (bmp != null) return remember(bmp) { BitmapPainter(bmp.asImageBitmap()) }
     }
     val spec = TvBrand.presets[brand.preset]
-    if (animate && spec != null) {
-        val calm by Motion.calm.collectAsState()
+    if (animate && spec != null && LocalMvHost.current?.show == null && (LocalFrames.current?.dialogs ?: 0) == 0) {
+        val calm = !LocalGlassEffects.current
         if (!calm) {
             val context = LocalContext.current
             val atlas = remember(context, spec) { TvBrand.atlas(context, spec.atlas) }

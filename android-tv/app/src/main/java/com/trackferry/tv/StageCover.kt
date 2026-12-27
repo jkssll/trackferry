@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +25,13 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -54,23 +62,26 @@ internal fun PlayerCover(
         }, radius, glow)
         return
     }
+    // 简化时封面保持原有静态构图，音波继续用实时频谱，恢复后沿用同一份运动状态。
+    val moving = LocalGlassEffects.current
+    val cover = if (moving) motion else remember { StageMotion() }
     val side = if (style == StageCover.Vinyl) 400f else 380f
     Box(modifier.graphicsLayer().drawWithCache {
         val halo = Brush.radialGradient(.55f to tone, 1f to Color.Transparent, center = Offset.Zero, radius = side / 2)
         val drawArt = when (style) {
-            StageCover.Vinyl -> vinyl(tone, motion)
-            StageCover.Pulse -> pulse(tone, motion)
-            StageCover.Ripple -> ripple(tone, motion)
+            StageCover.Vinyl -> vinyl(tone, cover, if (moving) size.minDimension.roundToInt() else 0)
+            StageCover.Pulse -> pulse(tone, cover)
+            StageCover.Ripple -> ripple(tone, cover)
             else -> null
         }
-        val arm = if (style == StageCover.Vinyl) tonearm(motion) else null
+        val arm = if (style == StageCover.Vinyl) tonearm(cover) else null
         onDrawWithContent {
-            motion.observe()
+            cover.observe()
             val factor = size.minDimension / side
             if (factor <= 0f) return@onDrawWithContent
             translate(center.x, center.y) {
                 scale(factor, Offset.Zero) {
-                    drawCircle(halo, side / 2, Offset.Zero, alpha = .26f + motion.bass * .34f + motion.beat * .12f)
+                    drawCircle(halo, side / 2, Offset.Zero, alpha = .26f + cover.bass * .34f + cover.beat * .12f)
                     drawArt?.invoke(this)
                 }
             }
@@ -89,11 +100,11 @@ internal fun PlayerCover(
             StageCover.Print -> Box(art.graphicsLayer { rotationZ = -4f }.clip(RoundedCornerShape(2)).background(Color(0xFFECE7DE))) {
                 FerryCover(seed, bitmap, Modifier.align(Alignment.TopCenter).fillMaxSize().layoutPrint(), 0)
             }
-            StageCover.Glass -> FerryCover(seed, bitmap, art.clip(RoundedCornerShape(8)).crystal(motion).graphicsLayer(), 0)
+            StageCover.Glass -> FerryCover(seed, bitmap, art.clip(RoundedCornerShape(8)).crystal(cover).graphicsLayer(), 0)
             else -> FerryCover(seed, bitmap, art.graphicsLayer {
-                motion.observe()
-                if (style == StageCover.Vinyl) rotationZ = motion.angle else {
-                    scaleX = 1f + motion.beat * .012f
+                cover.observe()
+                if (style == StageCover.Vinyl) rotationZ = cover.angle else {
+                    scaleX = 1f + cover.beat * .012f
                     scaleY = scaleX
                 }
             }.clip(CircleShape), 0)
@@ -123,17 +134,34 @@ private fun Modifier.crystal(motion: StageMotion) = drawWithCache {
     }
 }
 
-private fun vinyl(tone: Color, s: StageMotion): DrawScope.() -> Unit {
+/** 只缓存不转的唱片底和沟槽，像素与封面槽一一对应。静态或超过 4 MiB 时直接画矢量。 */
+private fun vinylBody(pixels: Int): DrawScope.() -> Unit {
     val body = Brush.radialGradient(listOf(Color(0xFF1E1E22), Color(0xFF121215), Color(0xFF08080A)), Offset.Zero, 180f)
-    val sheen = Brush.radialGradient(.3f to Color.Transparent, .75f to spectral(tone, .72f).copy(.21f), 1f to Color.White.copy(.024f), center = Offset.Zero, radius = 180f)
     val thin = Stroke(.65f)
+    val track = Stroke(2.4f)
+    val grooves = FloatArray(26) { .06f + .02f * sin(it * 2.34f) }
+    val draw: DrawScope.() -> Unit = {
+        drawCircle(body, 180f, Offset.Zero)
+        repeat(26) { i -> drawCircle(Color.White.copy(grooves[i]), 109f + i * 2.6f, Offset.Zero, style = thin) }
+        drawCircle(Color.Black.copy(.24f), 132f, Offset.Zero, style = track)
+        drawCircle(Color.Black.copy(.24f), 157f, Offset.Zero, style = track)
+    }
+    if (pixels !in 1..1024) return draw
+    val disc = ImageBitmap(pixels, pixels)
+    val side = pixels.toFloat()
+    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(disc), Size(side, side)) {
+        translate(side / 2, side / 2) { scale(side / 400f, Offset.Zero) { draw() } }
+    }
+    return { scale(400f / side, Offset.Zero) { drawImage(disc, Offset(-side / 2, -side / 2)) } }
+}
+
+private fun vinyl(tone: Color, s: StageMotion, pixels: Int): DrawScope.() -> Unit {
+    val disc = vinylBody(pixels)
+    val sheen = Brush.radialGradient(.3f to Color.Transparent, .75f to spectral(tone, .72f).copy(.21f), 1f to Color.White.copy(.024f), center = Offset.Zero, radius = 180f)
     val rim = Stroke(1.2f)
     val track = Stroke(2.4f)
     return {
-        drawCircle(body, 180f, Offset.Zero)
-        repeat(26) { i -> drawCircle(Color.White.copy(.06f + .02f * sin(i * 2.34f)), 109f + i * 2.6f, Offset.Zero, style = thin) }
-        drawCircle(Color.Black.copy(.24f), 132f, Offset.Zero, style = track)
-        drawCircle(Color.Black.copy(.24f), 157f, Offset.Zero, style = track)
+        disc()
         repeat(3) { i ->
             val r = 122f + 17f * i
             drawArc(Color.White.copy(.09f), s.angle + 120f * i, 52f, false, Offset(-r, -r), Size(2*r, 2*r), style = rim)
@@ -174,17 +202,39 @@ private fun pulse(tone: Color, s: StageMotion): DrawScope.() -> Unit {
     }
     val bands = FloatArray(90) { i -> minOf(i, 90 - i) / 45f }
     val colors = Array(90) { spectral(tone, bands[it]) }
+    // 角度从三点钟起算，正好位于相邻两点之间。每个扇区都是该点的原色。
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        shader = android.graphics.SweepGradient(0f, 0f,
+            IntArray(180) { colors[(23 + it / 2) % 90].toArgb() },
+            FloatArray(180) { (it / 2 + it % 2 * .999f) / 90f })
+    }
+    val points = Array(5) { FloatArray(180) }
+    val counts = IntArray(5)
     return {
         rotate(s.time * 3.438f, Offset.Zero) {
+            counts.fill(0)
             for (i in dirs.indices) {
-                drawCircle(colors[i], 1.7f, dirs[i] * 145f, alpha = .55f + s.beat * .3f)
                 val level = s.band(bands[i]) * 5f
-                for (k in 1..4) {
+                for (k in 0..4) {
                     val on = (level - k + 1).coerceIn(0f, 1f)
                     if (on < .03f) break
-                    val fall = 1 - k * .11f
-                    drawCircle(colors[i], 2.3f * fall, dirs[i] * (145f + k * 7.2f), alpha = on * fall)
+                    val p = dirs[i] * (145f + k * 7.2f)
+                    if (on < 1f) {
+                        val fall = 1 - k * .11f
+                        drawCircle(colors[i], 2.3f * fall, p, alpha = on * fall)
+                        break
+                    }
+                    points[k][counts[k]++] = p.x
+                    points[k][counts[k]++] = p.y
                 }
+            }
+            for (k in 0..4) {
+                if (counts[k] == 0) continue
+                val fall = 1 - k * .11f
+                paint.strokeWidth = 2 * if (k == 0) 1.7f else 2.3f * fall
+                paint.alpha = ((if (k == 0) .55f + s.beat * .3f else fall) * 255).roundToInt()
+                drawContext.canvas.nativeCanvas.drawPoints(points[k], 0, counts[k], paint)
             }
         }
     }
