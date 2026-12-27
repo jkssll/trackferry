@@ -100,6 +100,14 @@ test('五千首目录点开首屏，连续滚到最后一首', async t => {
   assert.ok(median(current) <= (baseline ? median(old) + 1000 / 60 : 250), '点开目录到首屏变慢');
   await bottom(page, '.tracks li', '虚构歌曲5000');
   assert.equal(await page.locator('.tracks li').last().locator('.track-no').innerText(), '5000');
+  const middle = page.locator('.tracks li').nth(2499);
+  await middle.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  const top = await page.evaluate(() => scrollY);
+  await middle.locator('a').first().click();
+  await page.locator('.artist-head').waitFor();
+  await page.goBack();
+  await page.waitForFunction(y => Math.abs(scrollY - y) < 2 && document.querySelector('.tracks li:nth-child(2500)'), top);
+  assert.equal(await middle.locator('.track-no').innerText(), '2500');
 });
 
 test('跨批次的首尾能一起选，过滤后仍按原目录播放', async t => {
@@ -135,18 +143,8 @@ for (const [path, selector] of [
   await bottom(await open(t, path, 180), selector, '虚构歌曲180');
 });
 
-test('从歌手返回原目录保留位置，按收录时间重排后末首可见', async t => {
+test('按收录时间重排后末首可见', async t => {
   const page = await open(t, 'folders', 240);
-  const row = page.locator('.tracks li').nth(89);
-  await page.locator('.tracks li').first().waitFor();
-  await page.evaluate(() => scrollTo(0, document.scrollingElement.scrollHeight));
-  await row.evaluate(el => el.scrollIntoView({ block: 'center' }));
-  const top = await page.evaluate(() => scrollY);
-  await row.locator('a').first().click();
-  await page.locator('.artist-head').waitFor();
-  await page.goBack();
-  await page.waitForFunction(y => Math.abs(scrollY - y) < 2 && document.querySelectorAll('.tracks li').length >= 90, top);
-
   await page.getByRole('combobox', { name: '曲目排序' }).click();
   await page.getByRole('option', { name: '最近收录' }).click();
   await page.getByText('虚构歌曲240', { exact: true }).first().waitFor();

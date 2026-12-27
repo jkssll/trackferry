@@ -707,7 +707,7 @@ function FolderStageSkeleton() {
   );
 }
 
-export function FoldersPage({ folderId, devices, navigate }: { folderId?: string; devices: Device[]; navigate: Nav }) {
+export function FoldersPage({ folderId, devices, navigate, initialRows }: { folderId?: string; devices: Device[]; navigate: Nav; initialRows?: number }) {
   const [tree, setTree] = useState<FolderTreeResponse | null>(null);
   const [loadedDetail, setDetail] = useState<FolderDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -726,7 +726,7 @@ export function FoldersPage({ folderId, devices, navigate }: { folderId?: string
   const [detailRevision, setDetailRevision] = useState(0);
   const [childShown, setChildShown] = useState(CHILD_PAGE_SIZE);
   const crumbsRef = useRef<HTMLElement>(null);
-  const { shown, grow, reset } = useGrow();
+  const { shown, grow, reset } = useGrow(undefined, initialRows);
   const cardPlayer = usePlayOn(devices);
 
   const activeID = folderId || tree?.root_id || '';
